@@ -1,6 +1,6 @@
 # ADR 0003: Derive cross-table updates in an end-of-day step
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-10
 
 ## Context
