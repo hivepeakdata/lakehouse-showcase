@@ -17,6 +17,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
+from expense_sim.config import BusinessEntityParams
 from expense_sim.emit import polars_dtype
 from tests.conftest import PLATFORM, do_run, modified_spec, two_account_spec
 from tests.invariants import assert_primary_keys_valid
@@ -268,9 +269,9 @@ def test_entity_columns_follow_spec(run):
     assert set(df["industry_naics"]) <= set(table.column("industry_naics").distribution)
     assert set(df["employee_count_band"]) <= set(table.column("employee_count_band").distribution)
     assert set(df["state"]) <= set(table.column("state").distribution)
-    suffixes = table.params["legal_suffix_weights"]
-    assert {n.rsplit(", ", 1)[1] for n in df["legal_name"]} <= set(suffixes)
-    assert (df["formed_date"] >= date.fromisoformat(table.params["earliest_formed_date"])).all()
+    params = table.params_as(BusinessEntityParams)
+    assert {n.rsplit(", ", 1)[1] for n in df["legal_name"]} <= set(params.legal_suffix_weights)
+    assert (df["formed_date"] >= params.earliest_formed_date).all()
 
 
 def test_entity_formed_before_first_account(run):

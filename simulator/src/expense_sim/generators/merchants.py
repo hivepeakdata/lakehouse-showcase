@@ -12,6 +12,7 @@ from datetime import date
 import numpy as np
 import polars as pl
 
+from expense_sim.config import MerchantParams
 from expense_sim.emit import conform, empty_frame
 from expense_sim.pools import CATEGORY_MCCS, KNOWN_MERCHANTS, OTHER_COUNTRIES
 from expense_sim.rng import sample_categorical, uuid4_strings
@@ -60,7 +61,7 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     # Seeded merchants are domestic unless the draw says otherwise; keep the draw for the tail.
     countries[:n_known] = "US"
 
-    age_days = rng.integers(1, table.params["max_age_days"] + 1, n)
+    age_days = rng.integers(1, table.params_as(MerchantParams).max_age_days + 1, n)
     micros = (epoch_days(day) - age_days) * MICROS_PER_DAY + rng.integers(0, MICROS_PER_DAY, n)
 
     names = np.concatenate(

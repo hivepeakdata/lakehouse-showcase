@@ -13,6 +13,7 @@ from datetime import date
 import numpy as np
 import polars as pl
 
+from expense_sim.config import BusinessEntityParams
 from expense_sim.emit import conform, empty_frame
 from expense_sim.pools import NAME_DESCRIPTORS
 from expense_sim.rng import sample_categorical, uuid4_strings
@@ -35,6 +36,7 @@ def _digit_string(rng: np.random.Generator, n: int, digits: int) -> np.ndarray:
 
 def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     table = world.platform.table("business_entities")
+    params = table.params_as(BusinessEntityParams)
     n = int(rng.poisson(daily_mean(table, world.start_date, day, world.scale)))
     if n == 0:
         return empty_frame(table)
@@ -42,7 +44,7 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     pools = world.pools
     last = pools.last_names
     base = np.where(
-        rng.random(n) < table.params["two_word_name_share"],
+        rng.random(n) < params.two_word_name_share,
         np.char.add(
             np.char.add(last[rng.integers(0, len(last), n)], " "),
             rng.choice(NAME_DESCRIPTORS, n),
@@ -52,7 +54,7 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
             last[rng.integers(0, len(last), n)],
         ),
     )
-    suffix = sample_categorical(rng, table.params["legal_suffix_weights"], n)
+    suffix = sample_categorical(rng, params.legal_suffix_weights, n)
     legal_name = np.char.add(np.char.add(base, ", "), suffix)
 
     # tax_id: scramble a counter; the offset is a run constant from its own keyed stream.
@@ -69,7 +71,7 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     duns = pl.Series(_digit_string(rng, n, 9))
     duns = pl.when(pl.Series(rng.random(n) < duns_col.null_rate)).then(None).otherwise(duns)
 
-    earliest = date.fromisoformat(table.params["earliest_formed_date"])
+    earliest = params.earliest_formed_date
     span = (day - earliest).days  # formed strictly before the first account's day
     formed = epoch_days(earliest) + rng.integers(0, span, n)
 

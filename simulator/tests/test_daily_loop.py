@@ -7,11 +7,13 @@ the interface slice 2 builds on, so it is agreed (and tested) before the first r
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from decimal import Decimal
 
 import polars as pl
 import pytest
 
 from expense_sim.config import load_spec
+from expense_sim.emit import conform
 from expense_sim.generators import ADVANCERS, accounts
 from expense_sim.rng import RunRng
 from expense_sim.world import PENDING_SCHEMA, World
@@ -25,7 +27,7 @@ SCALE = 0.2
 def _fake_advance(world, day, rng):
     """On the 15th, suspend the oldest account at noon (and draw from rng).
 
-    Returns columns reversed and `credit_limit` as Float64: the loop must conform it.
+    Returns the columns in reverse order: the loop must put them back in spec order.
     """
     rng.random(5)
     current = world.table_frame("accounts")
@@ -37,7 +39,6 @@ def _fake_advance(world, day, rng):
         status=pl.lit("suspended"),
         status_changed_at=pl.lit(noon),
         updated_at=pl.lit(noon),
-        credit_limit=pl.col("credit_limit").cast(pl.Float64),
     )
     return changed.select(changed.columns[::-1])
 
@@ -66,7 +67,7 @@ def test_advance_emits_updates_without_changing_what_create_draws(tmp_path, monk
     assert history["updated_at"].n_unique() == history.height
     assert_primary_keys_valid(raw, "id")
     assert_update_timestamps(raw, "id")
-    # The loop conformed the advance output: spec column order and types, same as inserts.
+    # The loop reordered the advance output to the spec's column order, same as inserts.
     expected = [c.name for c in run.spec.platforms[PLATFORM].table("accounts").columns]
     assert raw.columns[: len(expected)] == expected
     assert raw.schema["credit_limit"] == pl.Decimal(18, 2)
@@ -152,3 +153,46 @@ def test_generator_constants_come_from_the_spec(tmp_path):
     # No shortening: every first account's name is its entity's legal name minus the suffix.
     joined = run.read("accounts").join(entities, left_on="business_entity_id", right_on="id")
     assert (joined["name"] + ", LLC" == joined["legal_name"]).all()
+
+
+def test_conform_reorders_but_never_casts(run):
+    """Floats must not become money, and type drift must fail loudly, not be coerced."""
+    table = run.spec.platforms[PLATFORM].table("accounts")
+    names = [c.name for c in table.columns]
+    good = run.read("accounts").head(3).select(names[::-1])
+    assert conform(good, table).columns == [c.name for c in table.columns]
+
+    float_money = good.with_columns(credit_limit=pl.col("credit_limit").cast(pl.Float64))
+    with pytest.raises(TypeError, match="credit_limit"):
+        conform(float_money, table)
+    with pytest.raises(ValueError, match="missing columns"):
+        conform(good.drop("name"), table)
+    with pytest.raises(ValueError, match="unexpected columns"):
+        conform(good.with_columns(extra=pl.lit(1)), table)
+    # A float 2.675 would round to 2.68 in polars (2.675 is stored as 2.67499...): the reason
+    # money is built from integer cents and conform refuses the cast.
+    assert pl.Series([2.675]).cast(pl.Decimal(18, 2)).item() != Decimal("2.67")
+
+
+def test_loop_fails_when_advance_returns_float_money(tmp_path, monkeypatch):
+    def float_advance(world, day, rng):
+        frame = _fake_advance(world, day, rng)
+        return frame.with_columns(credit_limit=pl.col("credit_limit").cast(pl.Float64))
+
+    monkeypatch.setitem(ADVANCERS, "accounts", float_advance)
+    with pytest.raises(TypeError, match="credit_limit"):
+        do_run(tmp_path, as_of=AS_OF, scale=SCALE)
+
+
+def test_params_from_yaml_arrive_typed_even_when_written_differently(tmp_path):
+    """An unquoted YAML date parses to a `date`, not a str; generators must not care."""
+
+    def edit(table):
+        table("business_entities")["params"]["earliest_formed_date"] = date(1995, 6, 1)
+
+    spec = modified_spec(edit)
+    assert spec.platforms[PLATFORM].table("business_entities").params.earliest_formed_date == date(
+        1995, 6, 1
+    )
+    run = do_run(tmp_path, as_of=date(2020, 12, 31), scale=SCALE, spec=spec)
+    assert (run.read("business_entities")["formed_date"] >= date(1995, 6, 1)).all()

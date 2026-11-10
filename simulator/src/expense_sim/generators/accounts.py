@@ -16,6 +16,7 @@ from datetime import date, timedelta
 import numpy as np
 import polars as pl
 
+from expense_sim.config import AccountParams
 from expense_sim.emit import conform, empty_frame
 from expense_sim.money import cents_to_decimal, to_cents
 from expense_sim.pools import SECOND_ACCOUNT_TAGS
@@ -90,7 +91,7 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     base_names = np.concatenate(
         [first["base_name"].to_numpy(), due["base_name"].to_numpy()]
     ).astype("U")
-    names = _trade_name(rng, base_names, table.params["trade_name_shorten_rate"])
+    names = _trade_name(rng, base_names, table.params_as(AccountParams).trade_name_shorten_rate)
     tags = rng.choice(SECOND_ACCOUNT_TAGS, size=n)
     is_extra = np.arange(n) >= n_first
     names = np.where(is_extra, np.char.add(np.char.add(names, " "), tags), names)

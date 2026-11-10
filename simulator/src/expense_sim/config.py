@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from datetime import date
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal, TypeVar
 
 import yaml
 from pydantic import (
@@ -32,6 +32,9 @@ _DATA_TYPE_RE = re.compile(
     r"^(uuid|string|integer|boolean|date|timestamp_utc|decimal\(\s*\d+\s*,\s*\d+\s*\))$"
 )
 _WEIGHT_TOLERANCE = 1e-6
+
+
+P = TypeVar("P", bound=BaseModel)
 
 
 class _Strict(BaseModel):
@@ -238,8 +241,9 @@ class Table(_Strict):
     grain: str
     scaled: bool = True
     volume: Volume
-    # Generator constants, checked against TABLE_PARAMS[name]. Generators read them by key.
-    params: dict[str, Any] = {}
+    # Parsed generator constants: an instance of TABLE_PARAMS[name], or None for tables without
+    # any. Read them with `params_as(Model)` so values arrive typed (e.g. a real `date`).
+    params: BaseModel | None = None
     columns: list[Column]
     rules: list[str] = []
     lifecycle: list[str] = []
@@ -253,16 +257,31 @@ class Table(_Strict):
         pks = [c.name for c in self.columns if c.primary_key]
         if len(pks) != 1:
             raise ValueError(f"table {self.name}: expected exactly one primary key, got {pks}")
-        model = TABLE_PARAMS.get(self.name)
-        if model is None:
-            if self.params:
-                raise ValueError(f"table {self.name}: unexpected params {sorted(self.params)}")
-        else:
-            try:
-                model.model_validate(self.params)
-            except ValidationError as e:
-                raise ValueError(f"table {self.name}: invalid params: {e}") from e
         return self
+
+    @model_validator(mode="before")
+    @classmethod
+    def _parse_params(cls, data: object) -> object:
+        """Validate raw `params` against the table's model and keep the parsed instance."""
+        if not isinstance(data, dict) or isinstance(data.get("params"), BaseModel):
+            return data
+        name, raw = data.get("name"), data.get("params")
+        model = TABLE_PARAMS.get(name)
+        if model is None:
+            if raw:
+                raise ValueError(f"table {name}: unexpected params {sorted(raw)}")
+            return data
+        try:
+            parsed = model.model_validate(raw or {})
+        except ValidationError as e:
+            raise ValueError(f"table {name}: invalid params: {e}") from e
+        return {**data, "params": parsed}
+
+    def params_as(self, model: type[P]) -> P:
+        """The table's params, typed. Fails if this table's params are not a `model`."""
+        if not isinstance(self.params, model):
+            raise TypeError(f"table {self.name}: params are not {model.__name__}")
+        return self.params
 
     def column(self, name: str) -> Column:
         for c in self.columns:

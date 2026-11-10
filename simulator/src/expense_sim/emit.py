@@ -45,9 +45,24 @@ def table_schema(table: Table) -> dict[str, pl.DataType]:
 
 
 def conform(df: pl.DataFrame, table: Table) -> pl.DataFrame:
-    """Select the spec's columns in spec order and cast them to the spec's types (strict)."""
+    """Return `df` with the spec's columns in spec order. Never casts.
+
+    The frame must already have exactly the spec's columns with exactly the spec's types;
+    a missing or extra column raises ValueError and a wrong type raises TypeError. Casting here
+    would hide generator bugs and break the money rule (cents as int64, decimal(18,2) on
+    output): polars happily turns a float 2.675 into 2.68 and 1.005 into 1.00. Generators build
+    money with `money.cents_to_decimal`.
+    """
     schema = table_schema(table)
-    return df.select([pl.col(name).cast(dtype) for name, dtype in schema.items()])
+    missing = [c for c in schema if c not in df.columns]
+    extra = [c for c in df.columns if c not in schema]
+    if missing or extra:
+        raise ValueError(f"{table.name}: missing columns {missing}, unexpected columns {extra}")
+    df = df.select(list(schema))
+    wrong = {c: f"{df.schema[c]} (spec: {t})" for c, t in schema.items() if df.schema[c] != t}
+    if wrong:
+        raise TypeError(f"{table.name}: column types differ from the spec: {wrong}")
+    return df
 
 
 def empty_frame(table: Table) -> pl.DataFrame:
