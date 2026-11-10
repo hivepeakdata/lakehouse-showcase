@@ -5,7 +5,8 @@ slices in docs/simulator-design.md):
 
 - `create(world, day, rng) -> DataFrame`: that day's new rows, with the table's spec columns.
 - `advance(world, day, rng) -> DataFrame`: rows of existing entities that changed that day, as full
-  updated rows (lifecycle events). Reads current state via `world.table_frame(table)`.
+  updated rows (lifecycle events). Reads current state via `world.table_frame(table)`. The loop
+  conforms the result to the spec schema, so column order and types can't drift from `create`'s.
 
 `simulate.py` calls `advance` before `create` for each table, with separate random keys
 `(table, "advance", day)` and `(table, day)`, so adding an `advance` never shifts what `create`

@@ -77,3 +77,50 @@ def test_rejects_lognormal_without_sigma(raw_spec):
     del col["distribution"]["sigma"]
     with pytest.raises(ValidationError, match="requires"):
         Spec.model_validate(raw)
+
+
+def _params(raw: dict, table: str) -> dict:
+    return _table(raw, table)["params"]
+
+
+def test_rejects_misspelled_param_key(raw_spec):
+    raw = copy.deepcopy(raw_spec)
+    p = _params(raw, "business_entities")
+    p["two_word_name_shar"] = p.pop("two_word_name_share")
+    with pytest.raises(ValidationError, match="two_word_name_shar"):
+        Spec.model_validate(raw)
+
+
+def test_rejects_missing_param_key(raw_spec):
+    raw = copy.deepcopy(raw_spec)
+    del _params(raw, "merchants")["max_age_days"]
+    with pytest.raises(ValidationError, match="max_age_days"):
+        Spec.model_validate(raw)
+
+
+def test_rejects_missing_params_block(raw_spec):
+    raw = copy.deepcopy(raw_spec)
+    del _table(raw, "accounts")["params"]
+    with pytest.raises(ValidationError, match="trade_name_shorten_rate"):
+        Spec.model_validate(raw)
+
+
+def test_rejects_legal_suffix_weights_not_summing_to_one(raw_spec):
+    raw = copy.deepcopy(raw_spec)
+    _params(raw, "business_entities")["legal_suffix_weights"] = {"LLC": 1.0, "Inc.": 0.5}
+    with pytest.raises(ValidationError, match="weights sum to"):
+        Spec.model_validate(raw)
+
+
+def test_rejects_out_of_range_param(raw_spec):
+    raw = copy.deepcopy(raw_spec)
+    _params(raw, "accounts")["trade_name_shorten_rate"] = 1.5
+    with pytest.raises(ValidationError, match="trade_name_shorten_rate"):
+        Spec.model_validate(raw)
+
+
+def test_rejects_params_on_a_table_that_takes_none(raw_spec):
+    raw = copy.deepcopy(raw_spec)
+    _table(raw, "cards")["params"] = {"anything": 1}
+    with pytest.raises(ValidationError, match="unexpected params"):
+        Spec.model_validate(raw)

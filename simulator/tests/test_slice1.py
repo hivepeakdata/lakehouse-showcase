@@ -19,6 +19,7 @@ import pytest
 
 from expense_sim.emit import polars_dtype
 from tests.conftest import PLATFORM, do_run, modified_spec, two_account_spec
+from tests.invariants import assert_primary_keys_valid
 
 BUILT = ["merchants", "business_entities", "accounts"]
 
@@ -30,24 +31,20 @@ BUILT = ["merchants", "business_entities", "accounts"]
 def test_inv1_primary_keys_unique(run, table):
     """Checked on the raw emitted rows: `final_state` would hide duplicates by deduplicating."""
     pk = run.spec.platforms[PLATFORM].table(table).primary_key
-    raw = run.read(table)
-    assert raw.height > 0
-    assert raw[pk].null_count() == 0
-    # Every key is inserted exactly once ...
-    inserts = raw.filter(pl.col("_op") == "insert")
-    assert inserts[pk].n_unique() == inserts.height
-    # ... later versions can only be updates, and a batch never repeats a key.
-    assert raw.group_by(pk, "_batch_id").len()["len"].max() == 1
-    assert set(raw.filter(pl.col("_op") == "update")[pk]) <= set(inserts[pk])
-    assert run.final_state(table).height == inserts.height
+    assert_primary_keys_valid(run.read(table), pk)
+    assert run.final_state(table).height == run.read(table).filter(pl.col("_op") == "insert").height
 
 
-def test_inv1_check_would_catch_a_duplicate_insert(run):
-    """Guard the guard: the same assertions fail on rows with a duplicated insert."""
+def test_inv1_check_fails_on_broken_data(run):
+    """Guard: the shared check, not a copy of it, must reject each way a key can go wrong."""
     raw = run.read("accounts")
-    dup = pl.concat([raw, raw.head(1)])
-    inserts = dup.filter(pl.col("_op") == "insert")
-    assert inserts["id"].n_unique() != inserts.height
+    with pytest.raises(AssertionError, match="inserted more than once"):
+        assert_primary_keys_valid(pl.concat([raw, raw.head(1)]), "id")  # duplicate insert
+    with pytest.raises(AssertionError, match="no insert"):
+        orphan = raw.head(1).with_columns(id=pl.lit("x"), _op=pl.lit("update"))
+        assert_primary_keys_valid(pl.concat([raw, orphan]), "id")
+    with pytest.raises(AssertionError):
+        assert_primary_keys_valid(raw.with_columns(id=pl.lit(None, dtype=pl.String)), "id")
 
 
 def test_inv2_every_foreign_key_resolves(run):

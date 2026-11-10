@@ -6,29 +6,40 @@ the interface slice 2 builds on, so it is agreed (and tested) before the first r
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 
 import polars as pl
+import pytest
 
 from expense_sim.config import load_spec
 from expense_sim.generators import ADVANCERS, accounts
 from expense_sim.rng import RunRng
 from expense_sim.world import PENDING_SCHEMA, World
 from tests.conftest import PLATFORM, do_run, modified_spec
+from tests.invariants import assert_primary_keys_valid, assert_update_timestamps
 
 AS_OF = date(2021, 12, 31)
 SCALE = 0.2
 
 
 def _fake_advance(world, day, rng):
-    """On the 15th, suspend the oldest account; draws from rng to prove create is unaffected."""
+    """On the 15th, suspend the oldest account at noon (and draw from rng).
+
+    Returns columns reversed and `credit_limit` as Float64: the loop must conform it.
+    """
     rng.random(5)
     current = world.table_frame("accounts")
     if day.day != 15 or current.is_empty():
         return current.head(0)
+    noon = datetime(day.year, day.month, day.day, 12, tzinfo=UTC)
     one = current.sort("created_at").head(1)
-    bump = pl.col("updated_at") + pl.duration(days=1)
-    return one.with_columns(status=pl.lit("suspended"), status_changed_at=bump, updated_at=bump)
+    changed = one.with_columns(
+        status=pl.lit("suspended"),
+        status_changed_at=pl.lit(noon),
+        updated_at=pl.lit(noon),
+        credit_limit=pl.col("credit_limit").cast(pl.Float64),
+    )
+    return changed.select(changed.columns[::-1])
 
 
 def test_advance_emits_updates_without_changing_what_create_draws(tmp_path, monkeypatch):
@@ -53,6 +64,12 @@ def test_advance_emits_updates_without_changing_what_create_draws(tmp_path, monk
     assert history["_op"].to_list()[0] == "insert"
     assert history["updated_at"].is_sorted(descending=False)
     assert history["updated_at"].n_unique() == history.height
+    assert_primary_keys_valid(raw, "id")
+    assert_update_timestamps(raw, "id")
+    # The loop conformed the advance output: spec column order and types, same as inserts.
+    expected = [c.name for c in run.spec.platforms[PLATFORM].table("accounts").columns]
+    assert raw.columns[: len(expected)] == expected
+    assert raw.schema["credit_limit"] == pl.Decimal(18, 2)
     # Final state reflects the updates, and key count is unaffected.
     final = run.final_state("accounts")
     assert final.height == inserts.height
@@ -73,11 +90,34 @@ def test_world_table_frame_keeps_latest_version_per_key():
         credit_limit=pl.lit(5000).cast(pl.Decimal(18, 2)),
         updated_at=pl.lit(date(2020, 1, 2)).cast(pl.Datetime("us", "UTC")),
     )
-    world.record("accounts", row)
-    world.record("accounts", row.with_columns(status=pl.lit("closed")))
+    world.insert("accounts", row)
+    world.update("accounts", row.with_columns(status=pl.lit("closed")))
     current = world.table_frame("accounts")
     assert current.height == 1
     assert current["status"].item() == "closed"
+    with pytest.raises(ValueError, match="unknown or repeated keys"):
+        world.update("accounts", row.with_columns(id=pl.lit("nope")))
+
+
+def test_update_timestamp_check_fails_on_broken_data(run):
+    """Guard: the shared check rejects updates that are on the wrong day or go backwards."""
+    raw = run.read("accounts")
+    first = raw.head(1)
+    late_day = first.with_columns(
+        _op=pl.lit("update"),
+        _extracted_at=pl.col("_extracted_at") + pl.duration(days=3),
+        _batch_id=pl.lit(f"{PLATFORM}-accounts-{first['created_at'].dt.date().item():%Y%m%d}"),
+    )
+    wrong_day = late_day.with_columns(
+        updated_at=pl.col("updated_at") + pl.duration(days=3),
+        status=pl.lit("suspended"),
+        status_changed_at=pl.col("status_changed_at") + pl.duration(days=3),
+    )
+    with pytest.raises(AssertionError, match="batch day"):
+        assert_update_timestamps(pl.concat([first, wrong_day]), "id")
+    backwards = late_day.with_columns(updated_at=pl.col("updated_at") - pl.duration(seconds=1))
+    with pytest.raises(AssertionError):
+        assert_update_timestamps(pl.concat([first, backwards]), "id")
 
 
 def test_overdue_pending_accounts_are_created_on_the_next_run():

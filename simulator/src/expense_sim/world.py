@@ -1,11 +1,14 @@
 """In-memory simulation state.
 
-Every emitted row (insert or update) is recorded per table as a list of daily chunks, so the
-daily loop never re-copies a growing frame. `table_frame` concatenates the chunks and keeps the
-latest version of each primary key: that is the current state `advance` functions read.
+Each table has one *current-state* frame holding the latest version of every row. `insert`
+appends new rows; `update` swaps in new versions of existing keys. History is not kept in
+memory (the emitted parquet files are the history), so memory is one copy of the data and
+`table_frame` is O(1). `advance` functions read the current state through `table_frame`, and
+slice 5's `day` command can save these frames as they are. Row order is not meaningful: an
+updated row moves to the end.
+
 Besides the tables, the world carries small cross-day state: a counter for unique tax ids and
 the queue of accounts that will be opened later for entities that get a second account.
-Save/load for the `day` command arrives in slice 5.
 """
 
 from __future__ import annotations
@@ -46,26 +49,35 @@ class World:
     )
     # Rows emitted on the current simulated day (inserts only), by table, for dependent creators.
     emitted: dict[str, pl.DataFrame] = field(default_factory=dict)
-    # Every row ever emitted, as daily chunks, by table (inserts and updates, oldest first).
-    _chunks: dict[str, list[pl.DataFrame]] = field(default_factory=dict)
+    # Current state by table: the latest version of every row emitted so far.
+    _current: dict[str, pl.DataFrame] = field(default_factory=dict)
 
-    def record(self, table: str, df: pl.DataFrame) -> None:
-        """Remember rows (new or updated) so they show up in `table_frame`."""
-        if df.height:
-            self._chunks.setdefault(table, []).append(df.select(self._columns(table)))
+    def insert(self, table: str, df: pl.DataFrame) -> None:
+        """Add new rows (already conformed to the spec schema) to the table's current state."""
+        if df.height == 0:
+            return
+        current = self._current.get(table)
+        merged = df if current is None else current.vstack(df)
+        # vstack leaves one chunk per call; consolidate occasionally to keep scans fast.
+        self._current[table] = merged.rechunk() if merged.n_chunks() > 32 else merged
+
+    def update(self, table: str, df: pl.DataFrame) -> None:
+        """Replace existing rows with their new versions. Every key must already exist."""
+        if df.height == 0:
+            return
+        pk = self.platform.table(table).primary_key
+        current = self._current.get(table, self.table_frame(table))
+        kept = current.filter(~pl.col(pk).is_in(df[pk].implode()))
+        if kept.height + df.height != current.height:
+            raise ValueError(f"{table}: update contains unknown or repeated keys")
+        self._current[table] = kept.vstack(df)
 
     def table_frame(self, table: str) -> pl.DataFrame:
-        """Current state of a table: the latest recorded version of each primary key."""
-        spec_table = self.platform.table(table)
-        chunks = self._chunks.get(table)
-        if not chunks:
-            return pl.DataFrame(schema=table_schema(spec_table))
-        return pl.concat(chunks).unique(
-            subset=[spec_table.primary_key], keep="last", maintain_order=True
-        )
-
-    def _columns(self, table: str) -> list[str]:
-        return [c.name for c in self.platform.table(table).columns]
+        """Current state of a table (latest version of each primary key)."""
+        current = self._current.get(table)
+        if current is None:
+            return pl.DataFrame(schema=table_schema(self.platform.table(table)))
+        return current
 
     @classmethod
     def create(

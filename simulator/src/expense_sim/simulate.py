@@ -9,7 +9,7 @@ from pathlib import Path
 import polars as pl
 
 from expense_sim.config import Spec
-from expense_sim.emit import Emitter
+from expense_sim.emit import Emitter, conform
 from expense_sim.generators import ADVANCERS, CREATORS
 from expense_sim.timeutil import daterange
 from expense_sim.world import World
@@ -47,16 +47,20 @@ def run_backfill(
     for day in daterange(start, as_of):
         world.emitted = {}
         for table in built:
+            spec_table = world.platform.table(table)
             batches = []
             advance = ADVANCERS.get(table)
             if advance is not None:
-                updated = advance(world, day, world.rng.for_key(table, "advance", day.toordinal()))
-                world.record(table, updated)
+                updated = conform(
+                    advance(world, day, world.rng.for_key(table, "advance", day.toordinal())),
+                    spec_table,
+                )
+                world.update(table, updated)
                 batches.append(updated.with_columns(_op=pl.lit("update")))
             create = CREATORS.get(table)
             if create is not None:
                 created = create(world, day, world.rng.for_key(table, day.toordinal()))
-                world.record(table, created)
+                world.insert(table, created)
                 world.emitted[table] = created
                 batches.append(created.with_columns(_op=pl.lit("insert")))
             summary.rows[table] += emitter.emit(table, day, pl.concat(batches))

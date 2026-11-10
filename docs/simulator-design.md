@@ -54,7 +54,7 @@ Suggested modules under `src/expense_sim/`:
 | `config.py` | Load and validate the spec (done) |
 | `rng.py` | Seeded generator tree; distribution samplers driven by spec `Distribution` objects |
 | `pools.py` | Name pools, merchant seed list, MCC-by-category map (distributions live in the spec) |
-| `world.py` | `World` state: every emitted row as daily chunks (`table_frame` = latest version per key) plus small cross-day state; save/load for the `day` command in slice 5 |
+| `world.py` | `World` state: one current-state frame per table (`insert`, `update`, `table_frame`; no history in memory) plus small cross-day state; save/load for the `day` command in slice 5 |
 | `generators/<table>.py` | One module per table: `create(world, day, rng)` (inserts) and optional `advance(world, day, rng)` (updates); registered in `generators/__init__.py` |
 | `simulate.py` | The daily loop: per table, `advance` (rows emitted as `update`) then `create` (rows emitted as `insert`) |
 | `emit.py` | Write partitioned parquet with metadata columns, splitting at `max_rows_per_file` |
@@ -97,6 +97,10 @@ row). Days with no changes for a table produce no file for that table.
 8. Budget amount <= account credit_limit; canceled purchases explain any would-be overspend.
 9. Every account with an active card has at least one transaction.
 10. Same seed + same as_of_date ⇒ byte-identical truth output (determinism test at small scale).
+11. An `update` row's `updated_at` falls on its batch day and is later than the previous version's;
+    if `status` changed, `status_changed_at` obeys the same two rules. (Checked by
+    `tests/invariants.py`; first exercised on slice 1's fake `advance`, applies to every
+    lifecycle from slice 2.)
 
 ## Build slices
 
@@ -106,7 +110,7 @@ output (row counts, distributions, null rates) in DuckDB, then review.
 | Slice | Scope | Done when |
 |---|---|---|
 | 1 ✅ | `rng.py`, `pools.py`, `merchants`, `business_entities`, `accounts` (creation only), `emit.py`, `backfill` | Parquet written per day; invariants 1, 2, 10 pass; credit_limit and signup curves look right |
-| 2 | `users`, `account_user_memberships`, account lifecycle (`advance`), `_op` change tracking and saved world state | Invariants 5 (accounts part), 6, 7 pass; status changes are emitted as `update` rows with the new full row |
+| 2 | `users`, `account_user_memberships`, account lifecycle (`advance`), `_op` change tracking and saved world state | Invariants 5 (accounts part), 6, 7 pass; status changes are emitted as `update` rows with the new full row; invariant 11 passes on real lifecycle data |
 | 3 | `budgets`, `cards` | Invariants 7, 8 pass |
 | 4 | `transactions` creation + pending → cleared/canceled lifecycle (uses slice 2's `advance`) | Invariants 3, 4, 9 pass; updates emitted on clearing day |
 | 5 | `world.py` save/load + `day` command | `backfill` to D then `day` D+1 equals `backfill` to D+1 |
@@ -118,8 +122,12 @@ output (row counts, distributions, null rates) in DuckDB, then review.
   updated rows; `advance` uses its own random key so adding it never changes `create` output.
   Change tracking is by construction, not by diffing: rows from `advance` are `update`, rows
   from `create` are `insert`. This is why it lands in slice 2, the first slice with updates.
+- `World` keeps one current-state frame per table, updated by `insert`/`update`, so `table_frame`
+  is O(1) and memory holds one copy of the data (the parquet files are the history). `update`
+  rejects unknown or repeated keys. The loop conforms `advance` output to the spec schema.
 - Constants and distributions live in the spec: `Table.params` for generator constants (formed-date
-  floor, name mix, suffix weights, shorten rate, merchant age), column distributions for state,
+  floor, name mix, suffix weights, shorten rate, merchant age), validated per table in `config.py`
+  (unknown or missing keys, ranges, weights summing to 1) so `sim validate` catches typos, column distributions for state,
   and the `scaled` flag for volumes. Only name pools and the MCC map stay in `pools.py`.
 
 - Accounts are all created `active`; the spec's final-status mix applies once lifecycle exists (slice 2).

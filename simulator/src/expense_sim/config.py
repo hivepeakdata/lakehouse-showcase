@@ -17,7 +17,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 DEFAULT_SPEC_PATH = Path(__file__).resolve().parents[2] / "config" / "platforms.yml"
 
@@ -190,13 +197,48 @@ class Volume(_Strict):
         return None
 
 
+# --------------------------------------------------------------------------
+# Per-table generator parameters
+# --------------------------------------------------------------------------
+# `params` holds constants a generator needs that are neither a column distribution nor a
+# volume. Each table's keys are declared here, so `sim validate` rejects misspelled or missing
+# keys, out-of-range values and weights that don't sum to 1, instead of failing mid-backfill
+# (or, for weights, silently rescaling them).
+
+
+class MerchantParams(_Strict):
+    max_age_days: int = Field(gt=0)  # created_at falls up to this many days before start_date
+
+
+class BusinessEntityParams(_Strict):
+    earliest_formed_date: date
+    two_word_name_share: float = Field(ge=0, le=1)  # "Harper Logistics" vs "Harper & Quinn"
+    legal_suffix_weights: dict[str, float]
+
+    @model_validator(mode="after")
+    def _weights(self) -> BusinessEntityParams:
+        _check_categorical(self.legal_suffix_weights, "legal_suffix_weights")
+        return self
+
+
+class AccountParams(_Strict):
+    trade_name_shorten_rate: float = Field(ge=0, le=1)  # 'Acme Holdings, LLC' -> 'Acme'
+
+
+# A table without an entry here must not set params.
+TABLE_PARAMS: dict[str, type[BaseModel]] = {
+    "merchants": MerchantParams,
+    "business_entities": BusinessEntityParams,
+    "accounts": AccountParams,
+}
+
+
 class Table(_Strict):
     name: str
     grain: str
     scaled: bool = True
     volume: Volume
-    # Generator-specific constants that aren't a column distribution or a volume. Each generator
-    # documents and reads its own keys; a missing key fails loudly rather than defaulting.
+    # Generator constants, checked against TABLE_PARAMS[name]. Generators read them by key.
     params: dict[str, Any] = {}
     columns: list[Column]
     rules: list[str] = []
@@ -211,6 +253,15 @@ class Table(_Strict):
         pks = [c.name for c in self.columns if c.primary_key]
         if len(pks) != 1:
             raise ValueError(f"table {self.name}: expected exactly one primary key, got {pks}")
+        model = TABLE_PARAMS.get(self.name)
+        if model is None:
+            if self.params:
+                raise ValueError(f"table {self.name}: unexpected params {sorted(self.params)}")
+        else:
+            try:
+                model.model_validate(self.params)
+            except ValidationError as e:
+                raise ValueError(f"table {self.name}: invalid params: {e}") from e
         return self
 
     def column(self, name: str) -> Column:
