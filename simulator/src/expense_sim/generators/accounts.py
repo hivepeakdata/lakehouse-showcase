@@ -23,14 +23,15 @@ from expense_sim.rng import sample_categorical, sample_numeric, uuid4_strings
 from expense_sim.timeutil import random_timestamps_on
 from expense_sim.world import PENDING_SCHEMA, World
 
-_SHORTEN_PROBABILITY = 0.30  # 'Acme Holdings' is displayed as 'Acme'
 _LEGAL_SUFFIX_RE = r",\s[^,]+$"
 
 
-def _trade_name(rng: np.random.Generator, base_names: np.ndarray) -> np.ndarray:
+def _trade_name(
+    rng: np.random.Generator, base_names: np.ndarray, shorten_rate: float
+) -> np.ndarray:
     """Display name: the legal name without its suffix, sometimes shortened to its first words."""
     words = np.char.partition(base_names, " ")  # (n, 3): first word, sep, rest
-    shorten = (rng.random(len(base_names)) < _SHORTEN_PROBABILITY) & (words[:, 2] != "")
+    shorten = (rng.random(len(base_names)) < shorten_rate) & (words[:, 2] != "")
     return np.where(shorten, words[:, 0], base_names)
 
 
@@ -73,8 +74,10 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
         first = pl.DataFrame({"business_entity_id": entities["id"], "base_name": base})
         _schedule_extra_accounts(world, rng, day, entities, base)
 
-    due = world.pending_accounts.filter(pl.col("due_date") == day)
-    world.pending_accounts = world.pending_accounts.filter(pl.col("due_date") != day)
+    # `<=`, not `==`: an account whose day was skipped (e.g. a missed `day` run) is not lost.
+    is_due = pl.col("due_date") <= day
+    due = world.pending_accounts.filter(is_due)
+    world.pending_accounts = world.pending_accounts.filter(~is_due)
 
     n_first, n_due = first.height, due.height
     n = n_first + n_due
@@ -87,7 +90,7 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     base_names = np.concatenate(
         [first["base_name"].to_numpy(), due["base_name"].to_numpy()]
     ).astype("U")
-    names = _trade_name(rng, base_names)
+    names = _trade_name(rng, base_names, table.params["trade_name_shorten_rate"])
     tags = rng.choice(SECOND_ACCOUNT_TAGS, size=n)
     is_extra = np.arange(n) >= n_first
     names = np.where(is_extra, np.char.add(np.char.add(names, " "), tags), names)

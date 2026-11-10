@@ -14,17 +14,12 @@ import numpy as np
 import polars as pl
 
 from expense_sim.emit import conform, empty_frame
-from expense_sim.pools import (
-    LEGAL_SUFFIX_WEIGHTS,
-    NAME_DESCRIPTORS,
-    STATE_WEIGHTS,
-)
+from expense_sim.pools import NAME_DESCRIPTORS
 from expense_sim.rng import sample_categorical, uuid4_strings
 from expense_sim.timeutil import dates_from_epoch_days, epoch_days
 from expense_sim.volumes import daily_mean
 from expense_sim.world import World
 
-_EARLIEST_FORMED = date(1990, 1, 1)
 # EIN-shaped ids: prefix 10-99, serial 0000000-9999999 -> 9e8 distinct values.
 _TAX_ID_SPACE = 90 * 10**7
 _TAX_ID_MULTIPLIER = (
@@ -40,14 +35,14 @@ def _digit_string(rng: np.random.Generator, n: int, digits: int) -> np.ndarray:
 
 def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     table = world.platform.table("business_entities")
-    n = int(rng.poisson(daily_mean(table.volume, world.start_date, day, world.scale)))
+    n = int(rng.poisson(daily_mean(table, world.start_date, day, world.scale)))
     if n == 0:
         return empty_frame(table)
 
     pools = world.pools
     last = pools.last_names
     base = np.where(
-        rng.random(n) < 0.75,
+        rng.random(n) < table.params["two_word_name_share"],
         np.char.add(
             np.char.add(last[rng.integers(0, len(last), n)], " "),
             rng.choice(NAME_DESCRIPTORS, n),
@@ -57,7 +52,7 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
             last[rng.integers(0, len(last), n)],
         ),
     )
-    suffix = sample_categorical(rng, LEGAL_SUFFIX_WEIGHTS, n)
+    suffix = sample_categorical(rng, table.params["legal_suffix_weights"], n)
     legal_name = np.char.add(np.char.add(base, ", "), suffix)
 
     # tax_id: scramble a counter; the offset is a run constant from its own keyed stream.
@@ -74,8 +69,9 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     duns = pl.Series(_digit_string(rng, n, 9))
     duns = pl.when(pl.Series(rng.random(n) < duns_col.null_rate)).then(None).otherwise(duns)
 
-    span = (day - _EARLIEST_FORMED).days  # formed strictly before the first account's day
-    formed = epoch_days(_EARLIEST_FORMED) + rng.integers(0, span, n)
+    earliest = date.fromisoformat(table.params["earliest_formed_date"])
+    span = (day - earliest).days  # formed strictly before the first account's day
+    formed = epoch_days(earliest) + rng.integers(0, span, n)
 
     df = pl.DataFrame(
         {
@@ -85,7 +81,7 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
             "industry_naics": sample_categorical(
                 rng, table.column("industry_naics").distribution, n
             ),
-            "state": sample_categorical(rng, STATE_WEIGHTS, n),
+            "state": sample_categorical(rng, table.column("state").distribution, n),
             "employee_count_band": sample_categorical(
                 rng, table.column("employee_count_band").distribution, n
             ),

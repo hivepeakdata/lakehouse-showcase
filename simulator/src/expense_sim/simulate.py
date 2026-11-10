@@ -1,4 +1,4 @@
-"""The daily loop: for each simulated day, run each table's generator and emit the batch."""
+"""The daily loop: per simulated day and table, advance existing rows, create new ones, emit."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import polars as pl
 
 from expense_sim.config import Spec
 from expense_sim.emit import Emitter
-from expense_sim.generators import GENERATORS
+from expense_sim.generators import ADVANCERS, CREATORS
 from expense_sim.timeutil import daterange
 from expense_sim.world import World
 
@@ -39,18 +39,26 @@ def run_backfill(
     emitter.reset()
 
     order = world.platform.generation_order
+    built = [t for t in order if t in CREATORS or t in ADVANCERS]
     summary = RunSummary(
-        rows={t: 0 for t in order if t in GENERATORS},
-        skipped_tables=[t for t in order if t not in GENERATORS],
+        rows={t: 0 for t in built},
+        skipped_tables=[t for t in order if t not in built],
     )
     for day in daterange(start, as_of):
         world.emitted = {}
-        for table in order:
-            generator = GENERATORS.get(table)
-            if generator is None:
-                continue
-            df = generator(world, day, world.rng.for_key(table, day.toordinal()))
-            world.emitted[table] = df
-            summary.rows[table] += emitter.emit(table, day, df.with_columns(_op=pl.lit("insert")))
+        for table in built:
+            batches = []
+            advance = ADVANCERS.get(table)
+            if advance is not None:
+                updated = advance(world, day, world.rng.for_key(table, "advance", day.toordinal()))
+                world.record(table, updated)
+                batches.append(updated.with_columns(_op=pl.lit("update")))
+            create = CREATORS.get(table)
+            if create is not None:
+                created = create(world, day, world.rng.for_key(table, day.toordinal()))
+                world.record(table, created)
+                world.emitted[table] = created
+                batches.append(created.with_columns(_op=pl.lit("insert")))
+            summary.rows[table] += emitter.emit(table, day, pl.concat(batches))
     summary.files = dict(emitter.files_written)
     return summary

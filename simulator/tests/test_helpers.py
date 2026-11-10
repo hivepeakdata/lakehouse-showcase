@@ -71,13 +71,21 @@ def test_cents_to_decimal_is_exact_including_negatives():
 
 def test_growth_curve_sums_to_target_by_reference_date_and_grows():
     spec = load_spec()
-    volume = spec.platforms["expense_product"].table("business_entities").volume
+    table = spec.platforms["expense_product"].table("business_entities")
+    volume = table.volume
     start = spec.defaults.start_date
     ref = volume.growth.reference_date
-    means = [daily_mean(volume, start, d, 1.0) for d in daterange(start, ref)]
+    means = [daily_mean(table, start, d, 1.0) for d in daterange(start, ref)]
     assert abs(sum(means) - volume.base_rows) < 1e-6 * volume.base_rows
     assert means[-1] > 5 * means[0]
     # The curve is anchored to the reference date, so as_of never changes earlier days.
-    assert (
-        daily_mean(volume, start, date(2021, 6, 1), 1.0) == means[(date(2021, 6, 1) - start).days]
-    )
+    assert daily_mean(table, start, date(2021, 6, 1), 1.0) == means[(date(2021, 6, 1) - start).days]
+
+
+def test_no_crc32_collision_between_spec_table_names():
+    """Keyed RNG hashes table names with CRC32 (ADR 0002); two tables must never share a key."""
+    import zlib
+
+    names = [t.name for p in load_spec().platforms.values() for t in p.tables]
+    names += ["advance", "extracted_at", "tax_id_offset"]
+    assert len({zlib.crc32(n.encode()) for n in names}) == len(names)

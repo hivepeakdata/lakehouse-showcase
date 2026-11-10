@@ -53,10 +53,10 @@ Suggested modules under `src/expense_sim/`:
 |---|---|
 | `config.py` | Load and validate the spec (done) |
 | `rng.py` | Seeded generator tree; distribution samplers driven by spec `Distribution` objects |
-| `pools.py` | Name pools, merchant seed list, MCC-by-category map, state weights |
-| `world.py` | `World` state container; save/load state as parquet for the `day` command |
-| `generators/<table>.py` | One module per table: `create(world, day, rng)` and `advance(world, day, rng)` |
-| `simulate.py` | The daily loop; change tracking (compare with the previous day to set `_op`) |
+| `pools.py` | Name pools, merchant seed list, MCC-by-category map (distributions live in the spec) |
+| `world.py` | `World` state: every emitted row as daily chunks (`table_frame` = latest version per key) plus small cross-day state; save/load for the `day` command in slice 5 |
+| `generators/<table>.py` | One module per table: `create(world, day, rng)` (inserts) and optional `advance(world, day, rng)` (updates); registered in `generators/__init__.py` |
+| `simulate.py` | The daily loop: per table, `advance` (rows emitted as `update`) then `create` (rows emitted as `insert`) |
 | `emit.py` | Write partitioned parquet with metadata columns, splitting at `max_rows_per_file` |
 | `corrupt.py` | Apply the `corruption` section to emitted batches |
 | `cli.py` | `validate`, `backfill`, `day` (skeleton done) |
@@ -106,13 +106,21 @@ output (row counts, distributions, null rates) in DuckDB, then review.
 | Slice | Scope | Done when |
 |---|---|---|
 | 1 ✅ | `rng.py`, `pools.py`, `merchants`, `business_entities`, `accounts` (creation only), `emit.py`, `backfill` | Parquet written per day; invariants 1, 2, 10 pass; credit_limit and signup curves look right |
-| 2 | `users`, `account_user_memberships`, account lifecycle | Invariants 5 (accounts part), 6, 7 pass |
+| 2 | `users`, `account_user_memberships`, account lifecycle (`advance`), `_op` change tracking and saved world state | Invariants 5 (accounts part), 6, 7 pass; status changes are emitted as `update` rows with the new full row |
 | 3 | `budgets`, `cards` | Invariants 7, 8 pass |
-| 4 | `transactions` creation + pending → cleared/canceled lifecycle, change tracking (`_op`) | Invariants 3, 4, 9 pass; updates emitted on clearing day |
+| 4 | `transactions` creation + pending → cleared/canceled lifecycle (uses slice 2's `advance`) | Invariants 3, 4, 9 pass; updates emitted on clearing day |
 | 5 | `world.py` save/load + `day` command | `backfill` to D then `day` D+1 equals `backfill` to D+1 |
 | 6 | `corrupt.py` | Each corruption rate is within tolerance of the spec; truth/ is untouched |
 
 ### Slice 1 notes
+
+- Generator interface (agreed before slice 2): `create` returns new rows, `advance` returns full
+  updated rows; `advance` uses its own random key so adding it never changes `create` output.
+  Change tracking is by construction, not by diffing: rows from `advance` are `update`, rows
+  from `create` are `insert`. This is why it lands in slice 2, the first slice with updates.
+- Constants and distributions live in the spec: `Table.params` for generator constants (formed-date
+  floor, name mix, suffix weights, shorten rate, merchant age), column distributions for state,
+  and the `scaled` flag for volumes. Only name pools and the MCC map stay in `pools.py`.
 
 - Accounts are all created `active`; the spec's final-status mix applies once lifecycle exists (slice 2).
 - Entities and their first account are created on the same day. Extra accounts (spec `per_parent`

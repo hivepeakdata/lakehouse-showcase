@@ -16,9 +16,8 @@ from expense_sim.emit import conform, empty_frame
 from expense_sim.pools import CATEGORY_MCCS, KNOWN_MERCHANTS, OTHER_COUNTRIES
 from expense_sim.rng import sample_categorical, uuid4_strings
 from expense_sim.timeutil import MICROS_PER_DAY, epoch_days, timestamps_from_micros
+from expense_sim.volumes import target_rows
 from expense_sim.world import World
-
-_MAX_AGE_DAYS = 1825  # merchants predate the simulation by up to five years
 
 
 def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
@@ -26,13 +25,13 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     if day != world.start_date:
         return empty_frame(table)
 
-    n = table.volume.base_rows
+    n = target_rows(table, world.scale)  # spec `scaled: false` keeps this at base_rows
     n_known = min(len(KNOWN_MERCHANTS), n)
     n_tail = n - n_known
     category_dist = table.column("category").distribution
     country_dist = table.column("country").distribution
 
-    known = KNOWN_MERCHANTS[:n_known]
+    known = KNOWN_MERCHANTS[:n_known]  # n < 60 (a scaled-down test spec) keeps the first n
     known_names = [k[0] for k in known]
     known_categories = [k[1] for k in known]
     known_mccs = [k[2] for k in known]
@@ -43,8 +42,11 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
         target[c] -= 1
     tail_weights = {c: max(v, 0.0) for c, v in target.items()}
     total = sum(tail_weights.values())
-    tail_dist = {c: v / total for c, v in tail_weights.items()}
-    tail_categories = sample_categorical(rng, tail_dist, n_tail)
+    if n_tail:
+        tail_dist = {c: v / total for c, v in tail_weights.items()}
+        tail_categories = sample_categorical(rng, tail_dist, n_tail)
+    else:
+        tail_categories = np.array([], dtype="U1")
 
     tail_mccs = np.empty(n_tail, dtype="U4")
     for category, mccs in CATEGORY_MCCS.items():
@@ -58,7 +60,7 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     # Seeded merchants are domestic unless the draw says otherwise; keep the draw for the tail.
     countries[:n_known] = "US"
 
-    age_days = rng.integers(1, _MAX_AGE_DAYS + 1, n)
+    age_days = rng.integers(1, table.params["max_age_days"] + 1, n)
     micros = (epoch_days(day) - age_days) * MICROS_PER_DAY + rng.integers(0, MICROS_PER_DAY, n)
 
     names = np.concatenate(
@@ -74,6 +76,4 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
             "created_at": timestamps_from_micros(micros),
         }
     )
-    df = conform(df, table)
-    world.merchants = df
-    return df
+    return conform(df, table)

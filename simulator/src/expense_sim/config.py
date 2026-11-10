@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -195,6 +195,9 @@ class Table(_Strict):
     grain: str
     scaled: bool = True
     volume: Volume
+    # Generator-specific constants that aren't a column distribution or a volume. Each generator
+    # documents and reads its own keys; a missing key fails loudly rather than defaulting.
+    params: dict[str, Any] = {}
     columns: list[Column]
     rules: list[str] = []
     lifecycle: list[str] = []

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
 import polars as pl
 import pytest
+import yaml
 
-from expense_sim.config import Spec, load_spec
+from expense_sim.config import DEFAULT_SPEC_PATH, Spec, load_spec
 from expense_sim.simulate import RunSummary, run_backfill
 
 PLATFORM = "expense_product"
@@ -43,6 +46,23 @@ def read_table(root: Path, table: str) -> pl.DataFrame:
 
 def final_state(df: pl.DataFrame, pk: str) -> pl.DataFrame:
     return df.sort("_extracted_at").unique(subset=[pk], keep="last", maintain_order=True)
+
+
+def modified_spec(edit: Callable[[Callable[[str], dict]], None]) -> Spec:
+    """Load the real spec, let `edit(table_dict)` change raw tables, and validate the result."""
+    raw = copy.deepcopy(yaml.safe_load(DEFAULT_SPEC_PATH.read_text(encoding="utf-8")))
+    tables = {t["name"]: t for t in raw["platforms"][PLATFORM]["tables"]}
+    edit(tables.__getitem__)
+    return Spec.model_validate(raw)
+
+
+def two_account_spec() -> Spec:
+    """Half of all entities get a second account, so the pending-account queue is exercised."""
+
+    def edit(table):
+        table("accounts")["volume"]["per_parent"]["distribution"] = {1: 0.5, 2: 0.5}
+
+    return modified_spec(edit)
 
 
 def do_run(

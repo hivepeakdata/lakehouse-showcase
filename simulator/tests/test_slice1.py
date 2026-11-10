@@ -8,7 +8,6 @@ are tested in the slice that builds them.
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import re
 import uuid
@@ -17,11 +16,9 @@ from pathlib import Path
 
 import polars as pl
 import pytest
-import yaml
 
-from expense_sim.config import DEFAULT_SPEC_PATH, Spec
 from expense_sim.emit import polars_dtype
-from tests.conftest import PLATFORM, do_run
+from tests.conftest import PLATFORM, do_run, modified_spec, two_account_spec
 
 BUILT = ["merchants", "business_entities", "accounts"]
 
@@ -31,11 +28,26 @@ BUILT = ["merchants", "business_entities", "accounts"]
 
 @pytest.mark.parametrize("table", BUILT)
 def test_inv1_primary_keys_unique(run, table):
+    """Checked on the raw emitted rows: `final_state` would hide duplicates by deduplicating."""
     pk = run.spec.platforms[PLATFORM].table(table).primary_key
-    df = run.final_state(table)
-    assert df.height > 0
-    assert df[pk].n_unique() == df.height
-    assert df[pk].null_count() == 0
+    raw = run.read(table)
+    assert raw.height > 0
+    assert raw[pk].null_count() == 0
+    # Every key is inserted exactly once ...
+    inserts = raw.filter(pl.col("_op") == "insert")
+    assert inserts[pk].n_unique() == inserts.height
+    # ... later versions can only be updates, and a batch never repeats a key.
+    assert raw.group_by(pk, "_batch_id").len()["len"].max() == 1
+    assert set(raw.filter(pl.col("_op") == "update")[pk]) <= set(inserts[pk])
+    assert run.final_state(table).height == inserts.height
+
+
+def test_inv1_check_would_catch_a_duplicate_insert(run):
+    """Guard the guard: the same assertions fail on rows with a duplicated insert."""
+    raw = run.read("accounts")
+    dup = pl.concat([raw, raw.head(1)])
+    inserts = dup.filter(pl.col("_op") == "insert")
+    assert inserts["id"].n_unique() != inserts.height
 
 
 def test_inv2_every_foreign_key_resolves(run):
@@ -52,12 +64,43 @@ def test_inv2_every_foreign_key_resolves(run):
     assert checked >= 1  # accounts.business_entity_id
 
 
-def test_inv10_same_seed_same_as_of_is_byte_identical(tmp_path):
-    a = do_run(tmp_path / "a", as_of=date(2021, 12, 31), scale=0.05)
-    b = do_run(tmp_path / "b", as_of=date(2021, 12, 31), scale=0.05)
+def test_inv2_parent_is_emitted_on_or_before_the_childs_day(run):
+    """Incremental loads need the parent row to arrive no later than the child that points at it."""
+    platform = run.spec.platforms[PLATFORM]
+    day = pl.col("_batch_id").str.extract(r"(\d{8})$").str.to_date("%Y%m%d")
+    for name in BUILT:
+        for col in platform.table(name).columns:
+            if col.references is None:
+                continue
+            ref = col.references
+            parent = (
+                run.read(ref.table)
+                .filter(pl.col("_op") == "insert")
+                .select(pl.col(ref.column).alias("_key"), day.alias("parent_day"))
+            )
+            child = (
+                run.read(name)
+                .filter(pl.col("_op") == "insert")
+                .select(pl.col(col.name).alias("_key"), day.alias("child_day"))
+            )
+            joined = child.join(parent, on="_key")
+            assert joined.height == child.height
+            assert (joined["parent_day"] <= joined["child_day"]).all(), f"{name}.{col.name}"
+
+
+@pytest.mark.parametrize("spec_name", ["default", "two_accounts"])
+def test_inv10_same_seed_same_as_of_is_byte_identical(tmp_path, spec_name):
+    """`two_accounts` makes the cross-day pending-account queue a real part of what must match."""
+    spec = two_account_spec() if spec_name == "two_accounts" else None
+    kw = {"as_of": date(2022, 12, 31), "scale": 0.05, "spec": spec}
+    a = do_run(tmp_path / "a", **kw)
+    b = do_run(tmp_path / "b", **kw)
     assert _digests(a.truth) == _digests(b.truth)
     assert _digests(a.landing) == _digests(b.landing)
     assert len(_digests(a.truth)) > 100
+    if spec_name == "two_accounts":
+        accounts = a.read("accounts")
+        assert accounts["business_entity_id"].n_unique() < accounts.height  # extras were created
 
 
 def test_inv10_different_seed_differs(tmp_path):
@@ -66,13 +109,16 @@ def test_inv10_different_seed_differs(tmp_path):
     assert _digests(a.truth) != _digests(b.truth)
 
 
-def test_extending_as_of_does_not_change_earlier_days(tmp_path):
+@pytest.mark.parametrize("spec_name", ["default", "two_accounts"])
+def test_extending_as_of_does_not_change_earlier_days(tmp_path, spec_name):
     """Keyed per-(table, day) randomness: a longer run must reproduce the shorter run exactly.
 
-    This is the property slice 5 (`day` command == backfill) relies on.
+    This is the property slice 5 (`day` command == backfill) relies on. With `two_accounts`, it
+    also covers accounts queued before the shorter run's as_of and created after it.
     """
-    short = do_run(tmp_path / "short", as_of=date(2021, 6, 30), scale=0.05)
-    long = do_run(tmp_path / "long", as_of=date(2021, 9, 30), scale=0.05)
+    spec = two_account_spec() if spec_name == "two_accounts" else None
+    short = do_run(tmp_path / "short", as_of=date(2021, 6, 30), scale=0.05, spec=spec)
+    long = do_run(tmp_path / "long", as_of=date(2021, 9, 30), scale=0.05, spec=spec)
     short_files = _digests(short.truth)
     long_files = _digests(long.truth)
     assert short_files
@@ -166,18 +212,39 @@ def test_merchants_are_unscaled_and_follow_spec(run):
 def test_merchant_mcc_is_consistent_with_category(run):
     from expense_sim.pools import CATEGORY_MCCS, KNOWN_MERCHANTS
 
-    assert set(CATEGORY_MCCS) >= set(
+    spec_categories = set(
         run.spec.platforms[PLATFORM].table("merchants").column("category").distribution
     )
+    assert set(CATEGORY_MCCS) >= spec_categories
+    # An MCC identifies one category, so silver can map MCC -> category through this list.
+    owners = [c for c, mccs in CATEGORY_MCCS.items() for _ in mccs]
+    all_mccs = [m for mccs in CATEGORY_MCCS.values() for m in mccs]
+    assert len(all_mccs) == len(set(all_mccs)), "an MCC is listed under two categories"
+    assert len(owners) == len(all_mccs)
+    # Seeded merchants must agree with the map too.
+    assert [(n, c, m) for n, c, m in KNOWN_MERCHANTS if m not in CATEGORY_MCCS[c]] == []
+    # Every emitted merchant row, seeded or generated, agrees with it.
     df = run.read("merchants")
-    known = {name: mcc for name, _, mcc in KNOWN_MERCHANTS}
-    tail = df.filter(~pl.col("name").is_in(list(known)))
     bad = [
         (c, m)
-        for c, m in tail.select("category", "mcc").unique().iter_rows()
+        for c, m in df.select("category", "mcc").unique().iter_rows()
         if m not in CATEGORY_MCCS[c]
     ]
     assert not bad
+
+
+def test_merchant_names_are_unique(run):
+    df = run.read("merchants")
+    assert df["name"].n_unique() == df.height
+
+
+def test_scaled_flag_in_spec_controls_merchant_volume(tmp_path):
+    def edit(table):
+        table("merchants")["scaled"] = True
+
+    spec = modified_spec(edit)
+    run = do_run(tmp_path, as_of=date(2020, 1, 31), scale=0.1, spec=spec)
+    assert run.read("merchants").height == 500  # 5000 * 0.1, instead of the unscaled 5000
 
 
 # --- business_entities --------------------------------------------------------------------------
@@ -203,8 +270,10 @@ def test_entity_columns_follow_spec(run):
     assert df["legal_name"].str.contains(r", (LLC|Inc\.|Corp\.|L\.P\.|PLLC)$").all()
     assert set(df["industry_naics"]) <= set(table.column("industry_naics").distribution)
     assert set(df["employee_count_band"]) <= set(table.column("employee_count_band").distribution)
-    assert df["state"].str.contains(r"^[A-Z]{2}$").all()
-    assert (df["formed_date"] >= date(1990, 1, 1)).all()
+    assert set(df["state"]) <= set(table.column("state").distribution)
+    suffixes = table.params["legal_suffix_weights"]
+    assert {n.rsplit(", ", 1)[1] for n in df["legal_name"]} <= set(suffixes)
+    assert (df["formed_date"] >= date.fromisoformat(table.params["earliest_formed_date"])).all()
 
 
 def test_entity_formed_before_first_account(run):
@@ -248,16 +317,8 @@ def test_signups_grow_over_time(run):
     assert per_year["count"][-2] > per_year["count"][0]  # 2025 vs 2020
 
 
-def _two_account_spec() -> Spec:
-    raw = yaml.safe_load(DEFAULT_SPEC_PATH.read_text(encoding="utf-8"))
-    raw = copy.deepcopy(raw)
-    accounts = next(t for t in raw["platforms"][PLATFORM]["tables"] if t["name"] == "accounts")
-    accounts["volume"]["per_parent"]["distribution"] = {1: 0.5, 2: 0.5}
-    return Spec.model_validate(raw)
-
-
 def test_additional_accounts_appear_after_the_configured_delay(tmp_path):
-    spec = _two_account_spec()
+    spec = two_account_spec()
     run = do_run(tmp_path, as_of=date(2026, 11, 1), scale=0.02, spec=spec)
     accounts = run.read("accounts").sort("created_at")
     per_entity = accounts.group_by("business_entity_id").agg(

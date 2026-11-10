@@ -57,6 +57,12 @@ def sample_numeric(rng: np.random.Generator, dist: NumericDistribution, n: int) 
     """Draw `n` floats from a spec numeric distribution.
 
     Order of operations: draw, add `offset` (poisson), round to `round_to`, clip to [min, max].
+
+    Out-of-range draws are clipped, not redrawn. Clipping keeps the draw count fixed (so the
+    stream stays aligned and vectorized, with no rejection loop) and bounds are hard limits.
+    The cost is a visible spike at each bound, e.g. ~2-3% of credit limits at the $5,000 floor.
+    That mass is the realistic part of a "minimum limit" product rule: many small customers get
+    the floor. Redrawing would instead smear it into the interior and change the spec's median.
     """
     if dist.type == "lognormal":
         x = np.exp(np.log(dist.median) + dist.sigma * rng.standard_normal(n))

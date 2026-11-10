@@ -31,3 +31,10 @@ the generator.
 - Streams for different keys are statistically independent only as far as SeedSequence guarantees
   it for distinct spawn keys, which is the documented use. CRC32 collisions between table names are
   possible in principle; a test over the real table names would catch one.
+- Byte-identical output holds for a fixed environment, not across upgrades. It depends on the
+  spec's key order (YAML mappings are read in file order) and on the Faker, numpy and polars
+  versions pinned in `uv.lock`; upgrading any of them can change values or file bytes. That is
+  acceptable: determinism is asserted by comparing two runs in the same environment, and a
+  lockfile bump that changes output is a deliberate, reviewable event.
+- `advance` (lifecycle) draws use their own key, `(table, "advance", day)`, distinct from
+  `create`'s `(table, day)`, so adding a lifecycle never shifts what `create` produces.
