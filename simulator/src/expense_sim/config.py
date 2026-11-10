@@ -1,0 +1,361 @@
+"""Load and validate the simulator spec (config/platforms.yml).
+
+The spec is the contract for the simulator. Validation here catches structural
+mistakes early: typos in keys, unknown data types, foreign keys that point at
+missing tables or columns, generation order that would create a child before
+its parent, and categorical weights that don't sum to 1.
+
+Behavioral rules (`rules`, `lifecycle`) are plain English and are enforced by
+the generators and by invariant tests, not here.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+DEFAULT_SPEC_PATH = Path(__file__).resolve().parents[2] / "config" / "platforms.yml"
+
+_DATA_TYPE_RE = re.compile(
+    r"^(uuid|string|integer|boolean|date|timestamp_utc|decimal\(\s*\d+\s*,\s*\d+\s*\))$"
+)
+_WEIGHT_TOLERANCE = 1e-6
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+# --------------------------------------------------------------------------
+# Distributions
+# --------------------------------------------------------------------------
+
+
+class NumericDistribution(_Strict):
+    type: Literal["lognormal", "uniform", "poisson", "normal"]
+    median: float | None = None
+    mean: float | None = None
+    sigma: float | None = None
+    min: float | None = None
+    max: float | None = None
+    offset: float | None = None
+    round_to: float | None = None
+
+    @model_validator(mode="after")
+    def _check_params(self) -> NumericDistribution:
+        required = {
+            "lognormal": ("median", "sigma"),
+            "uniform": ("min", "max"),
+            "poisson": ("mean",),
+            "normal": ("mean", "sigma"),
+        }[self.type]
+        missing = [p for p in required if getattr(self, p) is None]
+        if missing:
+            raise ValueError(f"{self.type} distribution requires {missing}")
+        if self.min is not None and self.max is not None and self.min > self.max:
+            raise ValueError(f"min ({self.min}) > max ({self.max})")
+        if self.sigma is not None and self.sigma <= 0:
+            raise ValueError("sigma must be > 0")
+        return self
+
+
+CategoricalDistribution = dict[str | int | bool, float]
+Distribution = NumericDistribution | CategoricalDistribution
+
+
+def _check_categorical(dist: CategoricalDistribution, where: str) -> None:
+    if not dist:
+        raise ValueError(f"{where}: categorical distribution is empty")
+    if any(w < 0 for w in dist.values()):
+        raise ValueError(f"{where}: negative weight")
+    total = sum(dist.values())
+    if abs(total - 1.0) > _WEIGHT_TOLERANCE:
+        raise ValueError(f"{where}: weights sum to {total:.6f}, expected 1.0")
+
+
+# --------------------------------------------------------------------------
+# Columns and tables
+# --------------------------------------------------------------------------
+
+
+class Reference(_Strict):
+    table: str
+    column: str
+    cardinality: Literal["many_to_one", "one_to_one"] = "many_to_one"
+
+
+class Column(_Strict):
+    name: str
+    data_type: str
+    primary_key: bool = False
+    nullable: bool = False
+    null_rate: float | None = Field(default=None, ge=0, le=1)
+    references: Reference | None = None
+    distribution: Distribution | None = None
+    values: list[str] | None = None
+    format: str | None = None
+    notes: str | None = None
+
+    @field_validator("data_type")
+    @classmethod
+    def _known_type(cls, v: str) -> str:
+        if not _DATA_TYPE_RE.match(v):
+            raise ValueError(f"unknown data_type {v!r}")
+        return v
+
+    @field_validator("format")
+    @classmethod
+    def _valid_regex(cls, v: str | None) -> str | None:
+        if v is not None:
+            re.compile(v)
+        return v
+
+    @model_validator(mode="after")
+    def _check(self) -> Column:
+        if self.null_rate is not None and not self.nullable:
+            raise ValueError(f"{self.name}: null_rate set on a non-nullable column")
+        if self.primary_key and self.nullable:
+            raise ValueError(f"{self.name}: primary key cannot be nullable")
+        if isinstance(self.distribution, dict):
+            _check_categorical(self.distribution, f"column {self.name}")
+        return self
+
+
+class PerParent(_Strict):
+    table: str
+    distribution: Distribution
+    # Days after the parent's creation at which children beyond the first appear.
+    # Without it, every child is created together with its parent.
+    delay_days: NumericDistribution | None = None
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> PerParent:
+        if isinstance(self.distribution, dict):
+            _check_categorical(self.distribution, f"per_parent({self.table})")
+            if not all(isinstance(k, int) and k >= 0 for k in self.distribution):
+                raise ValueError("per_parent categorical keys must be non-negative integers")
+        return self
+
+
+class Rate(_Strict):
+    per: str
+    unit: Literal["day", "week", "month"]
+    distribution: NumericDistribution
+    notes: str | None = None
+
+
+class Growth(_Strict):
+    """Exponential growth of daily creations: expected rows/day = a * (1 + monthly_rate)^(t/month).
+
+    `base_rows` (at scale 1) is the total expected by `reference_date`; the curve is anchored
+    there, so it does not change with the simulation's as_of date.
+    """
+
+    monthly_rate: float = Field(gt=0)
+    reference_date: date
+
+
+class Volume(_Strict):
+    base_rows: int | None = Field(default=None, gt=0)
+    growth: Growth | None = None
+    per_parent: PerParent | None = None
+    rate: Rate | None = None
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def _at_most_one(self) -> Volume:
+        if self.growth is not None and self.base_rows is None:
+            raise ValueError("growth requires base_rows")
+        set_ = [k for k in ("base_rows", "per_parent", "rate") if getattr(self, k) is not None]
+        if len(set_) > 1:
+            raise ValueError(f"volume may set only one of base_rows/per_parent/rate, got {set_}")
+        if not set_ and not self.notes:
+            raise ValueError(
+                "volume with no base_rows/per_parent/rate must explain itself in notes"
+            )
+        return self
+
+    @property
+    def parent_table(self) -> str | None:
+        if self.per_parent:
+            return self.per_parent.table
+        if self.rate:
+            return self.rate.per
+        return None
+
+
+class Table(_Strict):
+    name: str
+    grain: str
+    scaled: bool = True
+    volume: Volume
+    columns: list[Column]
+    rules: list[str] = []
+    lifecycle: list[str] = []
+
+    @model_validator(mode="after")
+    def _check(self) -> Table:
+        names = [c.name for c in self.columns]
+        dupes = {n for n in names if names.count(n) > 1}
+        if dupes:
+            raise ValueError(f"table {self.name}: duplicate columns {sorted(dupes)}")
+        pks = [c.name for c in self.columns if c.primary_key]
+        if len(pks) != 1:
+            raise ValueError(f"table {self.name}: expected exactly one primary key, got {pks}")
+        return self
+
+    def column(self, name: str) -> Column:
+        for c in self.columns:
+            if c.name == name:
+                return c
+        raise KeyError(f"{self.name}.{name}")
+
+    @property
+    def primary_key(self) -> str:
+        return next(c.name for c in self.columns if c.primary_key)
+
+    @property
+    def dependencies(self) -> set[str]:
+        """Tables that must be generated before this one."""
+        deps = {c.references.table for c in self.columns if c.references}
+        if self.volume.parent_table:
+            deps.add(self.volume.parent_table)
+        deps.discard(self.name)
+        return deps
+
+
+class Platform(_Strict):
+    description: str
+    generation_order: list[str]
+    tables: list[Table]
+
+    @model_validator(mode="after")
+    def _check(self) -> Platform:
+        by_name = {t.name: t for t in self.tables}
+        if len(by_name) != len(self.tables):
+            raise ValueError("duplicate table names")
+        if sorted(self.generation_order) != sorted(by_name):
+            raise ValueError(
+                "generation_order must list every table exactly once: "
+                f"order={self.generation_order}, tables={sorted(by_name)}"
+            )
+        position = {name: i for i, name in enumerate(self.generation_order)}
+        for t in self.tables:
+            for c in t.columns:
+                if c.references is None:
+                    continue
+                ref = c.references
+                if ref.table not in by_name:
+                    raise ValueError(f"{t.name}.{c.name} references unknown table {ref.table}")
+                target = by_name[ref.table]
+                if ref.column not in {x.name for x in target.columns}:
+                    raise ValueError(
+                        f"{t.name}.{c.name} references unknown column {ref.table}.{ref.column}"
+                    )
+                if target.column(ref.column).data_type != c.data_type:
+                    raise ValueError(
+                        f"{t.name}.{c.name} type differs from {ref.table}.{ref.column}"
+                    )
+            for dep in t.dependencies:
+                if dep not in by_name:
+                    raise ValueError(f"{t.name} depends on unknown table {dep}")
+                if position[dep] >= position[t.name]:
+                    raise ValueError(f"{t.name} must come after {dep} in generation_order")
+        return self
+
+    def table(self, name: str) -> Table:
+        for t in self.tables:
+            if t.name == name:
+                return t
+        raise KeyError(name)
+
+
+# --------------------------------------------------------------------------
+# Top level
+# --------------------------------------------------------------------------
+
+
+class Defaults(_Strict):
+    seed: int = 42
+    scale: float = Field(default=1.0, gt=0)
+    start_date: date
+    as_of_date: date | None = None
+    timezone: Literal["UTC"] = "UTC"
+
+
+class Output(_Strict):
+    format: Literal["parquet"] = "parquet"
+    path_template: str
+    max_rows_per_file: int = Field(default=250_000, gt=0)
+    metadata_columns: list[Column] = []
+
+
+class ColumnTarget(_Strict):
+    table: str
+    column: str
+    rate: float = Field(ge=0, le=1)
+
+
+class LateArrival(_Strict):
+    rate: float = Field(ge=0, le=1)
+    delay_days: NumericDistribution
+
+
+class SchemaDrift(_Strict):
+    table: str
+    effective_date: date
+    change: Literal["rename_column", "add_column", "drop_column"]
+    from_: str | None = Field(default=None, alias="from")
+    to: str | None = None
+    notes: str | None = None
+
+
+class Corruption(_Strict):
+    enabled: bool = True
+    duplicate_row_rate: float = Field(default=0.0, ge=0, le=1)
+    late_arrival: LateArrival | None = None
+    null_injection: list[ColumnTarget] = []
+    whitespace_and_case_noise: list[ColumnTarget] = []
+    schema_drift: list[SchemaDrift] = []
+
+
+class Spec(_Strict):
+    version: Literal[2]
+    defaults: Defaults
+    output: Output
+    corruption: Corruption = Corruption()
+    platforms: dict[str, Platform]
+
+    @model_validator(mode="after")
+    def _check_corruption_targets(self) -> Spec:
+        tables = {t.name: t for p in self.platforms.values() for t in p.tables}
+        for t in tables.values():
+            g = t.volume.growth
+            if g is not None and g.reference_date <= self.defaults.start_date:
+                raise ValueError(f"{t.name}: growth.reference_date must be after start_date")
+        targets = [*self.corruption.null_injection, *self.corruption.whitespace_and_case_noise]
+        for tgt in targets:
+            if tgt.table not in tables:
+                raise ValueError(f"corruption targets unknown table {tgt.table}")
+            col = tables[tgt.table].column(tgt.column)
+            if col.primary_key:
+                raise ValueError(f"corruption must not target primary key {tgt.table}.{tgt.column}")
+        for drift in self.corruption.schema_drift:
+            if drift.table not in tables:
+                raise ValueError(f"schema_drift targets unknown table {drift.table}")
+            if drift.change in ("rename_column", "drop_column"):
+                tables[drift.table].column(drift.from_ or "")
+        return self
+
+
+def load_spec(path: str | Path = DEFAULT_SPEC_PATH) -> Spec:
+    """Parse and validate the spec. Raises pydantic.ValidationError on problems."""
+    with open(path, encoding="utf-8") as f:
+        raw = yaml.safe_load(f)
+    return Spec.model_validate(raw)

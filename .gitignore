@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Simulator output (never commit generated data)
+simulator/output/
+output/
+truth/
+*.parquet
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!example.tfvars
+
+# dbt
+target/
+dbt_packages/
+logs/
+
+# Local env / secrets
+.env
+.env.*
+!.env.example
+.DS_Store
+.idea/
+.vscode/
