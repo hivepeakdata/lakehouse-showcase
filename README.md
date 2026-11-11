@@ -7,7 +7,7 @@ An end-to-end lakehouse on AWS built around a simulated expense-management produ
 
 1. **Simulator**: a Python simulator that steps through days and emits realistic, deliberately
    messy daily batches (inserts and updates) as parquet. [Design](docs/simulator-design.md)
-2. **Landing**: parquet in S3, partitioned by table and date
+2. **Landing**: parquet in S3, partitioned by table and date. [Design (draft)](docs/s3-landing-design.md)
 3. **Bronze**: PySpark appends raw history to Apache Iceberg tables (Glue catalog)
 4. **Silver/Gold**: dbt models build cleaned, conformed and reporting tables, also in Iceberg
 5. **Query anywhere**: Snowflake, Databricks and MotherDuck read the same Iceberg tables
