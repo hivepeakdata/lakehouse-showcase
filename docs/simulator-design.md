@@ -71,17 +71,23 @@ Suggested modules under `src/expense_sim/`:
   2020-01-01 to as_of_date (~245k account-months at ~37 purchases each).
 - The spec stays realistic (per-account rates); `--scale` alone sets the volume for each use:
 
-  | Use | Scale | Roughly |
+  | Use | Scale | Roughly (landing size) |
   |---|---|---|
   | Simulator tests | 0.01 | 100 accounts, 90k transactions |
-  | Building the AWS stack (Terraform, Spark bronze, dbt, Airflow) | 0.1 | 1k accounts, 900k transactions, ~100 MB |
-  | Showcase run and demos | 1 | 10k accounts, 9M transactions, ~1 GB |
-  | Showing Spark at scale (one-off) | 10 | 90M transactions |
+  | Building the AWS stack (Terraform, Spark bronze, dbt, Airflow) | 0.1 | 1k accounts, 900k transactions, ~300 MB |
+  | Showcase run and demos | 1 | 10k accounts, 9M transactions, ~3 GB |
+  | Showing Spark at scale (one-off) | 10 | 90M transactions, ~30 GB |
+
+  Measured at scale 0.1 to 2026-11-01 (seed 42): 815k transactions but 1.63M transaction rows,
+  because nearly every transaction lands twice (the insert, then the settlement update); landing
+  301 MB in ~9k files, truth about the same. Daily partitions keep files small (transactions
+  average ~100 KiB, one file per day), so parquet stores each row less compactly than a big file
+  would; bronze compacts them. Sizes above scale from that run.
 
   Scale 0.1 is the default for upstream work: big enough that partitioning, incremental merges
   and data-quality tests do real work, small enough that a run is quick and cheap. At these sizes
   AWS cost is compute time (Spark jobs, warehouses, Kafka brokers), not storage, so keep clusters
-  and warehouses on auto-stop rather than shrinking the data. Scale 100 (~900M rows) is not a
+  and warehouses on auto-stop rather than shrinking the data. Scale 100 (~900M transactions, ~1.8B rows) is not a
   goal: the simulator holds the world in memory and would need chunked writes first.
 - The number of days costs more than the number of rows upstream: a backfill from 2020 is ~2,500
   daily partitions per table (small files for Spark and Iceberg, one Airflow run per day). Load
@@ -148,7 +154,7 @@ output (row counts, distributions, null rates) in DuckDB, then review.
 | 2 ✅ | `users`, `account_user_memberships`, account lifecycle (`advance`), derived `users.is_active` ([ADR 0003](adr/0003-derive-cross-table-updates-at-end-of-day.md)), `_op` change tracking | Invariants 5 (accounts part), 6, 7 pass; status changes are emitted as `update` rows with the new full row; invariant 11 passes on real lifecycle data |
 | 3 ✅ | `budgets`, `cards` (creation, lifecycle, expiry and reissue), derived card cancellations ([ADR 0004](adr/0004-cascade-account-closure-to-cards-only.md)) | Invariants 7, 8 (budget part), 11, 12, 13 pass; the cascade deriver has a recompute-and-compare test (ADR 0003 rule 5); final card status mix is within tolerance of the spec |
 | 4 ✅ | `transactions` creation, limit enforcement ([ADR 0005](adr/0005-enforce-budget-and-card-limits-at-authorization.md)), pending → cleared/canceled lifecycle, refunds | Invariants 3, 4, 5 (transactions part), 8, 9, 11 pass; updates emitted on the settlement day; status, type and volume within tolerance of the spec |
-| 5 | `world.py` save/load + `day` command ([ADR 0007](adr/0007-daily-runs-from-saved-state.md)) | `backfill` to D then `day` D+1 (and D+1..D+7) equals `backfill` to D+1 (D+7), byte for byte in landing, truth and state; reruns replace their own output; missing or incompatible state is refused |
+| 5 ✅ | `world.py` save/load + `day` command ([ADR 0007](adr/0007-daily-runs-from-saved-state.md)) | `backfill` to D then `day` D+1 (and D+1..D+7) equals `backfill` to D+1 (D+7), byte for byte in landing, truth and state; reruns replace their own output; missing or incompatible state is refused |
 | 6 ✅ | `corrupt.py` | Each corruption rate is within tolerance of the spec; truth/ is untouched |
 
 ### Slice 1 notes
