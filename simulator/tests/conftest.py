@@ -97,7 +97,16 @@ def do_run(
     spec = spec or load_spec()
     landing, truth = tmp / "output" / "landing", tmp / "truth"
     summary = run_backfill(
-        spec, PLATFORM, spec.defaults.start_date, as_of, scale, seed, landing, truth, stop_after
+        spec,
+        PLATFORM,
+        spec.defaults.start_date,
+        as_of,
+        scale,
+        seed,
+        landing,
+        truth,
+        stop_after,
+        state_root=tmp / "output" / "state",
     )
     return Run(spec, summary, landing, truth)
 

@@ -589,6 +589,7 @@ class Output(_Strict):
     format: Literal["parquet"] = "parquet"
     path_template: str
     max_rows_per_file: int = Field(default=250_000, gt=0)
+    state_days_kept: int = Field(default=7, gt=0)
     metadata_columns: list[Column] = []
 
 
@@ -602,23 +603,69 @@ class LateArrival(_Strict):
     rate: float = Field(ge=0, le=1)
     delay_days: NumericDistribution
 
+    @model_validator(mode="after")
+    def _whole_days(self) -> LateArrival:
+        _check_whole_days(self.delay_days, "late_arrival.delay_days")
+        return self
+
+
+NoiseVariant = Literal["upper", "lower", "leading_space", "trailing_space", "double_space"]
+
+
+class RateFrom(_Strict):
+    """A rate that applies from `date` (by event day) on."""
+
+    date: date
+    rate: float = Field(ge=0, le=1)
+
+
+class DescriptorNoise(ColumnTarget):
+    """Raw card statement descriptors in place of a name (ADR 0008)."""
+
+    rate_from: RateFrom | None = None
+    prefixes: dict[str, float]  # "" = no prefix
+    reference_share: float = Field(ge=0, le=1)
+    max_length: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _prefixes(self) -> DescriptorNoise:
+        _check_categorical(self.prefixes, "descriptor_noise.prefixes")
+        too_long = [p for p in self.prefixes if len(p) >= self.max_length]
+        if too_long:
+            raise ValueError(f"descriptor_noise prefixes leave no room for a name: {too_long}")
+        return self
+
 
 class SchemaDrift(_Strict):
+    """An upstream schema change from `effective_date` on (by arrival day, ADR 0008). Only
+    renames for now; other kinds come back when a spec entry needs one."""
+
     table: str
     effective_date: date
-    change: Literal["rename_column", "add_column", "drop_column"]
-    from_: str | None = Field(default=None, alias="from")
-    to: str | None = None
+    change: Literal["rename_column"]
+    from_: str = Field(alias="from")
+    to: str
     notes: str | None = None
 
 
 class Corruption(_Strict):
     enabled: bool = True
     duplicate_row_rate: float = Field(default=0.0, ge=0, le=1)
+    duplicate_cross_batch_share: float = Field(default=0.0, ge=0, le=1)
     late_arrival: LateArrival | None = None
     null_injection: list[ColumnTarget] = []
     whitespace_and_case_noise: list[ColumnTarget] = []
+    whitespace_and_case_variants: list[NoiseVariant] = []
+    descriptor_noise: list[DescriptorNoise] = []
     schema_drift: list[SchemaDrift] = []
+
+    @model_validator(mode="after")
+    def _variants(self) -> Corruption:
+        if self.whitespace_and_case_noise and not self.whitespace_and_case_variants:
+            raise ValueError("whitespace_and_case_noise needs whitespace_and_case_variants")
+        if len(set(self.whitespace_and_case_variants)) != len(self.whitespace_and_case_variants):
+            raise ValueError("whitespace_and_case_variants has repeats")
+        return self
 
 
 class Spec(_Strict):
@@ -635,18 +682,31 @@ class Spec(_Strict):
             g = t.volume.growth
             if g is not None and g.reference_date <= self.defaults.start_date:
                 raise ValueError(f"{t.name}: growth.reference_date must be after start_date")
-        targets = [*self.corruption.null_injection, *self.corruption.whitespace_and_case_noise]
-        for tgt in targets:
+        c = self.corruption
+        text_targets = [*c.whitespace_and_case_noise, *c.descriptor_noise]
+        for tgt, is_text in [(t, False) for t in c.null_injection] + [
+            (t, True) for t in text_targets
+        ]:
             if tgt.table not in tables:
                 raise ValueError(f"corruption targets unknown table {tgt.table}")
-            col = tables[tgt.table].column(tgt.column)
+            cols = {col.name: col for col in tables[tgt.table].columns}
+            col = cols.get(tgt.column)
+            if col is None:
+                raise ValueError(f"corruption targets unknown column {tgt.table}.{tgt.column}")
             if col.primary_key:
                 raise ValueError(f"corruption must not target primary key {tgt.table}.{tgt.column}")
-        for drift in self.corruption.schema_drift:
+            if is_text and col.data_type != "string":
+                raise ValueError(f"text noise needs a string column, not {tgt.table}.{tgt.column}")
+        for drift in c.schema_drift:
             if drift.table not in tables:
                 raise ValueError(f"schema_drift targets unknown table {drift.table}")
-            if drift.change in ("rename_column", "drop_column"):
-                tables[drift.table].column(drift.from_ or "")
+            names = {col.name for col in tables[drift.table].columns}
+            if drift.from_ not in names:
+                raise ValueError(f"schema_drift renames unknown column {drift.table}.{drift.from_}")
+            if drift.to in names:
+                raise ValueError(
+                    f"schema_drift renames to existing column {drift.table}.{drift.to}"
+                )
         return self
 
 

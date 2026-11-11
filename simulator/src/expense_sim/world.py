@@ -4,7 +4,7 @@ Each table has one *current-state* frame holding the latest version of every row
 appends new rows; `update` swaps in new versions of existing keys. History is not kept in
 memory (the emitted parquet files are the history), so memory is one copy of the data and
 `table_frame` is O(1). `advance` functions read the current state through `table_frame`, and
-slice 5's `day` command can save these frames as they are. Row order is not meaningful: an
+`save`/`load` write these frames as they are (ADR 0007). Row order is not meaningful: an
 updated row moves to the end.
 
 Besides the tables, the world carries small cross-day state: a counter for unique tax ids, the
@@ -14,8 +14,10 @@ accounts that will reactivate and the frozen cards that will thaw.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import json
+from dataclasses import dataclass, field, fields
 from datetime import date
+from pathlib import Path
 
 import polars as pl
 
@@ -75,6 +77,23 @@ REFUNDS_SCHEMA = {
 }
 
 
+# Snapshot contents (ADR 0007). The single place to edit when a cross-day frame is added: add it
+# to SAVED_FRAMES (frames kept in a dict field go under their own key) and bump FORMAT_VERSION.
+FORMAT_VERSION = 1
+SAVED_FRAMES = (
+    "suspension_returns",
+    "card_unfreezes",
+    "txn_accounts",
+    "period_spend",
+    "txn_resolutions",
+)
+SAVED_SCALARS = ("next_entity_index",)
+SAVED_DICT_FRAMES = ("pending", "_current")  # dict[str, DataFrame] fields, one file per key
+# Fields rebuilt from the manifest on load, and per-day scratch reset by the loop.
+REBUILT_FIELDS = ("spec", "platform_name", "platform", "start_date", "scale", "rng", "pools")
+SCRATCH_FIELDS = ("emitted", "new_user_homes", "card_reissues")
+
+
 @dataclass
 class TableChanges:
     """One table's rows for the current day: full new rows (`inserted`) and full new versions
@@ -90,7 +109,6 @@ class World:
     platform_name: str
     platform: Platform
     start_date: date
-    as_of: date
     scale: float
     rng: RunRng
     pools: NamePools
@@ -176,7 +194,6 @@ class World:
         spec: Spec,
         platform_name: str,
         start_date: date,
-        as_of: date,
         scale: float,
         seed: int,
     ) -> World:
@@ -187,8 +204,55 @@ class World:
             platform_name=platform_name,
             platform=platform,
             start_date=start_date,
-            as_of=as_of,
             scale=scale,
             rng=RunRng(seed),
             pools=build_name_pools(seed, n_merchants),
         )
+
+    def save(self, path: Path, day: date, spec_hash: str) -> None:
+        """Write the world as of the end of `day` into the existing folder `path`."""
+        for name in SAVED_FRAMES:
+            getattr(self, name).write_parquet(path / f"{name}.parquet", compression="snappy")
+        for name in SAVED_DICT_FRAMES:
+            for key, frame in getattr(self, name).items():
+                frame.write_parquet(path / f"{name}.{key}.parquet", compression="snappy")
+        manifest = {
+            "format_version": FORMAT_VERSION,
+            "platform": self.platform_name,
+            "seed": self.rng.seed,
+            "scale": self.scale,
+            "start_date": self.start_date.isoformat(),
+            "day": day.isoformat(),
+            "spec_hash": spec_hash,
+            **{name: getattr(self, name) for name in SAVED_SCALARS},
+        }
+        (path / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
+
+    @classmethod
+    def load(cls, path: Path, spec: Spec) -> World:
+        """Rebuild the world saved by `save`. Seed, scale and start date come from the manifest."""
+        m = json.loads((path / "manifest.json").read_text())
+        world = cls.create(
+            spec,
+            m["platform"],
+            date.fromisoformat(m["start_date"]),
+            m["scale"],
+            m["seed"],
+        )
+        for name in SAVED_FRAMES:
+            setattr(world, name, pl.read_parquet(path / f"{name}.parquet"))
+        for name in SAVED_SCALARS:
+            setattr(world, name, m[name])
+        for name in SAVED_DICT_FRAMES:
+            frames = {}
+            for f in sorted(path.glob(f"{name}.*.parquet")):
+                frames[f.name[len(name) + 1 : -len(".parquet")]] = pl.read_parquet(f)
+            setattr(world, name, frames)
+        return world
+
+
+def _check_fields_accounted_for() -> None:
+    known = {*SAVED_FRAMES, *SAVED_SCALARS, *SAVED_DICT_FRAMES, *REBUILT_FIELDS, *SCRATCH_FIELDS}
+    unknown = {f.name for f in fields(World)} - known
+    if unknown:
+        raise AssertionError(f"World fields neither saved nor scratch: {sorted(unknown)}")

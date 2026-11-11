@@ -80,7 +80,7 @@ def test_advance_emits_updates_without_changing_what_create_draws(tmp_path, cach
 
 
 def test_world_table_frame_keeps_latest_version_per_key():
-    world = World.create(load_spec(), PLATFORM, date(2020, 1, 1), date(2020, 2, 1), 0.01, 42)
+    world = World.create(load_spec(), PLATFORM, date(2020, 1, 1), 0.01, 42)
     assert world.table_frame("accounts").is_empty()
     first = accounts.create(world, date(2020, 1, 1), RunRng(1).for_key("x"))
     assert first.is_empty()  # no entities emitted yet
@@ -125,7 +125,7 @@ def test_update_timestamp_check_fails_on_broken_data(run):
 
 def test_overdue_pending_accounts_are_created_on_the_next_run():
     """A skipped day must not lose queued accounts (matters for the `day` command, slice 5)."""
-    world = World.create(load_spec(), PLATFORM, date(2020, 1, 1), date(2020, 3, 1), 0.01, 42)
+    world = World.create(load_spec(), PLATFORM, date(2020, 1, 1), 0.01, 42)
     world.pending["accounts"] = pl.DataFrame(
         {
             "business_entity_id": ["e-overdue", "e-later"],

@@ -64,7 +64,7 @@ def test_world_evict_and_stop_after(tmp_path):
     run = conftest.do_run(tmp_path, as_of=date(2020, 1, 20), stop_after="accounts")
     assert "transactions" in run.summary.skipped_tables and "users" in run.summary.skipped_tables
     spec = run.spec
-    w = World.create(spec, PLATFORM, date(2020, 1, 1), date(2020, 1, 2), 0.01, SEED)
+    w = World.create(spec, PLATFORM, date(2020, 1, 1), 0.01, SEED)
     w.insert("merchants", pl.DataFrame(schema=w.table_frame("merchants").schema))
     w.evict("merchants", pl.col("name") == "x")  # nothing there: must not fail
 
@@ -267,7 +267,7 @@ def test_inv8_approved_spend_within_limits(run):
 
 def test_check_limits_on_a_hand_built_day(tmp_path):
     """Two budgets, two cards; attempts that cross each limit (ADR 0005, rule 5)."""
-    w = World.create(conftest.load_spec(), PLATFORM, date(2020, 1, 1), date(2020, 2, 1), 0.01, SEED)
+    w = World.create(conftest.load_spec(), PLATFORM, date(2020, 1, 1), 0.01, SEED)
     day = date(2020, 1, 15)
     p0, p1 = date(2020, 1, 1), date(2020, 1, 31)
     # budget A: 1000.00; card a1 limited to 600.00. budget B: 500.00; card b1 unlimited.

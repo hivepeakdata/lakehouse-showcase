@@ -1,6 +1,6 @@
 # Simulator design
 
-Status: slices 1-4 implemented (see below); slice 5 planned; slice 6 pending
+Status: slices 1-5 implemented (see below); slice 6 planned
 Spec: [`simulator/config/platforms.yml`](../simulator/config/platforms.yml)
 
 ## Purpose
@@ -54,7 +54,7 @@ Suggested modules under `src/expense_sim/`:
 | `config.py` | Load and validate the spec (done) |
 | `rng.py` | Seeded generator tree; distribution samplers driven by spec `Distribution` objects |
 | `pools.py` | Name pools, merchant seed list, MCC-by-category map (distributions live in the spec) |
-| `world.py` | `World` state: one current-state frame per table (`insert`, `update`, `table_frame`; no history in memory) plus small cross-day state; save/load for the `day` command in slice 5 |
+| `world.py` | `World` state: one current-state frame per table (`insert`, `update`, `table_frame`; no history in memory) plus small cross-day state; `save`/`load` for the `day` command (slice 5); `state.py` holds snapshot folders, atomic save, pruning and the compatibility checks |
 | `generators/spend.py` | Account spend profiles ([ADR 0006](adr/0006-size-limits-from-expected-spend.md)): purchase intensity drawn at account creation, merchant catalogue and Zipf weights, expected monthly spend that sizes credit, budget and card limits |
 | `generators/children.py` | Shared by `budgets` and `cards`: queue of delayed children, due items, weighted pick of a member or budget per account, creation times |
 | `generators/<table>.py` | One module per table: `create(world, day, rng)` (inserts), optional `advance(world, day, rng)` (updates) and optional `derive(world, day, changes)` (derived columns, no rng); registered in `generators/__init__.py` as `CREATORS`, `ADVANCERS`, `DERIVERS` |
@@ -462,6 +462,106 @@ changes except one output setting.
   Airflow catches up, one run per day. (b) Keep 7 snapshots (`state_days_kept: 7`). (c) Refuse
   any spec change: the hash covers the whole validated spec, notes and corruption settings
   included.
+
+#### As built
+
+- Code: `World.save`/`World.load` and the saved/scratch field lists in `world.py`, `state.py`
+  (snapshots, `StateError`, spec hash), `simulate_day`/`run_day` in `simulate.py`, `Emitter`
+  clears a batch's `dt=` partition before writing, `sim day`, `sim backfill --state`,
+  `output.state_days_kept`. `run_backfill` takes an optional `state_root`: the CLI and the shared
+  test helper `do_run` always pass one; without it no state is wiped or saved. `World.as_of` was
+  removed. `--state` defaults to `<out>/state`. A snapshot that exists but can't be read (edited
+  or damaged by hand) is a `StateError` like the other refusals.
+- Tests: `tests/test_slice5.py` (equivalence, 7-day chain, rerun, crash, refusals incl. CLI exit
+  code, damaged snapshot, CLI state default, round trip, field guard, pruning). Full suite passes.
+  The 7-day chain test takes about 5 s, over the "few seconds" guideline; kept because each day
+  is one more save/load round trip and the cost is the runs themselves, not set-up.
+
+### Slice 6 plan
+
+Decisions in [ADR 0008](adr/0008-corrupt-landing-at-arrival-with-a-held-row-queue.md) (status:
+Accepted). Spec changes listed below; owner decisions at the end.
+
+- **Scope cuts (proposed).** Only `rename_column` drift (the one the spec uses); `add_column` and
+  `drop_column` are removed from the validator until a spec entry needs them. No corruption
+  ledger file: tests find each corruption by comparing landing with truth. Corrupted values are
+  only the kinds in the spec (no type changes, no bad dates). `_op` is never corrupted.
+- **Where it runs.** `Emitter.emit` writes the clean batch to truth exactly as today, then hands
+  the batch's data columns and `_op` to `corrupt.Corruptor.landing_batch(table, day, df)` and
+  writes what comes back to landing. Generators and truth don't change, and the corruptor draws
+  only from its own keys, `rng.for_key("corrupt", kind, table, day)` (ADR 0002), so truth stays
+  byte-identical with corruption on or off. Each kind draws one uniform per row (`random(n) <
+  rate`), so the draw count doesn't depend on earlier choices.
+- **Order within one table's batch on day d** (ADR 0008, decision 2):
+  1. Value corruptions on today's truth rows: `null_injection`, `whitespace_and_case_noise`,
+     `descriptor_noise` (new, below). A row can get more than one.
+  2. Late arrivals: each row is held with probability `late_arrival.rate`, released on
+     d + `delay_days`.
+  3. Duplicates, among the rows that stay: with probability `duplicate_row_rate` a row gets one
+     copy. A share `duplicate_cross_batch_share` of copies are held like late rows (they land in a
+     later batch); the rest are appended to today's batch.
+  4. Landing batch = rows released today (held rows with `release_date <= d`, ordered by event
+     day then position), then today's rows, then within-batch copies. `_extracted_at` and
+     `_batch_id` are today's: a late row was extracted late, so it carries the batch it arrived in.
+  5. Schema drift by arrival day: from `effective_date` on, `merchant_name` is written as
+     `merchant_descriptor`, including late rows from before the date.
+  A day whose truth batch is empty can still land released rows, so `emit` no longer returns
+  early on an empty frame. Released rows are not corrupted again, so a cross-batch copy is an
+  exact copy of the row that landed.
+- **Held rows are cross-day state.** `World.held_rows: dict[str, DataFrame]` per table: data
+  columns, `_op`, `event_day`, `release_date`. Added to `SAVED_DICT_FRAMES`, `FORMAT_VERSION` 2
+  (old snapshots refused, as ADR 0007 says). Rows still held after a backfill's last day stay in
+  the snapshot and land when `day` reaches their release date, so slice 5's equivalence tests keep
+  holding and now also cover held rows.
+- **Value corruptions.**
+  - `null_injection`: set the column to null. The landing schema is the truth schema, so a
+    non-nullable column (`transactions.merchant_id`, `users.email`) holds nulls only in landing.
+  - `whitespace_and_case_noise`: one variant per hit, uniform over a new spec list
+    `whitespace_and_case_variants: [upper, lower, leading_space, trailing_space, double_space]`
+    (`double_space` replaces the first space; a name without one gets `trailing_space`).
+  - `descriptor_noise` (new, slice 4's deferred statement descriptors), on
+    `transactions.merchant_name`: upper-case, drop punctuation, optional processor prefix from a
+    spec weight list (`SQ *`, `TST* `, `PAYPAL *`, none), optional `*` + 6-char reference from
+    the seeded generator, truncated to 22 characters (the card networks' descriptor length).
+    Sizes come from the spec, not code.
+- **Spec changes** (`platforms.yml` and `config.py`, `sim validate` passing):
+  - `late_arrival.delay_days` stays `{type: uniform, min: 1, max: 5}` and is checked with
+    `_check_whole_days`, like every other day count: whole days 1-5, equal weight, drawn with
+    `rng.integers(min, max + 1)`.
+  - `duplicate_cross_batch_share: 0.5`.
+  - `whitespace_and_case_variants` and `descriptor_noise` (table, column, `rate`, `rate_from`
+    {date, rate}, `prefixes` weights, `reference_share`, `max_length: 22`). The descriptor rate
+    switches by event day, as a value corruption; the rename switches by arrival day, so a row
+    from late June that lands in July can be a 30%-era row under the new column name.
+  - `SchemaDrift.change: Literal["rename_column"]`; the validator checks that `from` is a column
+    of the table and `to` isn't.
+  - `RunSummary` keeps counting truth rows (the simulation) and landing files, as now.
+- **Tests** (`tests/test_slice6.py`):
+  1. Truth untouched: the truth tree is byte-identical with `corruption.enabled` true and false;
+     with `enabled: false` landing equals truth byte for byte (replaces slice 1's "landing matches
+     truth until corruption" test, which then only holds for that case).
+  2. Conservation on the shared run: identify a row version by (primary key, `_op`, `updated_at`
+     where the table has it; merchants and business_entities are insert-only). Every landing row
+     maps to one truth version; every truth version lands once, or twice if duplicated, except
+     versions still in `held_rows` at the end, which are exactly the held frame.
+  3. Late rows land 1-5 days after their truth day, never earlier; held rows survive a
+     backfill + `day` chain (slice 5 tests, with D chosen so rows are held across it).
+  4. Rates within tolerance: end-to-end on the shared run for the high-volume kinds (late,
+     duplicates, descriptors), unit tests on large synthetic frames for each function (the
+     `users.email` rate of 0.1% has too few rows at scale 0.01 to test end to end).
+  5. Drift: transactions landing files before `effective_date` have `merchant_name`, from it on
+     `merchant_descriptor`, by `dt=`; truth always `merchant_name`.
+  6. Descriptor format: upper-case, at most 22 characters, prefix and reference shares within
+     tolerance; noise variants each appear.
+  7. Spec tests: drift validator rejects an unknown `from` and an existing `to`.
+- **Done when** (build-slice table): each rate within tolerance of the spec, truth untouched,
+  conservation holds, slice 5 equivalence passes with held rows, invariant 10 covers landing.
+
+**Decided (owner, 2026-11-11).** (a) `descriptor_noise` rate 30% before 2024-07-01 and 100%
+from it, so the rename tells a story: upstream switched to raw statement descriptors and renamed
+the field. (b) `duplicate_cross_batch_share: 0.5`: cross-batch copies exercise dedupe across
+partitions (incremental merge), within-batch copies a simple `distinct`. (c) Late arrivals apply
+to every table, so a child can land before its parent and silver has to handle orphans.
 
 ## Out of scope for now
 

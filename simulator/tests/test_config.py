@@ -172,3 +172,48 @@ def test_every_merchant_country_has_a_currency():
     """The catch-all "other" country is filled from a pool the spec can't see."""
     params = load_spec().platforms[PLATFORM].table("transactions").params_as(TransactionParams)
     assert set(OTHER_COUNTRIES) <= set(params.country_currency)
+
+
+def _descriptor(corruption: dict) -> dict:
+    return corruption["descriptor_noise"][0]
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (lambda c: c["late_arrival"].update(delay_days={"type": "uniform", "min": 1, "max": 5.5}),
+         "whole-day"),
+        (lambda c: c["late_arrival"].update(delay_days={"type": "uniform", "min": 0, "max": 5}),
+         ">= 1"),
+        (lambda c: c["schema_drift"][0].update({"from": "no_such_column"}), "unknown column"),
+        (lambda c: c["schema_drift"][0].update(to="merchant_id"), "existing column"),
+        (lambda c: c["schema_drift"][0].update(change="drop_column"), "rename_column"),
+        (lambda c: c["null_injection"].append({"table": "users", "column": "nope", "rate": 0.1}),
+         "unknown column"),
+        (lambda c: c["null_injection"].append({"table": "users", "column": "id", "rate": 0.1}),
+         "primary key"),
+        (lambda c: c["whitespace_and_case_noise"].append(
+            {"table": "transactions", "column": "amount", "rate": 0.1}), "string column"),
+        (lambda c: c.update(whitespace_and_case_variants=[]), "needs whitespace_and_case_variants"),
+        (lambda c: c.update(whitespace_and_case_variants=["upper", "upper"]), "repeats"),
+        (lambda c: c.update(whitespace_and_case_variants=["shout"]), "upper"),
+        (lambda c: _descriptor(c).update(prefixes={"": 0.5, "SQ *": 0.4}), "weights sum to"),
+        (lambda c: _descriptor(c).update(max_length=4), "no room"),
+        (lambda c: _descriptor(c).update(column="merchant_id_x"), "unknown column"),
+    ],
+)  # fmt: skip
+def test_rejects_bad_corruption(raw_spec, edit, message):
+    raw = copy.deepcopy(raw_spec)
+    edit(raw["corruption"])
+    with pytest.raises(ValidationError, match=message):
+        Spec.model_validate(raw)
+
+
+def test_descriptor_rate_switches_on_the_drift_date():
+    """Owner decision (a): 30% raw descriptors before the rename, all of them from it on."""
+    c = load_spec().corruption
+    (desc,) = c.descriptor_noise
+    (drift,) = c.schema_drift
+    assert (desc.table, desc.column) == (drift.table, drift.from_)
+    assert desc.rate_from is not None and desc.rate_from.date == drift.effective_date
+    assert (desc.rate, desc.rate_from.rate) == (0.3, 1.0)

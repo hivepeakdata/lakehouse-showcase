@@ -8,7 +8,8 @@ from pathlib import Path
 import typer
 
 from expense_sim.config import DEFAULT_SPEC_PATH, load_spec
-from expense_sim.simulate import run_backfill
+from expense_sim.simulate import RunSummary, run_backfill, run_day
+from expense_sim.state import StateError
 
 app = typer.Typer(no_args_is_help=True, help="Expense-product data simulator.")
 
@@ -36,6 +37,9 @@ def backfill(
     seed: int = typer.Option(None, help="Random seed (default: spec seed)"),
     out: Path = typer.Option(Path("output"), help="Output root; landing files go in <out>/landing"),
     truth: Path = typer.Option(Path("truth"), help="Root for the clean truth files"),
+    state: Path | None = typer.Option(
+        None, help="Where the last day's state is saved (default: <out>/state)"
+    ),
     spec: Path = SpecOption,
 ) -> None:
     """Run the daily simulation loop from START to AS_OF, writing one batch per day."""
@@ -48,25 +52,44 @@ def backfill(
     seed_ = seed if seed is not None else s.defaults.seed
     for platform in s.platforms:
         typer.echo(f"{platform}: {start_} .. {as_of_}, scale {scale_}, seed {seed_}")
-        summary = run_backfill(s, platform, start_, as_of_, scale_, seed_, out / "landing", truth)
-        for table, rows in summary.rows.items():
-            typer.echo(f"  {table:<26} {rows:>10,} rows  {summary.files.get(table, 0):>6} files")
-        if summary.skipped_tables:
-            typer.echo(f"  not built yet: {', '.join(summary.skipped_tables)}")
+        summary = run_backfill(
+            s,
+            platform,
+            start_,
+            as_of_,
+            scale_,
+            seed_,
+            out / "landing",
+            truth,
+            state_root=state or out / "state",
+        )
+        _print_summary(summary)
+
+
+def _print_summary(summary: RunSummary) -> None:
+    for table, rows in summary.rows.items():
+        typer.echo(f"  {table:<26} {rows:>10,} rows  {summary.files.get(table, 0):>6} files")
+    if summary.skipped_tables:
+        typer.echo(f"  not built yet: {', '.join(summary.skipped_tables)}")
 
 
 @app.command()
 def day(
     date_: date = typer.Option(..., "--date", help="Simulated day to emit"),
-    state: Path = typer.Option(Path("output/state"), help="Saved state from the previous day"),
-    out: Path = typer.Option(Path("output"), help="Local output root"),
+    state: Path | None = typer.Option(
+        None, help="Saved state from the previous day (default: <out>/state)"
+    ),
+    out: Path = typer.Option(Path("output"), help="Output root; landing files go in <out>/landing"),
+    truth: Path = typer.Option(Path("truth"), help="Root for the clean truth files"),
     spec: Path = SpecOption,
 ) -> None:
     """Advance the simulation by one day from saved state (what Airflow calls daily)."""
-    load_spec(spec)
-    raise typer.Exit(_not_implemented("day"))
-
-
-def _not_implemented(cmd: str) -> int:
-    typer.echo(f"`{cmd}` is not implemented yet; see docs/simulator-design.md", err=True)
-    return 2
+    s = load_spec(spec)
+    for platform in s.platforms:
+        typer.echo(f"{platform}: {date_}")
+        try:
+            summary = run_day(s, platform, date_, state or out / "state", out / "landing", truth)
+        except StateError as e:
+            typer.echo(f"error: {e}", err=True)
+            raise typer.Exit(1) from e
+        _print_summary(summary)

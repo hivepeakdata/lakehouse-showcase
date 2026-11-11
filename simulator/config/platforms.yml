@@ -31,6 +31,7 @@ output:
   format: parquet
   path_template: "landing/{platform}/{table}/dt={date}/part-{part:05d}.parquet"
   max_rows_per_file: 250000
+  state_days_kept: 7         # daily snapshots of simulator state kept for `sim day` (ADR 0007)
   metadata_columns:
     - name: _op
       data_type: string
@@ -45,17 +46,33 @@ output:
 
 # Applied AFTER clean generation, to the emitted files only. The clean "truth"
 # is kept locally (truth/ directory) so silver models can be tested against it.
+# Order per batch and the held-row queue: ADR 0008. Every table gets late rows and duplicates.
 corruption:
   enabled: true
   duplicate_row_rate: 0.002          # exact duplicate rows within or across batches
+  duplicate_cross_batch_share: 0.5   # share of copies that land in a later batch (delay as late rows)
   late_arrival:
     rate: 0.01                       # share of rows emitted in a later batch than their event date
-    delay_days: {type: uniform, min: 1, max: 5}
+    delay_days: {type: uniform, min: 1, max: 5}   # whole days, equal weight
   null_injection:
     - {table: transactions, column: merchant_id, rate: 0.003}
     - {table: users, column: email, rate: 0.001}
   whitespace_and_case_noise:
     - {table: merchants, column: name, rate: 0.02}
+  # One variant per noisy value, uniform. double_space doubles the first space (trailing_space if
+  # the value has none).
+  whitespace_and_case_variants: [upper, lower, leading_space, trailing_space, double_space]
+  # Raw card statement descriptors ('SQ *BLUE BOTTLE COF*4K2M9Q') in place of the merchant's name.
+  # Upper-cased, punctuation dropped, optional processor prefix, optional '*' + 6-char reference,
+  # cut to max_length. The rate switches by event day; the rename below switches by arrival day.
+  descriptor_noise:
+    - table: transactions
+      column: merchant_name
+      rate: 0.3
+      rate_from: {date: "2024-07-01", rate: 1.0}   # upstream switched to raw descriptors
+      prefixes: {"": 0.70, "SQ *": 0.15, "TST* ": 0.08, "PAYPAL *": 0.07}   # "" = no prefix
+      reference_share: 0.5
+      max_length: 22                 # card networks' descriptor length
   schema_drift:
     - table: transactions
       effective_date: "2024-07-01"
@@ -470,7 +487,7 @@ platforms:
             references: {table: merchants, column: id, cardinality: many_to_one}
           - name: merchant_name
             data_type: string
-            notes: "the merchant's name, exactly, in truth. Raw statement descriptors ('AMZN MKTP US*2K4LM') are a corruption, added in slice 6"
+            notes: "the merchant's name, exactly, in truth. Raw statement descriptors ('AMZN MKTP US*2K4LM') are a corruption (corruption.descriptor_noise)"
           - {name: mcc, data_type: string, format: "^[0-9]{4}$", notes: "the merchant's mcc"}
           - name: original_transaction_id
             data_type: uuid

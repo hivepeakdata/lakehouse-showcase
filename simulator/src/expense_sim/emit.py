@@ -91,8 +91,14 @@ class Emitter:
         for root in (self.landing_root, self.truth_root):
             shutil.rmtree(root / self.platform, ignore_errors=True)
 
+    def _clear_partition(self, table_name: str, day: date) -> None:
+        """A batch replaces its `dt=` partition, so rerunning a day leaves no stale parts."""
+        for root in (self.landing_root, self.truth_root):
+            shutil.rmtree(root / self.platform / table_name / f"dt={day.isoformat()}", True)
+
     def emit(self, table_name: str, day: date, df: pl.DataFrame) -> int:
         """Write one batch. `df` has the table's columns plus `_op`. Returns rows written."""
+        self._clear_partition(table_name, day)
         if df.height == 0:
             return 0
         meta = [c.name for c in self.spec.output.metadata_columns]  # _op, _extracted_at, _batch_id

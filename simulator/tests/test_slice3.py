@@ -408,7 +408,7 @@ def _rows(world: World, table: str, rows: list[dict]) -> pl.DataFrame:
 
 
 def test_cascade_deriver_recomputes_from_stored_columns():
-    world = World.create(load_spec(), PLATFORM, date(2020, 1, 1), date(2020, 3, 1), 0.01, 42)
+    world = World.create(load_spec(), PLATFORM, date(2020, 1, 1), 0.01, 42)
     today = date(2020, 2, 10)
     # a1 closes today at 09:00; a3 closed on an earlier day; a2 stays open.
     accounts = _rows(world, "accounts", [
@@ -474,7 +474,7 @@ def test_cascade_deriver_recomputes_from_stored_columns():
 
 
 def test_children_wait_while_suspended_and_are_dropped_when_closed():
-    world = World.create(load_spec(), PLATFORM, date(2020, 1, 1), date(2020, 3, 1), 0.01, 42)
+    world = World.create(load_spec(), PLATFORM, date(2020, 1, 1), 0.01, 42)
     world.insert("accounts", _rows(world, "accounts", [
         {"id": "open"}, {"id": "paused", "status": "suspended"}, {"id": "gone", "status": "closed"},
     ]))  # fmt: skip
