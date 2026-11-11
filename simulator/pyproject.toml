@@ -19,7 +19,9 @@ sim = "expense_sim.cli:app"
 
 [dependency-groups]
 dev = [
+    "filelock>=4.2.10",
     "pytest>=8",
+    "pytest-xdist>=3.8.0",
     "ruff>=0.6",
 ]
 

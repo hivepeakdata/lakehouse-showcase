@@ -1,6 +1,6 @@
 # Simulator design
 
-Status: slices 1-3 implemented (see below); slice 4 planned; slices 5-6 pending
+Status: slices 1-4 implemented (see below); slice 5 planned; slice 6 pending
 Spec: [`simulator/config/platforms.yml`](../simulator/config/platforms.yml)
 
 ## Purpose
@@ -55,6 +55,7 @@ Suggested modules under `src/expense_sim/`:
 | `rng.py` | Seeded generator tree; distribution samplers driven by spec `Distribution` objects |
 | `pools.py` | Name pools, merchant seed list, MCC-by-category map (distributions live in the spec) |
 | `world.py` | `World` state: one current-state frame per table (`insert`, `update`, `table_frame`; no history in memory) plus small cross-day state; save/load for the `day` command in slice 5 |
+| `generators/spend.py` | Account spend profiles ([ADR 0006](adr/0006-size-limits-from-expected-spend.md)): purchase intensity drawn at account creation, merchant catalogue and Zipf weights, expected monthly spend that sizes credit, budget and card limits |
 | `generators/children.py` | Shared by `budgets` and `cards`: queue of delayed children, due items, weighted pick of a member or budget per account, creation times |
 | `generators/<table>.py` | One module per table: `create(world, day, rng)` (inserts), optional `advance(world, day, rng)` (updates) and optional `derive(world, day, changes)` (derived columns, no rng); registered in `generators/__init__.py` as `CREATORS`, `ADVANCERS`, `DERIVERS` |
 | `simulate.py` | The daily loop in three phases (advance + create, derive, emit); `merge_derived` keeps one row per key per batch |
@@ -98,7 +99,7 @@ Suggested modules under `src/expense_sim/`:
 ```
 output/landing/expense_product/<table>/dt=YYYY-MM-DD/part-00000.parquet
 truth/expense_product/<table>/dt=YYYY-MM-DD/part-00000.parquet
-output/state/                     # World snapshot after the last simulated day
+output/state/expense_product/YYYY-MM-DD/   # World snapshot after that day (last N days kept)
 ```
 
 Every emitted row carries `_op` (insert|update), `_extracted_at` and `_batch_id`. A row is emitted
@@ -116,7 +117,8 @@ row). Days with no changes for a table produce no file for that table.
    suspended. Settling a transaction authorized earlier (clearing or canceling) is not activity.
 6. Every account has at least one admin membership; (account_id, user_id) is unique.
 7. Child created_at >= parent created_at (membership vs user and account, card vs budget and membership).
-8. Budget amount <= account credit_limit; approved period spend never exceeds the budget amount or
+8. Budget amount <= account credit_limit x the period's factor (monthly 1, quarterly 3, annual 12,
+   one_time 2); approved period spend never exceeds the budget amount or
    the card's spend_limit, and every canceled purchase broke one of them at authorization
    ([ADR 0005](adr/0005-enforce-budget-and-card-limits-at-authorization.md)).
 9. Every account that is active at as_of_date and has had an active card for 30 days has at least
@@ -145,8 +147,8 @@ output (row counts, distributions, null rates) in DuckDB, then review.
 | 1 ✅ | `rng.py`, `pools.py`, `merchants`, `business_entities`, `accounts` (creation only), `emit.py`, `backfill` | Parquet written per day; invariants 1, 2, 10 pass; credit_limit and signup curves look right |
 | 2 ✅ | `users`, `account_user_memberships`, account lifecycle (`advance`), derived `users.is_active` ([ADR 0003](adr/0003-derive-cross-table-updates-at-end-of-day.md)), `_op` change tracking | Invariants 5 (accounts part), 6, 7 pass; status changes are emitted as `update` rows with the new full row; invariant 11 passes on real lifecycle data |
 | 3 ✅ | `budgets`, `cards` (creation, lifecycle, expiry and reissue), derived card cancellations ([ADR 0004](adr/0004-cascade-account-closure-to-cards-only.md)) | Invariants 7, 8 (budget part), 11, 12, 13 pass; the cascade deriver has a recompute-and-compare test (ADR 0003 rule 5); final card status mix is within tolerance of the spec |
-| 4 | `transactions` creation, limit enforcement ([ADR 0005](adr/0005-enforce-budget-and-card-limits-at-authorization.md)), pending → cleared/canceled lifecycle, refunds | Invariants 3, 4, 5 (transactions part), 8, 9, 11 pass; updates emitted on the settlement day; status, type and volume within tolerance of the spec |
-| 5 | `world.py` save/load + `day` command | `backfill` to D then `day` D+1 equals `backfill` to D+1 |
+| 4 ✅ | `transactions` creation, limit enforcement ([ADR 0005](adr/0005-enforce-budget-and-card-limits-at-authorization.md)), pending → cleared/canceled lifecycle, refunds | Invariants 3, 4, 5 (transactions part), 8, 9, 11 pass; updates emitted on the settlement day; status, type and volume within tolerance of the spec |
+| 5 | `world.py` save/load + `day` command ([ADR 0007](adr/0007-daily-runs-from-saved-state.md)) | `backfill` to D then `day` D+1 (and D+1..D+7) equals `backfill` to D+1 (D+7), byte for byte in landing, truth and state; reruns replace their own output; missing or incompatible state is refused |
 | 6 | `corrupt.py` | Each corruption rate is within tolerance of the spec; truth/ is untouched |
 
 ### Slice 1 notes
@@ -224,8 +226,11 @@ Spec: `budgets` and `cards` in `platforms.yml` (params, lifecycle, rules). Decis
   change, the parent budget's creation and the member's membership creation, and the day's end.
   A child therefore never precedes the state it depends on, and an account reactivated today is
   active at the moment its children appear (invariants 7 and 13).
-- **Amounts.** Budget amount = min(draw, account credit_limit); card spend_limit = min(draw,
-  budget amount), null for 40% of cards. Both caps are multiples of 50, so `round_to` still holds.
+- **Amounts.** As revised in slice 4 ([ADR 0006](adr/0006-size-limits-from-expected-spend.md)):
+  budget amount = min(expected monthly spend x headroom, credit_limit) x the period's factor; card
+  spend_limit = min(expected monthly spend x headroom, budget monthly amount) x the budget period's
+  factor (the limit applies per budget period), null for 40% of cards. Monthly amounts are
+  multiples of 50 and the factors are whole numbers, so the multiple holds.
 - **Budget lifecycle.** One-time budgets archive the day after `end_date` (`>`, so a skipped day
   isn't stranded), recurring budgets at a daily hazard, at a random time that day. Budgets of a
   closed account are skipped: closing leaves them as they were (ADR 0004), which also keeps
@@ -251,10 +256,10 @@ Spec: `budgets` and `cards` in `platforms.yml` (params, lifecycle, rules). Decis
   hand-built world (ADR 0003, rule 5), guard tests that break the cascade check, and unit tests
   for the queue, the name uniqueness loop and `pick_one`.
 
-### Slice 4 plan
+### Slice 4 notes
 
 Spec: `transactions` in `platforms.yml` (params, lifecycle, rules). Decisions in
-[ADR 0005](adr/0005-enforce-budget-and-card-limits-at-authorization.md) (status: Proposed).
+[ADR 0005](adr/0005-enforce-budget-and-card-limits-at-authorization.md) (status: Accepted).
 
 - **Scope cuts (agreed).** No intra-day curve: `authorized_at` is uniform over the usable part of
   the day. No local time zones: `transaction_date` is the UTC date and budget periods are UTC.
@@ -335,12 +340,135 @@ Spec: `transactions` in `platforms.yml` (params, lifecycle, rules). Decisions in
   recompute-and-compare test on a hand-built day (two budgets, two cards, attempts that cross
   each limit).
 
+#### As built
+
+- Code: `generators/transactions.py` (`create`, `advance`), `World.txn_accounts`, `period_spend`,
+  `txn_resolutions` and `pending["refunds"]`, `World.evict` plus `generators.EVICTIONS` (settled
+  transactions leave memory after emission), and `run_backfill(..., stop_after=table)`.
+- **Test run time.** `pytest -n auto` with a file lock per cached run (`filelock`), one polars
+  thread per test process, `stop_after="cards"` for the scale-0.2 and other earlier-slice runs.
+  Cold run about 100 s (was about 280 s before transactions); tests of slices 1-3 that don't need
+  transactions use `stop_after`.
+- **Calibration, and what it found.** The first run canceled 68% of purchases (target 4%):
+  1. Quarterly and annual budgets had the same `amount` as monthly ones, so they were exhausted
+     within weeks. Fixed in the spec: `budgets.params.period_amount_factor` (monthly 1, quarterly
+     3, annual 12, one_time 2) multiplies the drawn amount before the credit-limit cap.
+  2. Purchase amounts were about 1.6x the spec's own reference median of $45; category medians
+     were scaled by 0.6, which gives an overall median of about $45 (`amount.median`).
+  3. Limits were raised: `budgets.amount.median` 5,000 to 8,000, `cards.spend_limit.median` 1,000
+     to 5,000.
+  4. After these about 38% were still canceled: limits did not scale with account size (a 1-10
+     employee account canceled about 12%, a 1000+ account that spends ~$1M over four years had a
+     ~$20k credit limit and canceled 60-90%). Fix: `accounts.params.band_limit_factor` (1, 1.8,
+     3.2, 5.6, 10 by employee band) multiplies the drawn `credit_limit`, budget `amount` and card
+     `spend_limit` (the credit increase cap becomes 250k x 10). Budget median was then raised to
+     12,000 and card limit median to 8,000 (the credit-limit cap makes further raising give
+     diminishing returns).
+  5. The credit-limit cap compared a quarterly or annual amount with a monthly credit limit
+     (credit_limit is revolving: it applies per statement month), so 47% of annual budgets were
+     cut to one month of credit and canceled 42% of their purchases. The cap now scales with the
+     period: amount = min(draw, credit_limit) x period factor. Canceled purchases at scale 0.05
+     went from 12.4% to 11.1%; annual budgets from 42% to 32%.
+  6. Card `spend_limit` had the same mismatch: it applies per period of the card's budget (rule
+     2) but was drawn as one monthly-sized amount, so an annual card had ~$8k for a year. It is
+     now min(draw, budget amount / factor) x the budget's period factor. Canceled purchases went from 11.1% to 6.7%
+     (annual budgets from 32% to 2%).
+  7. After 5 and 6, 6.7% were canceled, but 10 of 508 accounts produced ~70% of the cancels:
+     limits were drawn independently of each account's purchase intensity (lognormal, 2 to 400
+     purchases a month), and the band factor could not fix a spread within bands. Redesign
+     ([ADR 0006](adr/0006-size-limits-from-expected-spend.md)): intensity is drawn when the
+     account is created, `credit_limit` = expected monthly spend x `credit_headroom`, and
+     budgets and cards are sized from the same expected spend with their own headroom, capped
+     by their parent. `band_limit_factor` was removed. A first version sized budgets and cards as
+     uniform shares of their parent limit; single-card accounts then had card limits at ~5% of
+     their credit limit and still canceled most purchases, so it was dropped.
+  Result at scale 0.05, with budget headroom median 1.4 and card headroom median 1.1: **4.1%**
+  of transactions canceled (4.2% through 2023, the test's window), so the `status` target is
+  back at the original **96/4** (the test allows +-40% of the spec target). The top 10 accounts
+  hold 35% of cancels (was ~70%), one account cancels more than half its purchases (was four),
+  and the correlation of log credit limit with log actual monthly spend is 0.89 (was 0.38).
+  `type` was restated from 97/3 to 97.5/2.5. Every cancel is a real limit breach
+  (recompute-and-compare test). The conservative within-day rule (ADR 0005, rule 5) accounts
+  for about 0.7 points of the 4.1%.
+- Refund share is 3% of cleared purchases, so about 2.5% of rows (the spec's `type` target).
+- Tests: `tests/test_slice4.py` (invariants, a recompute-and-compare check of the limit rule on
+  generated data and on a hand-built day, refunds, FX, weekday, Zipf and median checks, limits
+  following purchase volume (ADR 0006), and the two-workers-build-once cache test).
+
+### Slice 5 plan
+
+Decisions in [ADR 0007](adr/0007-daily-runs-from-saved-state.md) (status: Accepted). No spec
+changes except one output setting.
+
+- **Scope cuts (agreed).** State is local files only (S3 comes with Airflow). No automatic
+  catch-up and no `backfill` resumed from a snapshot. No locking: Airflow runs one day at a time
+  (`max_active_runs=1`). No migration of old snapshots: a format change means a new backfill.
+- **Spec.** Add `output.state_days_kept` (int, default 7) to `Output` in `config.py` and to
+  `platforms.yml`.
+- **What is saved** (`World.save(path)` / `World.load(path, spec)` in `world.py`):
+  - every table's current-state frame (`_current`), including the pending-only transactions frame;
+  - `pending` (accounts, budgets, cards, refunds), `suspension_returns`, `card_unfreezes`,
+    `txn_accounts`, `period_spend`, `txn_resolutions`;
+  - `next_entity_index` and the run settings, in `manifest.json` (format version, platform, seed,
+    scale, start date, snapshot day, spec hash).
+  Not saved, rebuilt on load: `spec`, `platform`, `rng` (from the seed, ADR 0002) and `pools`
+  (from the seed and merchant count). Not saved, per-day scratch: `emitted`, `new_user_homes`,
+  `card_reissues`. Remove the unused `World.as_of` field and `World.create`'s `as_of` argument.
+  - Frames go through parquet, which keeps row order and dtypes (`Decimal(18,2)`, UTC
+    timestamps, dates). Empty frames must keep their schema. `card_reissues` defaults to a
+    schemaless frame; that is fine only because it is scratch.
+  - Guard test: every dataclass field of `World` is either in the saved list or in the
+    scratch/rebuilt list, so a future cross-day field can't be forgotten.
+- **Loop refactor** (`simulate.py`). Move the body of the daily loop into
+  `simulate_day(world, day, emitter, built) -> per-table rows`. `run_backfill` = create world,
+  wipe output and state, loop, save the last day's snapshot (not with `stop_after`).
+  `run_day(spec, platform, day, state_root, landing_root, truth_root)` = load the snapshot for
+  day-1, check it, `simulate_day`, then save snapshot `day` and prune old ones. Both return the
+  same `RunSummary`.
+- **Snapshot writing.** Write to `<state>/<platform>/.tmp-<day>-<pid>/`, then rename to
+  `<day>/` (remove an existing `<day>/` first: a rerun). Prune to the newest
+  `state_days_kept` dated folders after the rename.
+- **Emitter.** `_write` deletes the batch's `dt=<day>` folder (landing and truth) before writing,
+  so a rerun never leaves stale parts. `reset` stays, called by backfill only.
+- **Checks in `run_day`.** Snapshot for day-1 exists (else name the latest one and stop);
+  manifest format version, platform and spec hash match; seed, scale and start date are read
+  from the manifest. Each failure is a clear error and a non-zero exit from the CLI, with no
+  output written.
+- **CLI.** `sim day --date D [--state output/state] [--out output] [--truth truth] [--spec ...]`
+  prints the same per-table summary as `backfill`. `sim backfill` gains `--state` (default
+  `output/state`).
+- **Tests** (`tests/test_slice5.py`), at scale 0.01:
+  1. Equivalence: backfill to D, then `day` D+1, equals backfill to D+1: same file list and
+     bytes in landing and truth, and the same snapshot for D+1. Pick D = 2024-03-31 so D+1
+     starts a new month, quarter-end budget period resets, and transactions, refunds,
+     settlements and card expiries are all active.
+  2. Chain: backfill to D, then `day` D+1 .. D+7, equals backfill to D+7 (state round-trips
+     repeatedly; 2024-04-06/07 is a weekend).
+  3. Rerun: run `day` D+1 twice, same bytes; a planted stale `part-00009.parquet` in a `dt=D+1`
+     folder is gone afterwards.
+  4. Crash: make the snapshot save raise after output is written; snapshot D+1 does not exist,
+     D is untouched, and a rerun produces the same files as an uninterrupted run.
+  5. Refusals: snapshot for D-1 missing (state at D-3), spec changed (hash), wrong format
+     version; each raises before writing output.
+  6. Round trip: save then load a real world gives equal frames (values, dtypes, row order)
+     and equal counters; the dataclass-field guard test.
+  7. Pruning keeps exactly `state_days_kept` snapshots.
+  The equivalence runs share one cached backfill to D; each `day` run copies its state and
+  output to a temporary folder so tests don't interfere.
+- **Hooks for slice 6.** `corrupt.py` will hold late-arriving rows across days: they become one
+  more saved frame and a format version bump. Keep the saved-frame list in one place so adding
+  one is a one-line change.
+- **Decided (owner, 2026-11-11).** (a) `day` refuses when the snapshot for D-1 is missing;
+  Airflow catches up, one run per day. (b) Keep 7 snapshots (`state_days_kept: 7`). (c) Refuse
+  any spec change: the hash covers the whole validated spec, notes and corruption settings
+  included.
+
 ## Out of scope for now
 
 - Kafka publishing (phase 2; the transaction generator should expose events so it can be added).
 - Reimbursements, receipts and approvals (candidate tables for a later version of the spec).
 - Local time zones (transaction_date and budget periods are UTC), intra-day time curves and FX
   rates that change over time.
-- An account-level credit check: budgets are capped at the credit limit one by one, but the sum
+- An account-level credit check: budgets are capped at the (period-scaled) credit limit one by one, but the sum
   of an account's spend is not checked against it.
 - Uploading to S3 (the Airflow DAG will sync `output/landing` to the bucket).

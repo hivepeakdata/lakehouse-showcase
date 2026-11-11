@@ -2,7 +2,10 @@
 
 `create` follows spec `per_parent` (see children.py): an account's first budget is created with
 the account, the rest later while it is active. The owner is an active member drawn by role. A
-budget's amount is capped at the account's credit limit when it is created (limits only go up).
+budget's amount is a monthly amount, the account's expected monthly spend times a headroom draw
+capped at the credit limit (ADR 0006), times its period's factor: the credit limit is revolving
+(it applies per statement month), so a quarterly budget holds three months of it. Limits only go
+up, so the monthly amount stays within it.
 
 `advance` archives budgets: one-time budgets the day after `end_date`, recurring ones at a daily
 hazard. Archiving is terminal. Budgets of a closed account are left as they were: they are
@@ -18,7 +21,7 @@ import polars as pl
 
 from expense_sim.config import BudgetParams
 from expense_sim.emit import conform, empty_frame
-from expense_sim.generators import children
+from expense_sim.generators import children, spend
 from expense_sim.money import cents_to_decimal, to_cents
 from expense_sim.pools import BUDGET_NAMES
 from expense_sim.rng import sample_categorical, sample_numeric, uuid4_strings
@@ -70,7 +73,7 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     duration = rng.integers(
         int(p.one_time_duration_days.min), int(p.one_time_duration_days.max) + 1, n
     )
-    draw = sample_numeric(rng, table.column("amount").distribution, n)
+    headroom = sample_numeric(rng, p.spend_headroom, n)
 
     account_ids = ready["account_id"].to_numpy()
     owner = children.pick_one(
@@ -94,7 +97,12 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     )
     micros = children.creation_micros(day, lower, u_time)
     credit_cents = (acc["credit_limit"] * 100).cast(pl.Int64).to_numpy()
-    amount_cents = np.minimum(to_cents(draw), credit_cents)
+    factor = np.array([p.period_amount_factor[k] for k in period.tolist()], dtype=np.int64)
+    step = to_cents(np.full(n, p.amount_round_to))
+    # At least one step, never above the (monthly) credit limit.
+    expected = spend.expected_monthly_cents(world, account_ids)
+    monthly = np.clip(np.rint(expected * headroom / step) * step, step, credit_cents)
+    amount_cents = monthly.astype(np.int64) * factor
 
     keep = np.flatnonzero(has_owner)
     account_ids = account_ids[keep]

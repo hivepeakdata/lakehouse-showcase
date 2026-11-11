@@ -187,9 +187,13 @@ platforms:
           - {name: closed_at, data_type: timestamp_utc, nullable: true, notes: "set only when status = closed"}
           - name: credit_limit
             data_type: decimal(18,2)
-            distribution: {type: lognormal, median: 20000, sigma: 0.7, min: 5000, max: 250000, round_to: 1000}
+            notes: "monthly (revolving). Underwritten at creation from the account's expected monthly spend times params.credit_headroom, rounded and clipped to params.credit_limit (ADR 0006). Expected monthly spend = purchase intensity (transactions volume.rate, drawn here) x band_factor x industry_factor x the expected purchase amount (Zipf-weighted category medians x exp(sigma^2/2))"
           - {name: updated_at, data_type: timestamp_utc}
         params:
+          # credit_limit = expected monthly spend x headroom (ADR 0006). Headroom is the
+          # calibration knob for the canceled share of transactions: lower = tighter limits.
+          credit_headroom: {type: lognormal, median: 3.0, sigma: 0.4, min: 1.2, max: 15}
+          credit_limit: {min: 5000, max: 2500000, round_to: 1000}   # also caps credit increases
           trade_name_shorten_rate: 0.30   # 'Acme Holdings, LLC' is displayed as 'Acme'
           # Lifecycle hazards (per day). The final status mix in `status` above is an outcome of
           # these, not sampled: closure ~10% and suspension ~3% of accounts by 2026-11-01.
@@ -207,6 +211,7 @@ platforms:
         rules:
           - "No child activity (new users, cards, budgets, transactions) after closed_at."
           - "No transactions while suspended."
+          - "Limits follow purchase volume (ADR 0006): credit_limit at creation is the account's expected monthly spend x params.credit_headroom, and budgets and card limits are sized from the same expected spend, so an account's limits and its actual monthly spend are strongly correlated."
 
       # ------------------------------------------------------------------
       - name: users
@@ -275,6 +280,14 @@ platforms:
           owner_role_weights: {admin: 0.60, bookkeeper: 0.30, cardholder: 0.10}
           one_time_duration_days: {type: uniform, min: 7, max: 90}   # end_date - start_date
           archive_hazard_per_day: 0.0001   # recurring budgets, ~4% archived per year
+          # `amount` = a monthly amount (expected monthly spend x spend_headroom, capped at the
+          # credit_limit, ADR 0006) times the period's
+          # factor: a quarterly budget gets three months, an annual one twelve, a one_time one
+          # (7-90 days, mean ~48) two. Without it a quarterly or annual budget is exhausted within
+          # weeks and cancels most of its purchases (ADR 0005, calibration).
+          spend_headroom: {type: lognormal, median: 1.4, sigma: 0.4, min: 0.8, max: 10}
+          amount_round_to: 50   # the monthly amount; whole-number factors keep the multiple
+          period_amount_factor: {monthly: 1, quarterly: 3, annual: 12, one_time: 2}
         columns:
           - {name: id, data_type: uuid, primary_key: true}
           - name: account_id
@@ -290,8 +303,7 @@ platforms:
             distribution: {monthly: 0.60, quarterly: 0.15, annual: 0.10, one_time: 0.15}
           - name: amount
             data_type: decimal(18,2)
-            distribution: {type: lognormal, median: 5000, sigma: 0.9, min: 250, max: 100000, round_to: 50}
-            notes: "limit per period; capped at the account's credit_limit when the budget is created (limits only go up, so it stays within it)"
+            notes: "limit per period: the account's expected monthly spend (see accounts.credit_limit) x params.spend_headroom, rounded to params.amount_round_to, capped at the credit_limit at creation, x params.period_amount_factor (ADR 0006). credit_limit is monthly and only goes up, so the monthly-equivalent amount stays within it"
           - {name: start_date, data_type: date, notes: "the creation date (UTC)"}
           - {name: end_date, data_type: date, nullable: true, notes: "set only for one_time budgets: start_date + params.one_time_duration_days"}
           - {name: is_archived, data_type: boolean, notes: "false at creation; see lifecycle"}
@@ -307,7 +319,7 @@ platforms:
           - "owner_user_id has an active membership in account_id at created_at."
           - "(account_id, name) is unique."
           - "end_date is set if and only if period = one_time, and end_date > start_date."
-          - "amount <= the account's credit_limit at all times."
+          - "amount <= the account's credit_limit x params.period_amount_factor[period] at all times."
           - "Closing the account does not archive its budgets: budgets are configuration, not payment instruments (ADR 0004)."
 
       # ------------------------------------------------------------------
@@ -330,6 +342,10 @@ platforms:
           cancel_hazard_per_day: {virtual: 0.0002, physical: 0.00003}  # ~7% / ~1% per year
           reissue_on_expiry_share: {virtual: 0.0, physical: 1.0}       # else canceled at expiry
           expiry_years: 3
+          # spend_limit = expected monthly spend x spend_headroom, capped at the budget's monthly
+          # amount, x the budget's period factor (ADR 0006).
+          spend_headroom: {type: lognormal, median: 1.1, sigma: 0.4, min: 0.5, max: 10}
+          spend_limit_round_to: 50
         columns:
           - {name: id, data_type: uuid, primary_key: true}
           - name: account_id
@@ -355,8 +371,7 @@ platforms:
             data_type: decimal(18,2)
             nullable: true
             null_rate: 0.40
-            distribution: {type: lognormal, median: 1000, sigma: 0.8, min: 50, max: 25000, round_to: 50}
-            notes: "null = limited only by the budget; when set, capped at the budget's amount at issue"
+            notes: "null = limited only by the budget. When set: applies per period of the card's budget (ADR 0005): the account's expected monthly spend x params.spend_headroom, rounded to params.spend_limit_round_to (at least that), capped at the budget's monthly amount (amount / budgets.params.period_amount_factor), x the factor (ADR 0006). So it never exceeds the budget's amount"
           - {name: last_four, data_type: string, format: "^[0-9]{4}$"}
           - {name: expiration_date, data_type: date, notes: "last day of the month, params.expiry_years after created_at"}
           - {name: created_at, data_type: timestamp_utc}
@@ -384,7 +399,7 @@ platforms:
             per: accounts
             unit: month
             distribution: {type: lognormal, median: 25, sigma: 0.9, min: 2, max: 400}
-            notes: "an account's purchase intensity, drawn once when the account is created (generator state). Daily purchases ~ Poisson(intensity x band_factor x industry_factor x weekday_factor x month_factor x 12/365.25). About 9M rows at scale 1 (~245k account-months)"
+            notes: "an account's purchase intensity, drawn once when the account is created (generator state; accounts.create draws it to size credit_limit, ADR 0006). Daily purchases ~ Poisson(intensity x band_factor x industry_factor x weekday_factor x month_factor x 12/365.25). About 9M rows at scale 1 (~245k account-months)"
         params:
           # Daily purchase count multipliers (rate notes). Keys must match the column values.
           band_factor: {"1-10": 0.5, "11-50": 0.9, "51-200": 1.6, "201-1000": 2.8, "1000+": 5.0}
@@ -398,19 +413,20 @@ platforms:
           # the long tail; order within each group is a seeded shuffle.
           merchant_zipf_s: 0.9   # top 1% of 5,000 merchants get ~38% of purchases
           # Median purchase amount (USD) by merchant category; sigma, min and max from `amount`.
+          # Scaled so the overall median purchase is ~$45, `amount.median` below.
           category_median_amount:
-            software: 60
-            air_travel: 420
-            lodging: 260
-            ground_transport: 28
-            meals: 35
-            office_supplies: 70
-            advertising: 350
-            fuel: 55
-            shipping: 40
-            utilities: 180
-            professional_services: 600
-            other: 50
+            software: 36
+            air_travel: 252
+            lodging: 156
+            ground_transport: 17
+            meals: 21
+            office_supplies: 42
+            advertising: 210
+            fuel: 33
+            shipping: 24
+            utilities: 108
+            professional_services: 360
+            other: 30
           # Lifecycle. Whole days after authorized_at.
           clear_days: {type: uniform, min: 1, max: 3}
           cancel_days: {type: uniform, min: 1, max: 2}   # over-limit purchases only
@@ -463,7 +479,7 @@ platforms:
             notes: "set iff type = refund: the purchase it refunds"
           - name: type
             data_type: string
-            distribution: {purchase: 0.97, refund: 0.03}
+            distribution: {purchase: 0.975, refund: 0.025}
             notes: "an outcome of params.refund_share, not a draw"
           - name: amount
             data_type: decimal(18,2)

@@ -5,7 +5,9 @@ Accounts come from two sources on any day:
 - additional accounts whose scheduled day has arrived (queued in `world.pending["accounts"]`
   when the entity was created, from the spec's per_parent distribution and delay_days).
 
-New accounts are all `active`. `advance` then moves open accounts through the lifecycle with
+New accounts are all `active`. Each one's purchase intensity is drawn at creation (spend.py) and
+its credit limit is underwritten from the expected monthly spend: expected spend x a headroom draw
+(ADR 0006). `advance` then moves open accounts through the lifecycle with
 daily hazards from the spec's params: active -> suspended (which may end by itself within days),
 active|suspended -> closed (terminal), and occasional credit limit increases. An account has at
 most one event per day, so one row per key per batch; its `updated_at` is the event's time.
@@ -21,6 +23,7 @@ import polars as pl
 
 from expense_sim.config import AccountParams
 from expense_sim.emit import conform, empty_frame
+from expense_sim.generators import spend
 from expense_sim.money import cents_to_decimal, to_cents
 from expense_sim.pools import SECOND_ACCOUNT_TAGS
 from expense_sim.rng import sample_categorical, sample_numeric, uuid4_strings
@@ -105,11 +108,16 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     names = np.where(is_extra, np.char.add(np.char.add(names, " "), tags), names)
 
     created_at = random_timestamps_on(rng, day, n)
-    credit = sample_numeric(rng, table.column("credit_limit").distribution, n)
+    ids = uuid4_strings(rng, n)
+    p = table.params_as(AccountParams)
+    expected = spend.register(world, rng, ids, entity_ids)
+    headroom = sample_numeric(rng, p.credit_headroom, n)
+    b = p.credit_limit
+    credit = np.clip(np.rint(expected * headroom / b.round_to) * b.round_to, b.min, b.max)
 
     df = pl.DataFrame(
         {
-            "id": uuid4_strings(rng, n),
+            "id": ids,
             "business_entity_id": entity_ids,
             "name": names,
             "created_at": created_at,
@@ -152,8 +160,8 @@ def advance(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     old_enough = (acc["created_at"].dt.date() <= min_created).to_numpy()
     grow = ~close & ~suspend & active & old_enough & (u[:, 2] < p.credit_increase_hazard_per_day)
 
-    # Credit increases: new limit = old * factor, on the column's own rounding and cap.
-    credit = table.column("credit_limit").distribution
+    # Credit increases: new limit = old * factor, on the same rounding and cap as at creation.
+    credit = p.credit_limit
     old_cents = (acc["credit_limit"] * 100).cast(pl.Int64).to_numpy()
     new_cents = old_cents.copy()
     grow_idx = np.flatnonzero(grow)

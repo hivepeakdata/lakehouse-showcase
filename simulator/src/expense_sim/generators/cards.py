@@ -23,9 +23,9 @@ from datetime import date, timedelta
 import numpy as np
 import polars as pl
 
-from expense_sim.config import CardParams
+from expense_sim.config import BudgetParams, CardParams
 from expense_sim.emit import conform, empty_frame
-from expense_sim.generators import children
+from expense_sim.generators import children, spend
 from expense_sim.money import cents_to_decimal, to_cents
 from expense_sim.rng import sample_categorical, sample_numeric, uuid4_strings
 from expense_sim.timeutil import MICROS_PER_DAY, UTC_US, epoch_days, timestamps_from_micros
@@ -73,7 +73,7 @@ def _issue(world: World, day: date, rng: np.random.Generator, table, p: CardPara
     # Draw for every ready item first, so the stream does not depend on who is held back.
     u_budget, u_holder, u_time = rng.random(n), rng.random(n), rng.random(n)
     kind = sample_categorical(rng, table.column("type").distribution, n)
-    draw = sample_numeric(rng, table.column("spend_limit").distribution, n)
+    headroom = sample_numeric(rng, p.spend_headroom, n)
     limited = rng.random(n) >= table.column("spend_limit").null_rate
     last_four, ids = _last_four(rng, n), uuid4_strings(rng, n)
 
@@ -83,7 +83,12 @@ def _issue(world: World, day: date, rng: np.random.Generator, table, p: CardPara
         .filter(~pl.col("is_archived"))
         .sort("id")
         .select(
-            "account_id", "amount", budget_id="id", budget_created_at="created_at", w=pl.lit(1.0)
+            "account_id",
+            "amount",
+            "period",
+            budget_id="id",
+            budget_created_at="created_at",
+            w=pl.lit(1.0),
         )
     )
     budget = children.pick_one(account_ids, u_budget, budgets)
@@ -111,9 +116,22 @@ def _issue(world: World, day: date, rng: np.random.Generator, table, p: CardPara
     )
     keep = np.flatnonzero(ok)
     created = timestamps_from_micros(children.creation_micros(day, lower, u_time)[keep])
-    # spend_limit: capped at the budget's amount; null = limited only by the budget.
-    cap = (budget["amount"] * 100).cast(pl.Int64).fill_null(0).to_numpy()
-    spend = cents_to_decimal(np.minimum(to_cents(draw), cap)[keep])
+    # spend_limit applies per budget period (ADR 0005): the account's expected monthly spend times
+    # a headroom draw, capped at the budget's monthly amount, times the period's factor (ADR 0006),
+    # so it never exceeds the budget amount. Null = limited only by the budget.
+    factors = world.platform.table("budgets").params_as(BudgetParams).period_amount_factor
+    factor = (
+        budget["period"]
+        .replace_strict(factors, default=1, return_dtype=pl.Int64)
+        .fill_null(1)
+        .to_numpy()
+    )
+    monthly = (budget["amount"] * 100).cast(pl.Int64).fill_null(0).to_numpy() // factor
+    step = int(to_cents(np.array([p.spend_limit_round_to]))[0])
+    expected = spend.expected_monthly_cents(world, account_ids)
+    card_monthly = np.maximum(np.rint(expected * headroom / step) * step, step).astype(np.int64)
+    card_monthly = np.minimum(card_monthly, monthly)
+    limit = cents_to_decimal((card_monthly * factor)[keep])
     df = pl.DataFrame(
         {
             "id": ids[keep],
@@ -122,7 +140,7 @@ def _issue(world: World, day: date, rng: np.random.Generator, table, p: CardPara
             "cardholder_user_id": holder["user_id"].to_numpy()[keep],
             "type": kind[keep],
             "status": np.full(len(keep), "active"),
-            "spend_limit": spend.set(pl.Series(~limited[keep]), None),
+            "spend_limit": limit.set(pl.Series(~limited[keep]), None),
             "last_four": last_four[keep],
             "expiration_date": _expiration(created, p.expiry_years),
             "created_at": created,

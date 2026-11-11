@@ -106,8 +106,8 @@ def test_inv10_same_seed_same_as_of_is_byte_identical(tmp_path, cache, spec_name
 
 
 def test_inv10_different_seed_differs(cache):
-    a = cached_run(cache, as_of=date(2020, 12, 31), scale=0.05, seed=1)
-    b = cached_run(cache, as_of=date(2020, 12, 31), scale=0.05, seed=2)
+    a = cached_run(cache, as_of=date(2020, 12, 31), scale=0.05, seed=1, stop_after="cards")
+    b = cached_run(cache, as_of=date(2020, 12, 31), scale=0.05, seed=2, stop_after="cards")
     assert _digests(a.truth) != _digests(b.truth)
 
 
@@ -246,7 +246,7 @@ def test_scaled_flag_in_spec_controls_merchant_volume(tmp_path):
         table("merchants")["scaled"] = True
 
     spec = modified_spec(edit)
-    run = do_run(tmp_path, as_of=date(2020, 1, 31), scale=0.1, spec=spec)
+    run = do_run(tmp_path, as_of=date(2020, 1, 31), scale=0.1, spec=spec, stop_after="cards")
     assert run.read("merchants").height == 500  # 5000 * 0.1, instead of the unscaled 5000
 
 
@@ -303,12 +303,13 @@ def test_accounts_created_with_their_entity_and_active(run):
     assert (accounts["name"].str.len_chars() > 0).all()
 
 
-def test_credit_limit_distribution(run):
-    dist = run.spec.platforms[PLATFORM].table("accounts").column("credit_limit").distribution
+def test_credit_limit_bounds(run):
+    # Derived from expected spend (ADR 0006; checked against purchases in test_slice4).
+    b = run.spec.platforms[PLATFORM].table("accounts").params.credit_limit
     limits = run.inserts("accounts")["credit_limit"].cast(pl.Float64)
-    assert limits.min() >= dist.min and limits.max() <= dist.max
-    assert (limits % dist.round_to == 0).all()
-    assert abs(limits.median() - dist.median) < 0.3 * dist.median
+    assert limits.min() >= b.min and limits.max() <= b.max
+    assert (limits % b.round_to == 0).all()
+    assert limits.n_unique() > limits.len() // 4  # derived per account, not a constant
 
 
 def test_signups_grow_over_time(run):
@@ -322,7 +323,14 @@ def test_signups_grow_over_time(run):
 
 def test_additional_accounts_appear_after_the_configured_delay(cache):
     spec = two_account_spec()
-    run = cached_run(cache, as_of=date(2026, 11, 1), scale=0.02, spec=spec, name="two_accounts")
+    run = cached_run(
+        cache,
+        as_of=date(2026, 11, 1),
+        scale=0.02,
+        spec=spec,
+        name="two_accounts",
+        stop_after="cards",
+    )
     accounts = run.inserts("accounts").sort("created_at")
     per_entity = accounts.group_by("business_entity_id").agg(
         pl.len().alias("n"),

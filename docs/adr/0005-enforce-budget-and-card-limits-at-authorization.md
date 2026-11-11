@@ -76,3 +76,16 @@ the period. Generators are vectorized per day, so a purchase-by-purchase loop is
 - `transactions.advance` touches only pending transactions and reads nothing but their own
   resolution date, so it shares no columns with any deriver (ADR 0003) and needs no cascade
   (ADR 0004). A transaction authorized before its card or account ends still settles.
+
+## Outcome of slice 4 calibration
+
+The prediction that limits would cancel more than 4% held, and was much larger: 68% at first.
+Spec changes brought it down: budget `amount` is multiplied by a per-period factor (a quarterly
+budget would otherwise be limited to one month of spend), and credit limits, budget amounts and
+card limits were first multiplied by an employee-band factor (large accounts spend far more). The budget's credit-limit cap was then scaled by the same period factor, because a credit
+limit is revolving (per month) and an annual budget is a twelve-month total, and so was the card
+`spend_limit`, because rule 2 applies it per budget period. That left 6.7% canceled, mostly in a
+few high-volume accounts, because limits were not tied to each account's purchase volume.
+[ADR 0006](0006-size-limits-from-expected-spend.md) sizes all three limits from the account's
+expected spend instead (and removes the band factor). About 4.1% of transactions are canceled at
+scale 0.05, so the spec keeps its original 4% target. Details in "Slice 4 notes" in `docs/simulator-design.md`.

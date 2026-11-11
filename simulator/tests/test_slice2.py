@@ -26,7 +26,7 @@ AS_OF = date(2026, 11, 1)
 
 @pytest.fixture(scope="module")
 def big(request):
-    return cached_run(request.config.cache, scale=0.2)
+    return cached_run(request.config.cache, scale=0.2, stop_after="cards")
 
 
 def _home_accounts(run) -> pl.DataFrame:
@@ -124,7 +124,8 @@ def test_account_lifecycle_events_follow_the_spec(big):
     assert (raises["status"] == "active").all()
     age_days = (raises["updated_at"].dt.date() - raises["created_at"].dt.date()).dt.total_days()
     assert (age_days >= 183).all()
-    assert (raises["credit_limit"] <= 250_000).all()
+    cap = big.spec.platforms[PLATFORM].table("accounts").params.credit_limit.max
+    assert (raises["credit_limit"] <= cap).all()
     assert (raises["credit_limit"].cast(pl.Int64) % 1000 == 0).all()
 
 
@@ -440,7 +441,7 @@ def test_row_advanced_and_derived_on_the_same_day_is_emitted_once(tmp_path, monk
 
     monkeypatch.setitem(ADVANCERS, "accounts", advance)
     monkeypatch.setitem(DERIVERS, "accounts", derive)
-    run = do_run(tmp_path, as_of=date(2021, 12, 31), scale=0.2)
+    run = do_run(tmp_path, as_of=date(2021, 12, 31), scale=0.2, stop_after="cards")
     raw = run.read("accounts")
     assert_primary_keys_valid(raw, "id")  # one insert per key, one row per key per batch
     assert raw["name"].str.to_uppercase().eq(raw["name"]).sum() > 100  # derived inserts happened

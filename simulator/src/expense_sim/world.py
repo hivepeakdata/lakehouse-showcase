@@ -8,8 +8,8 @@ slice 5's `day` command can save these frames as they are. Row order is not mean
 updated row moves to the end.
 
 Besides the tables, the world carries small cross-day state: a counter for unique tax ids, the
-queues of accounts, budgets and cards that will be created later, the suspended accounts that
-will reactivate and the frozen cards that will thaw.
+queues of accounts, budgets, cards and refunds that will be created later, the suspended
+accounts that will reactivate and the frozen cards that will thaw.
 """
 
 from __future__ import annotations
@@ -38,6 +38,41 @@ CHILD_PENDING_SCHEMA = {"account_id": pl.String, "due_date": pl.Date}
 RETURNS_SCHEMA = {"account_id": pl.String, "return_date": pl.Date}
 UNFREEZES_SCHEMA = {"card_id": pl.String, "return_date": pl.Date}
 HOMES_SCHEMA = {"user_id": pl.String, "account_id": pl.String}
+# Purchase intensity per account (spend.py, ADR 0006). `daily_rate` = intensity x band x
+# industry factor, per day; `expected_monthly_usd` sizes the account's limits; `has_transacted`
+# drives the forced first purchase.
+TXN_ACCOUNTS_SCHEMA = {
+    "account_id": pl.String,
+    "intensity": pl.Float64,
+    "daily_rate": pl.Float64,
+    "expected_monthly_usd": pl.Float64,
+    "has_transacted": pl.Boolean,
+}
+# Approved spend in cents, per budget or card ("kind") and calendar period (ADR 0005).
+PERIOD_SPEND_SCHEMA = {
+    "kind": pl.String,
+    "key": pl.String,
+    "period_start": pl.Date,
+    "period_end": pl.Date,
+    "cents": pl.Int64,
+}
+# How each pending transaction will settle, and when.
+RESOLUTIONS_SCHEMA = {"transaction_id": pl.String, "due_date": pl.Date, "outcome": pl.String}
+# Cleared purchases waiting to be refunded: what the refund copies, and when it is due.
+REFUNDS_SCHEMA = {
+    "original_transaction_id": pl.String,
+    "account_id": pl.String,
+    "card_id": pl.String,
+    "budget_id": pl.String,
+    "user_id": pl.String,
+    "merchant_id": pl.String,
+    "merchant_name": pl.String,
+    "mcc": pl.String,
+    "amount_cents": pl.Int64,
+    "original_cents": pl.Int64,
+    "original_currency": pl.String,
+    "due_date": pl.Date,
+}
 
 
 @dataclass
@@ -68,6 +103,7 @@ class World:
             "accounts": pl.DataFrame(schema=PENDING_SCHEMA),
             "budgets": pl.DataFrame(schema=CHILD_PENDING_SCHEMA),
             "cards": pl.DataFrame(schema=CHILD_PENDING_SCHEMA),
+            "refunds": pl.DataFrame(schema=REFUNDS_SCHEMA),
         }
     )
     # Suspended accounts that will reactivate on their own, and when (a suspension that does not
@@ -78,6 +114,17 @@ class World:
     # Frozen cards that will unfreeze on their own, and when (cross-day state, saved by slice 5).
     card_unfreezes: pl.DataFrame = field(
         default_factory=lambda: pl.DataFrame(schema=UNFREEZES_SCHEMA)
+    )
+    # Transactions state (ADR 0005), all cross-day and saved by slice 5: per-account purchase
+    # intensity, approved spend per budget/card period, and the settlement queue.
+    txn_accounts: pl.DataFrame = field(
+        default_factory=lambda: pl.DataFrame(schema=TXN_ACCOUNTS_SCHEMA)
+    )
+    period_spend: pl.DataFrame = field(
+        default_factory=lambda: pl.DataFrame(schema=PERIOD_SPEND_SCHEMA)
+    )
+    txn_resolutions: pl.DataFrame = field(
+        default_factory=lambda: pl.DataFrame(schema=RESOLUTIONS_SCHEMA)
     )
     # Per-day scratch, reset by the loop each day. Not saved.
     # Rows inserted on the current day, by table, for dependent creators.
@@ -109,6 +156,12 @@ class World:
         if kept.height + df.height != current.height:
             raise ValueError(f"{table}: update contains unknown or repeated keys")
         self._current[table] = kept.vstack(df)
+
+    def evict(self, table: str, predicate: pl.Expr) -> None:
+        """Drop rows matching `predicate` from the current state (terminal rows nobody reads)."""
+        current = self._current.get(table)
+        if current is not None:
+            self._current[table] = current.filter(~predicate)
 
     def table_frame(self, table: str) -> pl.DataFrame:
         """Current state of a table (latest version of each primary key)."""

@@ -76,7 +76,7 @@ def test_rejects_typo_in_column_key(raw_spec):
 
 def test_rejects_lognormal_without_sigma(raw_spec):
     raw = copy.deepcopy(raw_spec)
-    col = next(c for c in _table(raw, "accounts")["columns"] if c["name"] == "credit_limit")
+    col = next(c for c in _table(raw, "transactions")["columns"] if c["name"] == "amount")
     del col["distribution"]["sigma"]
     with pytest.raises(ValidationError, match="requires"):
         Spec.model_validate(raw)

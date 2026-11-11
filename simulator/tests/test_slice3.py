@@ -29,7 +29,7 @@ UPDATES_ONLY = pl.col("_op") == "update"
 
 @pytest.fixture(scope="module")
 def big(request):
-    return cached_run(request.config.cache, scale=0.2)
+    return cached_run(request.config.cache, scale=0.2, stop_after="cards")
 
 
 def _at(frame: pl.DataFrame, key: str, versions: pl.DataFrame, **cols: str) -> pl.DataFrame:
@@ -136,19 +136,29 @@ def test_budget_fields_follow_the_spec(run):
     assert days.min() >= 7 and days.max() <= 90
     assert (b["start_date"] == b["created_at"].dt.date()).all()
     assert (b["amount"].cast(pl.Int64) % 50 == 0).all()
-    assert b["amount"].min() >= 250 and b["amount"].max() <= 100_000
+    # A monthly amount of whole steps, times the period's factor (ADR 0006).
+    step = run.spec.platforms[PLATFORM].table("budgets").params.amount_round_to
+    b2 = b.with_columns(f=_period_factor(run))
+    cents = (b2["amount"] * 100).cast(pl.Int64)
+    assert (cents % (b2["f"] * int(step * 100)) == 0).all()
+    assert (b2["amount"] >= step * b2["f"]).all()
     assert set(b["name"].str.replace(r" \d+$", "")) <= set(BUDGET_NAMES)
 
 
+def _period_factor(run) -> pl.Expr:
+    factors = run.spec.platforms[PLATFORM].table("budgets").params.period_amount_factor
+    return pl.col("period").replace_strict(factors, return_dtype=pl.Int64)
+
+
 def test_inv8_budget_amount_never_exceeds_the_credit_limit(run):
-    b = run.inserts("budgets")
+    # The cap is per period: credit_limit is monthly (revolving), so it scales with the period.
+    b = run.inserts("budgets").with_columns(f=_period_factor(run))
     at = _at(b, "account_id", run.read("accounts"), credit="credit_limit")
-    assert (at["amount"] <= at["credit"]).all()
+    assert (at["amount"] <= at["credit"] * at["f"]).all()
     # Limits only go up and amounts never change, so the final limit holds too.
     final = run.final_state("accounts").select(account_id="id", credit="credit_limit")
-    assert (
-        b.join(final, on="account_id")["amount"] <= b.join(final, on="account_id")["credit"]
-    ).all()
+    j = b.join(final, on="account_id")
+    assert (j["amount"] <= j["credit"] * j["f"]).all()
 
 
 def test_budget_amount_is_capped_at_the_credit_limit(cache):
@@ -156,21 +166,25 @@ def test_budget_amount_is_capped_at_the_credit_limit(cache):
     from tests.conftest import modified_spec
 
     def edit(table):
-        def column(t, name):
-            return next(c for c in table(t)["columns"] if c["name"] == name)
-
-        column("accounts", "credit_limit")["distribution"].update(
-            {"median": 5000, "min": 5000, "max": 5000}
-        )
-        column("budgets", "amount")["distribution"].update({"median": 50000, "min": 5000})
+        table("accounts")["params"]["credit_limit"] = {"min": 1000, "max": 1000, "round_to": 1000}
+        table("budgets")["params"]["spend_headroom"].update({"median": 5.0, "min": 3.0})
 
     spec = modified_spec(edit)
-    run = cached_run(cache, as_of=date(2021, 3, 31), scale=0.05, spec=spec, name="tiny_credit")
-    b = run.inserts("budgets")
+    run = cached_run(
+        cache,
+        as_of=date(2021, 3, 31),
+        scale=0.05,
+        spec=spec,
+        name="tiny_credit",
+        stop_after="cards",
+    )
+    b = run.inserts("budgets").with_columns(f=_period_factor(run))
     assert b.height > 20
+    assert (b["period"] != "monthly").any()  # the factor is exercised, not only monthly budgets
     at = _at(b, "account_id", run.read("accounts"), credit="credit_limit")
-    assert (at["amount"] <= at["credit"]).all()
-    assert (at["amount"] == at["credit"]).mean() > 0.9  # drawn far above the limit: clipped to it
+    cap = at["credit"] * at["f"]
+    assert (at["amount"] <= cap).all()
+    assert (at["amount"] == cap).mean() > 0.9  # sized far above the limit: clipped to it
 
 
 def test_budget_lifecycle(big):
@@ -247,15 +261,25 @@ def test_card_fields_follow_the_spec(big):
     assert abs(null_share - 0.40) < 0.04
     limited = c.filter(pl.col("spend_limit").is_not_null())
     assert (limited["spend_limit"].cast(pl.Int64) % 50 == 0).all()
-    assert limited["spend_limit"].min() >= 50 and limited["spend_limit"].max() <= 25_000
+    step = big.spec.platforms[PLATFORM].table("cards").params.spend_limit_round_to
+    assert limited["spend_limit"].min() >= step  # multiples of the step: inv 8 test
 
 
 def test_inv8_spend_limit_is_within_the_budget_amount(big):
     c = big.final_state("cards").filter(pl.col("spend_limit").is_not_null())
-    b = big.final_state("budgets").select(budget_id="id", amount="amount")
+    b = big.final_state("budgets").select(
+        budget_id="id", amount="amount", f=_period_factor(big), period="period"
+    )
     j = c.join(b, on="budget_id")
     assert j.height > 1000
     assert (j["spend_limit"] <= j["amount"]).all()
+    # spend_limit is per budget period: a monthly-sized amount times the period's factor.
+    cents = (j["spend_limit"] * 100).cast(pl.Int64)
+    assert (cents % (j["f"] * 5000) == 0).all()
+    assert (j["period"] == "annual").any()
+    annual = j.filter(pl.col("period") == "annual")["spend_limit"].median()
+    monthly = j.filter(pl.col("period") == "monthly")["spend_limit"].median()
+    assert annual > 4 * monthly
 
 
 def test_inv12_canceled_at_iff_canceled_and_canceled_is_terminal(big):
@@ -544,7 +568,17 @@ def test_expiry_cancels_and_physical_cards_are_reissued(big):
     physical = expired.filter(pl.col("type") == "physical")
     assert physical.height > 5 and replaced.height > 5
     assert replaced.filter(pl.col("type") == "virtual").height == 0  # virtual cards are not
-    assert replaced.height / physical.height > 0.9  # all but those in a suspended account
+    # Exactly the physical cards whose account was active at expiry are replaced; in a suspended
+    # account the card is canceled without one.
+    at_expiry = _at(
+        physical.with_columns(created_at=pl.col("canceled_at")),
+        "account_id",
+        big.read("accounts"),
+        a_status="status",
+    )
+    should = set(at_expiry.filter(pl.col("a_status") == "active")["id"])
+    assert set(at_expiry["a_status"]) <= {"active", "suspended"}
+    assert set(replaced["id"]) == should
     assert (replaced["new_id"] != replaced["id"]).all()
     assert (replaced["new_exp"] > replaced["expiration_date"]).all()
 

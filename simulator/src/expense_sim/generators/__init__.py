@@ -36,6 +36,7 @@ from expense_sim.generators import (
     business_entities,
     cards,
     merchants,
+    transactions,
     users,
 )
 from expense_sim.world import TableChanges, World
@@ -50,6 +51,7 @@ CREATORS: dict[str, Generator] = {
     "account_user_memberships": account_user_memberships.create,
     "budgets": budgets.create,
     "cards": cards.create,
+    "transactions": transactions.create,
 }
 
 ADVANCERS: dict[str, Generator] = {
@@ -57,8 +59,12 @@ ADVANCERS: dict[str, Generator] = {
     "account_user_memberships": account_user_memberships.advance,
     "budgets": budgets.advance,
     "cards": cards.advance,
+    "transactions": transactions.advance,
 }
 
 Deriver = Callable[[World, date, dict[str, TableChanges]], pl.DataFrame]
 
 DERIVERS: dict[str, Deriver] = {"users": users.derive, "cards": cards.derive}
+
+# Rows the world forgets once they are emitted: terminal and never read again (ADR 0005, rule 6).
+EVICTIONS: dict[str, pl.Expr] = {"transactions": pl.col("status") != "pending"}

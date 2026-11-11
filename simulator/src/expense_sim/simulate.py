@@ -15,7 +15,7 @@ import polars as pl
 
 from expense_sim.config import Spec
 from expense_sim.emit import Emitter, conform, empty_frame
-from expense_sim.generators import ADVANCERS, CREATORS, DERIVERS
+from expense_sim.generators import ADVANCERS, CREATORS, DERIVERS, EVICTIONS
 from expense_sim.timeutil import daterange
 from expense_sim.world import HOMES_SCHEMA, TableChanges, World
 
@@ -59,7 +59,10 @@ def run_backfill(
     seed: int,
     landing_root: Path,
     truth_root: Path,
+    stop_after: str | None = None,
 ) -> RunSummary:
+    """Simulate `start`..`as_of`. `stop_after` builds only the tables up to and including that
+    one in generation order (for tests that don't need the later, bigger tables)."""
     if as_of < start:
         raise ValueError(f"as_of {as_of} is before start {start}")
     world = World.create(spec, platform, start, as_of, scale, seed)
@@ -67,10 +70,14 @@ def run_backfill(
     emitter.reset()
 
     order = world.platform.generation_order
+    if stop_after is not None:
+        if stop_after not in order:
+            raise ValueError(f"stop_after {stop_after!r} is not a table of {platform}")
+        order = order[: order.index(stop_after) + 1]
     built = [t for t in order if t in CREATORS or t in ADVANCERS or t in DERIVERS]
     summary = RunSummary(
         rows={t: 0 for t in built},
-        skipped_tables=[t for t in order if t not in built],
+        skipped_tables=[t for t in world.platform.generation_order if t not in built],
     )
     for day in daterange(start, as_of):
         world.emitted = {}
@@ -116,5 +123,7 @@ def run_backfill(
                 ]
             )
             summary.rows[table] += emitter.emit(table, day, batch)
+            if table in EVICTIONS:
+                world.evict(table, EVICTIONS[table])
     summary.files = dict(emitter.files_written)
     return summary

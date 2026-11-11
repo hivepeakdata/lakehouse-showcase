@@ -236,6 +236,26 @@ class BusinessEntityParams(_Strict):
         return self
 
 
+class LimitBounds(_Strict):
+    """Bounds and rounding of a derived money limit."""
+
+    min: float = Field(gt=0)
+    max: float = Field(gt=0)
+    round_to: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _check(self) -> LimitBounds:
+        if self.min > self.max:
+            raise ValueError(f"min ({self.min}) > max ({self.max})")
+        return self
+
+
+def _check_headroom(d: NumericDistribution, name: str) -> None:
+    """A multiple of expected monthly spend: needs a positive floor."""
+    if d.min is None or d.min <= 0:
+        raise ValueError(f"{name} needs min > 0")
+
+
 class AccountParams(_Strict):
     trade_name_shorten_rate: float = Field(ge=0, le=1)  # 'Acme Holdings, LLC' -> 'Acme'
     # Lifecycle: daily hazards for an account that is open (active or suspended, as noted).
@@ -243,6 +263,9 @@ class AccountParams(_Strict):
     suspend_hazard_per_day: float = Field(ge=0, le=1)  # active -> suspended
     suspend_return_share: float = Field(ge=0, le=1)  # share of suspensions that end by themselves
     suspend_return_days: NumericDistribution  # whole days until it ends, min..max inclusive
+    # credit_limit = expected monthly spend x headroom, rounded and clipped (ADR 0006).
+    credit_headroom: NumericDistribution
+    credit_limit: LimitBounds  # also caps credit increases
     credit_increase_hazard_per_day: float = Field(ge=0, le=1)  # active accounts only
     credit_increase_min_age_days: int = Field(ge=0)  # "older than 6 months"
     credit_increase_factor: NumericDistribution  # new limit = old * factor, then rounded/capped
@@ -252,6 +275,7 @@ class AccountParams(_Strict):
         _check_whole_days(self.suspend_return_days, "suspend_return_days")
         if self.credit_increase_factor.min is None or self.credit_increase_factor.min <= 1:
             raise ValueError("credit_increase_factor.min must be > 1 (limits only go up)")
+        _check_headroom(self.credit_headroom, "credit_headroom")
         return self
 
 
@@ -276,9 +300,20 @@ class BudgetParams(_Strict):
     owner_role_weights: dict[str, float]
     one_time_duration_days: NumericDistribution  # whole days from start_date to end_date
     archive_hazard_per_day: float = Field(ge=0, le=1)  # recurring budgets only
+    # Monthly amount = expected monthly spend x spend_headroom, rounded to amount_round_to and
+    # capped at the credit limit (ADR 0006).
+    spend_headroom: NumericDistribution
+    amount_round_to: float = Field(gt=0)
+    # Whole-number multiplier of the monthly amount by period (keys: the `period` values), so a
+    # quarterly or annual budget is not limited to one month's spend; whole numbers keep the
+    # amount a multiple of `amount_round_to`.
+    period_amount_factor: dict[str, int]
 
     @model_validator(mode="after")
     def _check(self) -> BudgetParams:
+        if any(v < 1 for v in self.period_amount_factor.values()):
+            raise ValueError("period_amount_factor values must be >= 1")
+        _check_headroom(self.spend_headroom, "spend_headroom")
         _check_categorical(self.owner_role_weights, "owner_role_weights")
         _check_whole_days(self.one_time_duration_days, "one_time_duration_days")
         return self
@@ -294,11 +329,16 @@ class CardParams(_Strict):
     cancel_hazard_per_day: dict[str, float]
     reissue_on_expiry_share: dict[str, float]
     expiry_years: int = Field(ge=1)
+    # spend_limit = expected monthly spend x spend_headroom, rounded, capped at the budget's
+    # monthly amount, x the budget's period factor (ADR 0006).
+    spend_headroom: NumericDistribution
+    spend_limit_round_to: float = Field(gt=0)
 
     @model_validator(mode="after")
     def _check(self) -> CardParams:
         _check_categorical(self.cardholder_role_weights, "cardholder_role_weights")
         _check_whole_days(self.unfreeze_days, "unfreeze_days")
+        _check_headroom(self.spend_headroom, "spend_headroom")
         for name in ("cancel_hazard_per_day", "reissue_on_expiry_share"):
             if any(not 0 <= v <= 1 for v in getattr(self, name).values()):
                 raise ValueError(f"{name} values must be in [0, 1]")
@@ -437,7 +477,9 @@ def _check_param_keys(table: str, params: BaseModel, by_name: dict[str, Table]) 
     """Role- and type-keyed params must name exactly the values their columns can take."""
     roles = set(by_name["account_user_memberships"].column("role").distribution)
     types = set(by_name["cards"].column("type").distribution)
+    periods = set(by_name["budgets"].column("period").distribution)
     expected = {
+        "period_amount_factor": periods,
         "owner_role_weights": roles,
         "cardholder_role_weights": roles,
         "cancel_hazard_per_day": types,
