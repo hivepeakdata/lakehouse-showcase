@@ -138,7 +138,7 @@ def run_backfill(
     if as_of < start:
         raise ValueError(f"as_of {as_of} is before start {start}")
     world = World.create(spec, platform, start, scale, seed)
-    emitter = Emitter(spec, platform, landing_root, truth_root, world.rng)
+    emitter = Emitter(spec, platform, landing_root, truth_root, world.rng, world.held_rows)
     emitter.reset()
     if state_root is not None:
         state.wipe_state(state_root, platform)
@@ -168,7 +168,7 @@ def run_day(
     rewrites the same files (ADR 0007). Raises `StateError` before writing anything if the
     saved state can't be used."""
     world = state.load_previous(spec, platform, day, state_root)
-    emitter = Emitter(spec, platform, landing_root, truth_root, world.rng)
+    emitter = Emitter(spec, platform, landing_root, truth_root, world.rng, world.held_rows)
     built = built_tables(world)
     summary = _new_summary(world, built)
     summary.rows.update(simulate_day(world, day, emitter, built))

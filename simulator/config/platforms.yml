@@ -63,8 +63,9 @@ corruption:
   # the value has none).
   whitespace_and_case_variants: [upper, lower, leading_space, trailing_space, double_space]
   # Raw card statement descriptors ('SQ *BLUE BOTTLE COF*4K2M9Q') in place of the merchant's name.
-  # Upper-cased, punctuation dropped, optional processor prefix, optional '*' + 6-char reference,
-  # cut to max_length. The rate switches by event day; the rename below switches by arrival day.
+  # Upper-cased ASCII (accents folded, other characters and punctuation dropped, runs of spaces
+  # collapsed), optional processor prefix, optional '*' + reference, with the name cut so the whole
+  # fits max_length. The rate switches by event day; the rename below switches by arrival day.
   descriptor_noise:
     - table: transactions
       column: merchant_name
@@ -72,6 +73,7 @@ corruption:
       rate_from: {date: "2024-07-01", rate: 1.0}   # upstream switched to raw descriptors
       prefixes: {"": 0.70, "SQ *": 0.15, "TST* ": 0.08, "PAYPAL *": 0.07}   # "" = no prefix
       reference_share: 0.5
+      reference_length: 6            # characters after the '*', from [A-Z0-9]
       max_length: 22                 # card networks' descriptor length
   schema_drift:
     - table: transactions

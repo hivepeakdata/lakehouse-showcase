@@ -199,6 +199,10 @@ def _descriptor(corruption: dict) -> dict:
         (lambda c: c.update(whitespace_and_case_variants=["shout"]), "upper"),
         (lambda c: _descriptor(c).update(prefixes={"": 0.5, "SQ *": 0.4}), "weights sum to"),
         (lambda c: _descriptor(c).update(max_length=4), "no room"),
+        # Longest prefix 'PAYPAL *' (8) + '*' + 6-char reference = 15: no room at 15.
+        (lambda c: _descriptor(c).update(max_length=15), "no room"),
+        (lambda c: _descriptor(c).update(reference_length=14), "no room"),
+        (lambda c: _descriptor(c).update(reference_length=0), "greater than 0"),
         (lambda c: _descriptor(c).update(column="merchant_id_x"), "unknown column"),
     ],
 )  # fmt: skip
@@ -207,6 +211,12 @@ def test_rejects_bad_corruption(raw_spec, edit, message):
     edit(raw["corruption"])
     with pytest.raises(ValidationError, match=message):
         Spec.model_validate(raw)
+
+
+def test_descriptor_sizes_accept_one_character_of_name(raw_spec):
+    raw = copy.deepcopy(raw_spec)
+    _descriptor(raw["corruption"]).update(max_length=16)  # 8 + 7 + one name character
+    Spec.model_validate(raw)
 
 
 def test_descriptor_rate_switches_on_the_drift_date():

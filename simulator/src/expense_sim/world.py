@@ -79,7 +79,7 @@ REFUNDS_SCHEMA = {
 
 # Snapshot contents (ADR 0007). The single place to edit when a cross-day frame is added: add it
 # to SAVED_FRAMES (frames kept in a dict field go under their own key) and bump FORMAT_VERSION.
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 SAVED_FRAMES = (
     "suspension_returns",
     "card_unfreezes",
@@ -88,7 +88,11 @@ SAVED_FRAMES = (
     "txn_resolutions",
 )
 SAVED_SCALARS = ("next_entity_index",)
-SAVED_DICT_FRAMES = ("pending", "_current")  # dict[str, DataFrame] fields, one file per key
+SAVED_DICT_FRAMES = (
+    "pending",
+    "_current",
+    "held_rows",
+)  # dict[str, DataFrame] fields, one file per key
 # Fields rebuilt from the manifest on load, and per-day scratch reset by the loop.
 REBUILT_FIELDS = ("spec", "platform_name", "platform", "start_date", "scale", "rng", "pools")
 SCRATCH_FIELDS = ("emitted", "new_user_homes", "card_reissues")
@@ -152,6 +156,10 @@ class World:
     # Cards canceled today at expiry that are replaced (full rows of the old cards, with
     # `canceled_at` = the moment the new card is issued); `cards.create` issues the new ones.
     card_reissues: pl.DataFrame = field(default_factory=pl.DataFrame)
+    # Rows that landed late or as a later copy wait here until their release date (ADR 0008):
+    # per table, the data columns, `_op`, `event_day` and `release_date`. Cross-day state, saved
+    # by slice 5. A table with no key has nothing held; `corrupt.Corruptor` creates its frame.
+    held_rows: dict[str, pl.DataFrame] = field(default_factory=dict)
     # Current state by table: the latest version of every row emitted so far.
     _current: dict[str, pl.DataFrame] = field(default_factory=dict)
 

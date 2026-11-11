@@ -1,6 +1,6 @@
 # Simulator design
 
-Status: slices 1-5 implemented (see below); slice 6 planned
+Status: slices 1-6 implemented (see below); the simulator is complete
 Spec: [`simulator/config/platforms.yml`](../simulator/config/platforms.yml)
 
 ## Purpose
@@ -59,8 +59,8 @@ Suggested modules under `src/expense_sim/`:
 | `generators/children.py` | Shared by `budgets` and `cards`: queue of delayed children, due items, weighted pick of a member or budget per account, creation times |
 | `generators/<table>.py` | One module per table: `create(world, day, rng)` (inserts), optional `advance(world, day, rng)` (updates) and optional `derive(world, day, changes)` (derived columns, no rng); registered in `generators/__init__.py` as `CREATORS`, `ADVANCERS`, `DERIVERS` |
 | `simulate.py` | The daily loop in three phases (advance + create, derive, emit); `merge_derived` keeps one row per key per batch |
-| `emit.py` | Write partitioned parquet with metadata columns, splitting at `max_rows_per_file` |
-| `corrupt.py` | Apply the `corruption` section to emitted batches |
+| `emit.py` | Write partitioned parquet with metadata columns, splitting at `max_rows_per_file`; truth gets the clean batch, landing gets what `corrupt.py` returns |
+| `corrupt.py` | `Corruptor`: value damage, late holds, duplicates, batch assembly and the column rename for one table's landing batch, from its own RNG keys (slice 6, [ADR 0008](adr/0008-corrupt-landing-at-arrival-with-a-held-row-queue.md)) |
 | `cli.py` | `validate`, `backfill`, `day` (skeleton done) |
 
 ## Volumes and scale
@@ -149,7 +149,7 @@ output (row counts, distributions, null rates) in DuckDB, then review.
 | 3 ✅ | `budgets`, `cards` (creation, lifecycle, expiry and reissue), derived card cancellations ([ADR 0004](adr/0004-cascade-account-closure-to-cards-only.md)) | Invariants 7, 8 (budget part), 11, 12, 13 pass; the cascade deriver has a recompute-and-compare test (ADR 0003 rule 5); final card status mix is within tolerance of the spec |
 | 4 ✅ | `transactions` creation, limit enforcement ([ADR 0005](adr/0005-enforce-budget-and-card-limits-at-authorization.md)), pending → cleared/canceled lifecycle, refunds | Invariants 3, 4, 5 (transactions part), 8, 9, 11 pass; updates emitted on the settlement day; status, type and volume within tolerance of the spec |
 | 5 | `world.py` save/load + `day` command ([ADR 0007](adr/0007-daily-runs-from-saved-state.md)) | `backfill` to D then `day` D+1 (and D+1..D+7) equals `backfill` to D+1 (D+7), byte for byte in landing, truth and state; reruns replace their own output; missing or incompatible state is refused |
-| 6 | `corrupt.py` | Each corruption rate is within tolerance of the spec; truth/ is untouched |
+| 6 ✅ | `corrupt.py` | Each corruption rate is within tolerance of the spec; truth/ is untouched |
 
 ### Slice 1 notes
 
@@ -562,6 +562,31 @@ from it, so the rename tells a story: upstream switched to raw statement descrip
 the field. (b) `duplicate_cross_batch_share: 0.5`: cross-batch copies exercise dedupe across
 partitions (incremental merge), within-batch copies a simple `distinct`. (c) Late arrivals apply
 to every table, so a child can land before its parent and silver has to handle orphans.
+
+#### As built
+
+- Code: `corrupt.py` (`Corruptor.landing_batch` plus the pure helpers `null_out`,
+  `apply_variants`, `apply_descriptors`, `descriptor_rate`), `Emitter.emit` (truth first, then
+  landing; no early return on an empty batch), `World.held_rows` (in `SAVED_DICT_FRAMES`,
+  `FORMAT_VERSION` 2). The emitter shares `world.held_rows` with the world. `RunSummary` still
+  counts truth rows and landing files. Landing is not passed through `conform()`.
+- Draws: one stream per kind, `rng.for_key("corrupt", kind, table, day.toordinal())`, with a
+  fixed number of draws per row (`random((n, k))`), so changing a rate never moves another
+  corruption's rows. Kind names: `null_injection`, `whitespace_and_case_noise`,
+  `descriptor_noise`, `late_arrival`, `duplicate`.
+- Choices the plan left open: a late row cannot also get a copy (copies come from the rows that
+  stay); if `late_arrival` is absent, cross-batch copies stay in the batch because there is no
+  delay distribution; descriptors are ASCII like real card descriptors (accents folded, so
+  `Café` -> `CAFE`; other characters and punctuation dropped; runs of spaces collapsed, so
+  `Barnes & Noble` -> `BARNES NOBLE`), cleaned once per distinct name, and trailing spaces are
+  stripped after the name is cut; the held frame's schema comes from the batch being
+  emitted, and a table with no key yet in `held_rows` is treated as nothing held.
+- Spec additions found while building: `descriptor_noise.reference_length: 6` (the reference
+  size was a code constant; sizes belong in the spec), and the validator rejects prefix + `*` +
+  reference lengths that leave no room for a name within `max_length`.
+- Tests: `tests/test_slice6.py` (the late-arrival test also checks copies: same-day copies land
+  with their row, cross-batch copies 1-5 days later). Slice 1's landing-equals-truth test now runs with
+  `corruption.enabled: false`. Cached runs rebuilt on their own because the spec hash changed.
 
 ## Out of scope for now
 

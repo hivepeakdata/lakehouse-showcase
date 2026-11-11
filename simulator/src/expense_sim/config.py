@@ -625,14 +625,20 @@ class DescriptorNoise(ColumnTarget):
     rate_from: RateFrom | None = None
     prefixes: dict[str, float]  # "" = no prefix
     reference_share: float = Field(ge=0, le=1)
+    reference_length: int = Field(gt=0)  # characters after the '*'
     max_length: int = Field(gt=0)
 
     @model_validator(mode="after")
     def _prefixes(self) -> DescriptorNoise:
         _check_categorical(self.prefixes, "descriptor_noise.prefixes")
-        too_long = [p for p in self.prefixes if len(p) >= self.max_length]
+        # The longest prefix plus '*' + reference must leave at least one character for the name.
+        reference = 1 + self.reference_length
+        too_long = [p for p in self.prefixes if len(p) + reference >= self.max_length]
         if too_long:
-            raise ValueError(f"descriptor_noise prefixes leave no room for a name: {too_long}")
+            raise ValueError(
+                f"descriptor_noise prefixes {too_long} plus a {reference}-character reference "
+                f"leave no room for a name within max_length {self.max_length}"
+            )
         return self
 
 

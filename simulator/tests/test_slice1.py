@@ -17,7 +17,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from expense_sim.config import BusinessEntityParams
+from expense_sim.config import BusinessEntityParams, load_spec
 from expense_sim.emit import polars_dtype
 from tests.conftest import PLATFORM, cached_run, do_run, modified_spec, two_account_spec
 from tests.invariants import assert_primary_keys_valid
@@ -138,14 +138,27 @@ def _digests(root: Path) -> dict[str, str]:
 # --- output layout and schema -------------------------------------------------------------------
 
 
-def test_files_are_partitioned_by_day_and_landing_matches_truth_until_corruption(run):
+def test_files_are_partitioned_by_day(run):
     for table in BUILT:
         files = sorted((run.truth / PLATFORM / table).glob("dt=*/part-*.parquet"))
         assert files
         for f in files:
             assert re.fullmatch(r"dt=\d{4}-\d{2}-\d{2}", f.parent.name)
             assert re.fullmatch(r"part-\d{5}\.parquet", f.name)
+
+
+def test_landing_matches_truth_when_corruption_is_off(cache):
+    spec = load_spec()
+    off = spec.model_copy(
+        update={"corruption": spec.corruption.model_copy(update={"enabled": False})}
+    )
+    run = cached_run(cache, spec=off, name="no_corruption", stop_after="accounts")
+    for table in BUILT:
+        assert not run.read(table).is_empty()
         assert run.read(table, "landing").equals(run.read(table, "truth"))
+        for f in (run.truth / PLATFORM / table).glob("dt=*/part-*.parquet"):
+            twin = run.landing / f.relative_to(run.truth)
+            assert twin.read_bytes() == f.read_bytes()
 
 
 def test_schema_matches_spec_including_metadata(run):
