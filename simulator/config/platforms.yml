@@ -225,7 +225,7 @@ platforms:
           - {name: last_name, data_type: string}
           - {name: email, data_type: string, notes: "unique; firstname.lastname@<company domain derived from account name>"}
           - {name: created_at, data_type: timestamp_utc, notes: ">= home account created_at"}
-          - {name: is_active, data_type: boolean, notes: "false once all memberships are removed"}
+          - {name: is_active, data_type: boolean, notes: "false once the user has no active (not removed) membership in an account that is not closed"}
           - {name: updated_at, data_type: timestamp_utc}
         rules:
           - "users has no account column; the account link lives only in account_user_memberships."

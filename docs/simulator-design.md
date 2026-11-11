@@ -158,10 +158,14 @@ output (row counts, distributions, null rates) in DuckDB, then review.
   generator in `World.new_user_homes` (per-day scratch) since `users` has no account column.
 - An account's first user is its admin, which guarantees invariant 6 at creation; the other
   roles follow the spec's distribution. The spec's 15% admin share therefore applies to everyone
-  but the first user (about half of all memberships are admins, because accounts have ~2 users).
+  but the first user (about 55% of all memberships are admins, because accounts have ~2 users).
 - Memberships are removed at ~10%/year, never the last active admin, and never in a closed
   account: closing is not child activity, so a closed account's memberships stay as they were
-  (this keeps invariant 5). Removal is what makes `users.is_active` false, via the deriver.
+  (this keeps invariant 5). `users.is_active` is derived as "has an active membership in an
+  account that isn't closed", so a membership removal or the closure of the user's last open
+  account makes the user inactive, timestamped at that event. Cascading the closure into
+  `removed_at` instead was rejected: it would make `removed_at` partly derived and
+  `is_active` derived from it, which ADR 0003 rule 4 forbids.
 - ~0.5% of new users also join a second account that was created on an earlier day and is not
   closed.
 - Scale 1 (as of 2026-11-01) takes about 45 s for the tables built so far, mostly writing small

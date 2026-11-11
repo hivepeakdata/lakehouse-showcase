@@ -13,9 +13,9 @@ table has run.
 That works while every change to a table is caused by that table's own lifecycle. Some columns
 are instead consequences of *another* table's state:
 
-- `users.is_active` is false once all of the user's memberships are removed (slice 2). Memberships
-  run after users in `generation_order`, so by the time a membership is removed, today's `users`
-  batch has already been written.
+- `users.is_active` is false once the user has no active membership in an account that isn't
+  closed (slice 2). Memberships run after users in `generation_order`, so by the time a
+  membership is removed, today's `users` batch has already been written.
 - Cards are canceled when their account closes (slice 3; expected, not yet in the spec).
 
 Without a mechanism for this, such an update lands a day late, in a later batch. The clean truth
@@ -43,8 +43,10 @@ Use option 2. Each day runs in three phases:
    (inserts), applied to `World` immediately so later tables see them. Unchanged from today.
 2. **Derive**, per table in `generation_order`: `derive(world, day, changes)` returns full rows of
    that table whose derived columns changed today. `changes` holds today's inserted and updated
-   keys per table, so a deriver can look only at rows affected today (for example, users whose
-   memberships changed) instead of scanning whole tables. Results are applied to `World`.
+   rows per table (`TableChanges` in `world.py`), so a deriver can look only at rows affected
+   today (for example, users whose memberships changed) instead of scanning whole tables. Full
+   rows rather than keys, because a deriver needs columns of the changed rows: the `users`
+   deriver needs each membership's `user_id` and `updated_at`. Results are applied to `World`.
 3. **Emit** every table's batch for the day, after phase 2, instead of inside the per-table loop.
 
 Derivers are registered in `generators/__init__.py` (`DERIVERS`), next to `CREATORS` and
@@ -69,7 +71,7 @@ Derivers are registered in `generators/__init__.py` (`DERIVERS`), next to `CREAT
    chain appears later, revisit this ADR rather than adding one quietly.
 5. **Every derived column has its own invariant test** that recomputes it from truth and compares,
    e.g. at the end of every day `users.is_active` equals "has at least one membership that has not
-   been removed".
+   been removed, in an account that isn't closed".
 6. **Creators and advancers read the authoritative columns, not derived ones.** Derived values are
    stale during phases 1 and 2 of the day the source changes. For example, the slice 4 transaction
    creator must check the account's status, not the card's derived status, on the day an account
@@ -107,7 +109,8 @@ sorted by primary key for the same reason.
 
 - Add `DERIVERS` and the `changes` structure, split the loop into the three phases, and move
   `emitter.emit` to phase 3.
-- First deriver: `users.is_active`, from `account_user_memberships.removed_at`.
+- First deriver: `users.is_active`, from `account_user_memberships.removed_at` and
+  `accounts.status` (both stored, so rule 4 holds).
 - Generalize `tests/invariants.assert_update_timestamps` to take the status columns as a
   parameter (users and memberships have none) and add a guard test for the `status_changed_at`
   rules.
@@ -115,7 +118,6 @@ sorted by primary key for the same reason.
   derived on the same day is emitted once (rule 3).
 - Update the module table and slice 2 notes in `docs/simulator-design.md` to point here.
 
-As built: `changes` holds today's inserted and updated *rows* per table (`TableChanges` in
-`world.py`), not only keys, because the `users` deriver needs the memberships' `user_id` and
-`updated_at`. `simulate.merge_derived` implements rule 3. Saved state for the `day` command stays
+As built: `simulate.merge_derived` implements rule 3. (`changes` was first planned as keys only;
+it holds full rows, as the Decision above now says.) Saved state for the `day` command stays
 in slice 5.

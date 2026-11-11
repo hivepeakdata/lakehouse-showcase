@@ -19,7 +19,7 @@ import pytest
 
 from expense_sim.config import BusinessEntityParams
 from expense_sim.emit import polars_dtype
-from tests.conftest import PLATFORM, do_run, modified_spec, two_account_spec
+from tests.conftest import PLATFORM, cached_run, do_run, modified_spec, two_account_spec
 from tests.invariants import assert_primary_keys_valid
 
 BUILT = ["merchants", "business_entities", "accounts"]
@@ -87,12 +87,16 @@ def test_inv2_parent_is_emitted_on_or_before_the_childs_day(run):
 
 
 @pytest.mark.parametrize("spec_name", ["default", "two_accounts"])
-def test_inv10_same_seed_same_as_of_is_byte_identical(tmp_path, spec_name):
-    """`two_accounts` makes the cross-day pending-account queue a real part of what must match."""
+def test_inv10_same_seed_same_as_of_is_byte_identical(tmp_path, cache, spec_name):
+    """A fresh run must match a stored run of the same code (built in this process on a cold
+    cache, otherwise in an earlier one, which also catches process-level nondeterminism).
+
+    `two_accounts` makes the cross-day pending-account queue a real part of what must match.
+    """
     spec = two_account_spec() if spec_name == "two_accounts" else None
     kw = {"as_of": date(2022, 12, 31), "scale": 0.05, "spec": spec}
-    a = do_run(tmp_path / "a", **kw)
-    b = do_run(tmp_path / "b", **kw)
+    a = cached_run(cache, **kw, name=spec_name)
+    b = do_run(tmp_path, **kw)
     assert _digests(a.truth) == _digests(b.truth)
     assert _digests(a.landing) == _digests(b.landing)
     assert len(_digests(a.truth)) > 100
@@ -101,22 +105,23 @@ def test_inv10_same_seed_same_as_of_is_byte_identical(tmp_path, spec_name):
         assert accounts["business_entity_id"].n_unique() < accounts.height  # extras were created
 
 
-def test_inv10_different_seed_differs(tmp_path):
-    a = do_run(tmp_path / "a", as_of=date(2020, 12, 31), scale=0.05, seed=1)
-    b = do_run(tmp_path / "b", as_of=date(2020, 12, 31), scale=0.05, seed=2)
+def test_inv10_different_seed_differs(cache):
+    a = cached_run(cache, as_of=date(2020, 12, 31), scale=0.05, seed=1)
+    b = cached_run(cache, as_of=date(2020, 12, 31), scale=0.05, seed=2)
     assert _digests(a.truth) != _digests(b.truth)
 
 
 @pytest.mark.parametrize("spec_name", ["default", "two_accounts"])
-def test_extending_as_of_does_not_change_earlier_days(tmp_path, spec_name):
+def test_extending_as_of_does_not_change_earlier_days(cache, spec_name):
     """Keyed per-(table, day) randomness: a longer run must reproduce the shorter run exactly.
 
     This is the property slice 5 (`day` command == backfill) relies on. With `two_accounts`, it
     also covers accounts queued before the shorter run's as_of and created after it.
     """
     spec = two_account_spec() if spec_name == "two_accounts" else None
-    short = do_run(tmp_path / "short", as_of=date(2021, 6, 30), scale=0.05, spec=spec)
-    long = do_run(tmp_path / "long", as_of=date(2021, 9, 30), scale=0.05, spec=spec)
+    kw = {"scale": 0.05, "spec": spec, "name": spec_name}
+    short = cached_run(cache, as_of=date(2021, 6, 30), **kw)
+    long = cached_run(cache, as_of=date(2021, 9, 30), **kw)
     short_files = _digests(short.truth)
     long_files = _digests(long.truth)
     assert short_files
@@ -315,9 +320,9 @@ def test_signups_grow_over_time(run):
     assert per_year["count"][-2] > per_year["count"][0]  # 2025 vs 2020
 
 
-def test_additional_accounts_appear_after_the_configured_delay(tmp_path):
+def test_additional_accounts_appear_after_the_configured_delay(cache):
     spec = two_account_spec()
-    run = do_run(tmp_path, as_of=date(2026, 11, 1), scale=0.02, spec=spec)
+    run = cached_run(cache, as_of=date(2026, 11, 1), scale=0.02, spec=spec, name="two_accounts")
     accounts = run.inserts("accounts").sort("created_at")
     per_entity = accounts.group_by("business_entity_id").agg(
         pl.len().alias("n"),

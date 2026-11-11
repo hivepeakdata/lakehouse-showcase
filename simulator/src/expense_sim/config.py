@@ -230,14 +230,17 @@ class AccountParams(_Strict):
     close_hazard_per_day: float = Field(ge=0, le=1)  # active|suspended -> closed (terminal)
     suspend_hazard_per_day: float = Field(ge=0, le=1)  # active -> suspended
     suspend_return_share: float = Field(ge=0, le=1)  # share of suspensions that end by themselves
-    suspend_return_days: NumericDistribution  # days until such a suspension ends
+    suspend_return_days: NumericDistribution  # whole days until it ends, min..max inclusive
     credit_increase_hazard_per_day: float = Field(ge=0, le=1)  # active accounts only
     credit_increase_min_age_days: int = Field(ge=0)  # "older than 6 months"
     credit_increase_factor: NumericDistribution  # new limit = old * factor, then rounded/capped
 
     @model_validator(mode="after")
     def _check(self) -> AccountParams:
-        if self.suspend_return_days.min is None or self.suspend_return_days.min < 1:
+        r = self.suspend_return_days
+        if r.type != "uniform" or not float(r.min).is_integer() or not float(r.max).is_integer():
+            raise ValueError("suspend_return_days must be uniform with whole-day min and max")
+        if r.min < 1:
             raise ValueError("suspend_return_days.min must be >= 1 (a suspension lasts a day+)")
         if self.credit_increase_factor.min is None or self.credit_increase_factor.min <= 1:
             raise ValueError("credit_increase_factor.min must be > 1 (limits only go up)")

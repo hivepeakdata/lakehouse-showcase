@@ -5,9 +5,9 @@ distribution) whose mean is scaled by the entity's employee_count_band. A user's
 is recorded in `world.new_user_homes` for the memberships generator; the table itself has no
 account column.
 
-`is_active` is derived (ADR 0003): false once none of the user's memberships is active. Removals
-happen in the memberships table, which runs after users, so only the end-of-day deriver can
-put the change in the same day's batch.
+`is_active` is derived (ADR 0003): false once the user has no active membership in an account
+that isn't closed. Removals happen in the memberships table, which runs after users, so only the
+end-of-day deriver can put the change in the same day's batch.
 """
 
 from __future__ import annotations
@@ -61,7 +61,6 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     n = int(counts.sum())
     owner = np.repeat(np.arange(accounts.height), counts)
 
-    # Joined between the account's creation and the end of that day.
     # Joined between the account's creation and the end of that day; each account's users are in
     # joining order, so its first row is its first user (the admin, see memberships).
     created = accounts["created_at"].dt.epoch("us").to_numpy()[owner]
@@ -100,25 +99,48 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
 
 
 def derive(world: World, day: date, changes: dict[str, TableChanges]) -> pl.DataFrame:
-    """Users whose `is_active` differs from "has an active membership", looking only at users
-    whose memberships were inserted or changed today. `updated_at` is the time of the triggering
-    membership event (ADR 0003, rule 2): its removal, or its creation."""
+    """Users whose `is_active` differs from "has an active membership in an account that isn't
+    closed" (ADR 0003). Only users touched today can flip: those whose memberships were inserted
+    or changed today, and members of accounts that closed today.
+
+    `updated_at` is the time of the triggering event (ADR 0003, rule 2): the latest of today's
+    membership events and account closures for that user. Users only go from active to inactive
+    (new memberships belong to users created today), so the latest event is the one that ended
+    the user's last active membership.
+    """
     table = world.platform.table("users")
-    memberships = changes["account_user_memberships"]
-    touched = pl.concat([memberships.inserted, memberships.updated])
-    if touched.height == 0:
-        return empty_frame(table)
-    affected = touched["user_id"].unique().implode()
-    has_active = (
-        world.table_frame("account_user_memberships")
-        .filter(pl.col("user_id").is_in(affected))
-        .group_by("user_id")
-        .agg(has_active=pl.col("removed_at").is_null().any())
+    memberships = world.table_frame("account_user_memberships")
+    m_changes = changes["account_user_memberships"]
+    closed_today = changes["accounts"].updated.filter(pl.col("status") == "closed")
+
+    # Today's events per user: membership inserts/updates, and closures of their accounts.
+    events = pl.concat(
+        [
+            pl.concat([m_changes.inserted, m_changes.updated]).select(
+                "user_id", at=pl.col("updated_at")
+            ),
+            memberships.join(
+                closed_today.select(account_id="id", at="closed_at"), on="account_id"
+            ).select("user_id", "at"),
+        ]
     )
-    trigger = touched.group_by("user_id").agg(trigger_at=pl.col("updated_at").max())
+    if events.height == 0:
+        return empty_frame(table)
+    trigger = events.group_by("user_id").agg(trigger_at=pl.col("at").max())
+
+    # Authoritative columns only (rule 4): membership removed_at and account status.
+    closed = world.table_frame("accounts").filter(pl.col("status") == "closed")["id"]
+    has_active = (
+        memberships.join(trigger.select("user_id"), on="user_id")
+        .group_by("user_id")
+        .agg(
+            has_active=(
+                pl.col("removed_at").is_null() & ~pl.col("account_id").is_in(closed.implode())
+            ).any()
+        )
+    )
     flipped = (
         world.table_frame("users")
-        .filter(pl.col("id").is_in(affected))
         .join(has_active, left_on="id", right_on="user_id")
         .filter(pl.col("is_active") != pl.col("has_active"))
         .join(trigger, left_on="id", right_on="user_id")

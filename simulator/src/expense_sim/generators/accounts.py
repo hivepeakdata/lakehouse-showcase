@@ -167,7 +167,9 @@ def advance(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
     suspend_idx = np.flatnonzero(suspend)
     if len(suspend_idx):
         returns_by_itself = rng.random(len(suspend_idx)) < p.suspend_return_share
-        days = np.ceil(sample_numeric(rng, p.suspend_return_days, len(suspend_idx)))
+        # Whole days, uniform over [min, max] inclusive (validated in AccountParams).
+        r = p.suspend_return_days
+        days = rng.integers(int(r.min), int(r.max) + 1, len(suspend_idx))
         queued = pl.DataFrame(
             {
                 "account_id": acc["id"].to_numpy()[suspend_idx[returns_by_itself]],

@@ -16,7 +16,7 @@ from expense_sim.config import UserParams
 from expense_sim.generators import ADVANCERS, DERIVERS
 from expense_sim.simulate import merge_derived
 from expense_sim.world import TableChanges
-from tests.conftest import PLATFORM, do_run, modified_spec
+from tests.conftest import PLATFORM, cached_run, do_run, modified_spec
 from tests.invariants import BATCH_DAY, assert_primary_keys_valid, assert_update_timestamps
 
 MEMBERSHIPS = "account_user_memberships"
@@ -25,8 +25,8 @@ AS_OF = date(2026, 11, 1)
 
 
 @pytest.fixture(scope="module")
-def big(tmp_path_factory):
-    return do_run(tmp_path_factory.mktemp("slice2"), scale=0.2)
+def big(request):
+    return cached_run(request.config.cache, scale=0.2)
 
 
 def _home_accounts(run) -> pl.DataFrame:
@@ -309,19 +309,29 @@ def test_inv11_check_guards_status_changed_at(run):
         assert_update_timestamps(previous, "id")
 
 
+def _membership_ends(run) -> pl.DataFrame:
+    """Each membership with `ended_at`: its removal, else its account's closure, else null."""
+    closures = run.final_state("accounts").select(account_id="id", closed_at="closed_at")
+    return (
+        run.final_state(MEMBERSHIPS)
+        .join(closures, on="account_id")
+        .select("user_id", "created_at", ended_at=pl.coalesce("removed_at", "closed_at"))
+    )
+
+
 def test_derived_users_is_active_matches_memberships_every_day_it_could_change(big):
     """ADR 0003, rule 5: recompute the derived column from truth and compare it, at each user
-    version, on each membership removal day and in the final state."""
+    version, on each day a membership ends (removal or account closure) and in the final state.
+    A user is active while they have a membership not removed, in an account not closed."""
     users = big.read("users")
-    removals = (
-        big.final_state(MEMBERSHIPS)
-        .filter(pl.col("removed_at").is_not_null())
-        .select("user_id", day=pl.col("removed_at").dt.date())
+    ends = _membership_ends(big)
+    end_days = ends.filter(pl.col("ended_at").is_not_null()).select(
+        "user_id", day=pl.col("ended_at").dt.date()
     )
-    assert removals.height > 50
+    assert end_days.height > 50
     versions = users.select(user_id="id", day=BATCH_DAY)
     final = big.final_state("users").select(user_id="id", day=pl.lit(AS_OF))
-    checks = pl.concat([removals, versions, final]).unique()
+    checks = pl.concat([end_days, versions, final]).unique()
 
     emitted = users.select(
         user_id="id", vday=BATCH_DAY, is_active="is_active", at="_extracted_at"
@@ -334,16 +344,33 @@ def test_derived_users_is_active_matches_memberships_every_day_it_could_change(b
         strategy="backward",
         check_sortedness=False,
     )
-    m = big.final_state(MEMBERSHIPS).select("user_id", "created_at", "removed_at")
-    pairs = checks.join(m, on="user_id")
+    pairs = checks.join(ends, on="user_id")
     active_on_day = (pl.col("created_at").dt.date() <= pl.col("day")) & (
-        pl.col("removed_at").is_null() | (pl.col("removed_at").dt.date() > pl.col("day"))
+        pl.col("ended_at").is_null() | (pl.col("ended_at").dt.date() > pl.col("day"))
     )
     expected = pairs.group_by("user_id", "day").agg(expected=active_on_day.any())
     result = got.join(expected, on=["user_id", "day"])
     assert result.height == checks.height
     bad = result.filter(pl.col("is_active") != pl.col("expected"))
     assert bad.height == 0, bad.head()
+
+
+def test_closing_an_account_deactivates_its_members(big):
+    """Users whose memberships all end by closure (none removed) still become inactive."""
+    m = big.final_state(MEMBERSHIPS)
+    only_closed = (
+        _membership_ends(big)
+        .join(m.select("user_id", "removed_at"), on="user_id")
+        .group_by("user_id")
+        .agg(
+            all_ended=pl.col("ended_at").is_not_null().all(),
+            none_removed=pl.col("removed_at").is_null().all(),
+        )
+        .filter("all_ended", "none_removed")
+    )
+    assert only_closed.height > 20
+    final = big.final_state("users").join(only_closed, left_on="id", right_on="user_id")
+    assert not final["is_active"].any()
 
 
 def test_users_updates_only_flip_is_active_on_the_triggering_day(big):
@@ -353,13 +380,11 @@ def test_users_updates_only_flip_is_active_on_the_triggering_day(big):
     )
     assert updates.height > 50
     assert (updates["is_active"] != updates["prev"]).all()  # rule 7: no no-op updates
-    assert not updates["is_active"].any()  # removal is permanent: only true -> false occurs
-    # updated_at is the time of the removal that deactivated the user (rule 2).
-    last_removal = (
-        big.final_state(MEMBERSHIPS).group_by("user_id").agg(removed_at=pl.col("removed_at").max())
-    )
-    joined = updates.join(last_removal, left_on="id", right_on="user_id")
-    assert (joined["updated_at"] == joined["removed_at"]).all()
+    assert not updates["is_active"].any()  # removal and closure are permanent: only true -> false
+    # updated_at is when the user's last active membership ended: removal or closure (rule 2).
+    last_end = _membership_ends(big).group_by("user_id").agg(ended_at=pl.col("ended_at").max())
+    joined = updates.join(last_end, left_on="id", right_on="user_id")
+    assert (joined["updated_at"] == joined["ended_at"]).all()
 
 
 def test_derivers_take_no_randomness():
@@ -447,6 +472,8 @@ def test_user_band_factors_must_cover_the_employee_bands():
     ("key", "value", "message"),
     [
         ("suspend_return_days", {"type": "uniform", "min": 0, "max": 30}, "suspend_return_days"),
+        ("suspend_return_days", {"type": "uniform", "min": 1, "max": 30.5}, "whole-day"),
+        ("suspend_return_days", {"type": "normal", "mean": 10, "sigma": 3}, "whole-day"),
         ("credit_increase_factor", {"type": "uniform", "min": 1.0, "max": 2.0}, "must be > 1"),
         ("close_hazard_per_day", 2, "less than or equal"),
     ],

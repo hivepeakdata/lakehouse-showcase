@@ -17,7 +17,7 @@ from expense_sim.emit import conform
 from expense_sim.generators import ADVANCERS, accounts
 from expense_sim.rng import RunRng
 from expense_sim.world import PENDING_SCHEMA, World
-from tests.conftest import PLATFORM, do_run, modified_spec
+from tests.conftest import PLATFORM, cached_run, do_run, modified_spec
 from tests.invariants import assert_primary_keys_valid, assert_update_timestamps
 
 AS_OF = date(2021, 12, 31)
@@ -45,8 +45,8 @@ def _fake_advance(world, day, rng):
     return changed.select(changed.columns[::-1])
 
 
-def test_advance_emits_updates_without_changing_what_create_draws(tmp_path, monkeypatch):
-    baseline = do_run(tmp_path / "base", as_of=AS_OF, scale=SCALE)
+def test_advance_emits_updates_without_changing_what_create_draws(tmp_path, cache, monkeypatch):
+    baseline = cached_run(cache, as_of=AS_OF, scale=SCALE)  # before the patch below
     monkeypatch.setitem(ADVANCERS, "accounts", _fake_advance)
     run = do_run(tmp_path / "adv", as_of=AS_OF, scale=SCALE)
 
@@ -141,13 +141,14 @@ def test_overdue_pending_accounts_are_created_on_the_next_run():
     assert world.pending_accounts["business_entity_id"].to_list() == ["e-later"]
 
 
-def test_generator_constants_come_from_the_spec(tmp_path):
+def test_generator_constants_come_from_the_spec(cache):
     def edit(table):
         table("business_entities")["params"]["two_word_name_share"] = 1.0
         table("business_entities")["params"]["legal_suffix_weights"] = {"LLC": 1.0}
         table("accounts")["params"]["trade_name_shorten_rate"] = 0.0
 
-    run = do_run(tmp_path, as_of=AS_OF, scale=SCALE, spec=modified_spec(edit))
+    spec = modified_spec(edit)
+    run = cached_run(cache, as_of=AS_OF, scale=SCALE, spec=spec, name="spec_constants")
     entities = run.read("business_entities")
     assert entities.height > 20
     assert not entities["legal_name"].str.contains(" & ").any()
@@ -186,7 +187,7 @@ def test_loop_fails_when_advance_returns_float_money(tmp_path, monkeypatch):
         do_run(tmp_path, as_of=AS_OF, scale=SCALE)
 
 
-def test_params_from_yaml_arrive_typed_even_when_written_differently(tmp_path):
+def test_params_from_yaml_arrive_typed_even_when_written_differently(cache):
     """An unquoted YAML date parses to a `date`, not a str; generators must not care."""
 
     def edit(table):
@@ -196,5 +197,5 @@ def test_params_from_yaml_arrive_typed_even_when_written_differently(tmp_path):
     assert spec.platforms[PLATFORM].table("business_entities").params.earliest_formed_date == date(
         1995, 6, 1
     )
-    run = do_run(tmp_path, as_of=date(2020, 12, 31), scale=SCALE, spec=spec)
+    run = cached_run(cache, as_of=date(2020, 12, 31), scale=SCALE, spec=spec, name="yaml_date")
     assert (run.read("business_entities")["formed_date"] >= date(1995, 6, 1)).all()

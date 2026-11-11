@@ -1,10 +1,20 @@
-"""Shared fixtures: one small backfill per test session, plus helpers to read its truth files."""
+"""Shared fixtures: one small backfill per test session, plus helpers to read its truth files.
+
+Runs of the real code are cached on disk (`cached_run`) so a test-only edit doesn't regenerate
+them; tests that patch generators use `do_run`. The
+cache key hashes everything that determines the output: the spec, the simulator source, the
+locked dependency versions and the run arguments. Change any of them and the run is rebuilt.
+"""
 
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
+import shutil
+import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
 
@@ -12,9 +22,11 @@ import polars as pl
 import pytest
 import yaml
 
+from expense_sim import generators
 from expense_sim.config import DEFAULT_SPEC_PATH, Spec, load_spec
 from expense_sim.simulate import RunSummary, run_backfill
 
+SIMULATOR_ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = "expense_product"
 AS_OF = date(2026, 11, 1)
 SCALE = 0.01
@@ -84,6 +96,66 @@ def do_run(
     return Run(spec, summary, landing, truth)
 
 
+# The generator registries as imported. `cached_run` refuses to run while a test has patched
+# them, because the cache key can't see a patch and would store fake output under a real key.
+_REGISTRIES = {
+    "CREATORS": dict(generators.CREATORS),
+    "ADVANCERS": dict(generators.ADVANCERS),
+    "DERIVERS": dict(generators.DERIVERS),
+}
+
+
+def _cache_key(spec: Spec, as_of: date, scale: float, seed: int) -> str:
+    h = hashlib.sha256()
+    # serialize_as_any: `params` is typed `BaseModel`, so a plain dump would drop its fields.
+    h.update(spec.model_dump_json(serialize_as_any=True).encode())
+    h.update(f"{PLATFORM}|{as_of}|{scale}|{seed}|{sys.version}".encode())
+    h.update((SIMULATOR_ROOT / "uv.lock").read_bytes())
+    src = SIMULATOR_ROOT / "src" / "expense_sim"
+    for f in sorted(src.rglob("*")):
+        if f.is_file() and "__pycache__" not in f.parts:
+            h.update(str(f.relative_to(src)).encode())
+            h.update(f.read_bytes())
+    return h.hexdigest()[:16]
+
+
+def cached_run(
+    cache: pytest.Cache,
+    as_of: date = AS_OF,
+    scale: float = SCALE,
+    seed: int = SEED,
+    spec: Spec | None = None,
+    name: str = "default",
+) -> Run:
+    """`do_run`, reused across sessions while its inputs are unchanged.
+
+    A run is a pure function of the spec, the simulator code and its arguments, so a stored run
+    built by the same code is as good as a fresh one. `name` labels a non-default `spec` (e.g.
+    "two_accounts"); building an entry deletes older entries with the same label and arguments.
+
+    Entries live in `.pytest_cache/d/sim-runs/`. Delete the folder (or run
+    `pytest --cache-clear`) to force a rebuild.
+    """
+    for registry, original in _REGISTRIES.items():
+        if getattr(generators, registry) != original:
+            raise RuntimeError(f"cached_run with a patched {registry}: call do_run instead")
+    spec = spec or load_spec()
+    root = Path(cache.mkdir("sim-runs"))
+    label = f"{name}-{as_of}-scale{scale}-seed{seed}"
+    entry = root / f"{label}-{_cache_key(spec, as_of, scale, seed)}"
+    summary_file = entry / "summary.json"
+    if not summary_file.exists():
+        building = root / f".building-{entry.name}"
+        shutil.rmtree(building, ignore_errors=True)
+        built = do_run(building, as_of=as_of, scale=scale, seed=seed, spec=spec)
+        (building / "summary.json").write_text(json.dumps(asdict(built.summary)))
+        for old in root.glob(f"{label}-*"):
+            shutil.rmtree(old)
+        building.rename(entry)  # atomic: an interrupted build never looks complete
+    summary = RunSummary(**json.loads(summary_file.read_text()))
+    return Run(spec, summary, entry / "output" / "landing", entry / "truth")
+
+
 @pytest.fixture(scope="session")
-def run(tmp_path_factory) -> Run:
-    return do_run(tmp_path_factory.mktemp("slice1"))
+def run(request: pytest.FixtureRequest) -> Run:
+    return cached_run(request.config.cache)
