@@ -1,6 +1,6 @@
 # ADR 0004: Cascade cancellations to cards only, and who owns a card's status
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-10
 
 ## Context
