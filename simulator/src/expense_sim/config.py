@@ -305,6 +305,54 @@ class CardParams(_Strict):
         return self
 
 
+class Currency(_Strict):
+    usd_rate: float = Field(gt=0)  # USD per unit of the currency
+    decimals: int = Field(ge=0, le=2)  # minor units kept in original_amount
+
+
+class TransactionParams(_Strict):
+    # Multipliers of the daily purchase rate. Keys must match the column values (checked in
+    # Platform).
+    band_factor: dict[str, float]
+    industry_factor: dict[str, float]
+    weekday_factor: list[float] = Field(min_length=7, max_length=7)  # Mon..Sun
+    month_factor: list[float] = Field(min_length=12, max_length=12)  # Jan..Dec
+    first_purchase_within_days: int = Field(ge=1)
+    merchant_zipf_s: float = Field(gt=0)
+    # Keys must be the merchants.category values.
+    category_median_amount: dict[str, float]
+    clear_days: NumericDistribution
+    cancel_days: NumericDistribution
+    refund_share: float = Field(ge=0, le=1)
+    refund_delay_days: NumericDistribution
+    # Merchant country -> ISO currency; every non-USD currency needs a rate.
+    country_currency: dict[str, str]
+    currencies: dict[str, Currency]
+
+    @model_validator(mode="after")
+    def _check(self) -> TransactionParams:
+        for name in ("band_factor", "industry_factor", "category_median_amount"):
+            if any(v <= 0 for v in getattr(self, name).values()):
+                raise ValueError(f"{name} values must be > 0")
+        if any(v < 0 for v in [*self.weekday_factor, *self.month_factor]) or not any(
+            self.weekday_factor
+        ):
+            raise ValueError("weekday_factor and month_factor must be >= 0, weekdays not all 0")
+        for name in ("clear_days", "cancel_days", "refund_delay_days"):
+            _check_whole_days(getattr(self, name), name)
+        # Invariant 4: nothing may stay pending for more than 7 days.
+        if max(self.clear_days.max, self.cancel_days.max) > 7:
+            raise ValueError("clear_days.max and cancel_days.max must be <= 7 (invariant 4)")
+        missing = set(self.country_currency.values()) - set(self.currencies) - {"USD"}
+        if missing:
+            raise ValueError(f"currencies without a rate: {sorted(missing)}")
+        if "USD" in self.currencies:
+            raise ValueError("USD is the settlement currency and takes no rate")
+        if self.country_currency.get("US") != "USD":
+            raise ValueError("country_currency.US must be USD")
+        return self
+
+
 # A table without an entry here must not set params.
 TABLE_PARAMS: dict[str, type[BaseModel]] = {
     "merchants": MerchantParams,
@@ -314,6 +362,7 @@ TABLE_PARAMS: dict[str, type[BaseModel]] = {
     "account_user_memberships": MembershipParams,
     "budgets": BudgetParams,
     "cards": CardParams,
+    "transactions": TransactionParams,
 }
 
 
@@ -402,6 +451,28 @@ def _check_param_keys(table: str, params: BaseModel, by_name: dict[str, Table]) 
             )
 
 
+def _check_transaction_keys(params: TransactionParams, by_name: dict[str, Table]) -> None:
+    """Keyed factors must name exactly the values of the columns they key on."""
+    entities, merchants = by_name["business_entities"], by_name["merchants"]
+    expected = {
+        "band_factor": set(entities.column("employee_count_band").distribution),
+        "industry_factor": set(entities.column("industry_naics").distribution),
+        "category_median_amount": set(merchants.column("category").distribution),
+    }
+    for name, values in expected.items():
+        keys = set(getattr(params, name))
+        if keys != values:
+            raise ValueError(
+                f"transactions.params.{name} keys {sorted(keys)} must match {sorted(values)}"
+            )
+    # Merchant countries come from the column, except the catch-all bucket, which the
+    # generator fills from a pool (checked against pools.OTHER_COUNTRIES in the tests).
+    countries = set(merchants.column("country").distribution) - {"other"}
+    missing = countries - set(params.country_currency)
+    if missing:
+        raise ValueError(f"transactions.params.country_currency misses {sorted(missing)}")
+
+
 class Platform(_Strict):
     description: str
     generation_order: list[str]
@@ -443,6 +514,8 @@ class Platform(_Strict):
                     )
             if isinstance(t.params, (BudgetParams, CardParams)):
                 _check_param_keys(t.name, t.params, by_name)
+            if isinstance(t.params, TransactionParams):
+                _check_transaction_keys(t.params, by_name)
             for dep in t.dependencies:
                 if dep not in by_name:
                     raise ValueError(f"{t.name} depends on unknown table {dep}")

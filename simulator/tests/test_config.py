@@ -6,7 +6,10 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from expense_sim.config import DEFAULT_SPEC_PATH, Spec, load_spec
+from expense_sim import config
+from expense_sim.config import DEFAULT_SPEC_PATH, Spec, TransactionParams, load_spec
+from expense_sim.pools import OTHER_COUNTRIES
+from tests.conftest import PLATFORM
 
 
 @pytest.fixture(scope="module")
@@ -119,9 +122,10 @@ def test_rejects_out_of_range_param(raw_spec):
         Spec.model_validate(raw)
 
 
-def test_rejects_params_on_a_table_that_takes_none(raw_spec):
+def test_rejects_params_on_a_table_that_takes_none(raw_spec, monkeypatch):
+    # Every table has params since slice 4, so pretend merchants takes none.
+    monkeypatch.delitem(config.TABLE_PARAMS, "merchants")
     raw = copy.deepcopy(raw_spec)
-    _table(raw, "transactions")["params"] = {"anything": 1}
     with pytest.raises(ValidationError, match="unexpected params"):
         Spec.model_validate(raw)
 
@@ -142,3 +146,29 @@ def test_rejects_bad_budget_and_card_params(raw_spec, table, key, value, message
     _params(raw, table)[key] = value
     with pytest.raises(ValidationError, match=message):
         Spec.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        ("band_factor", {"1-10": 1.0}, "must match"),
+        ("industry_factor", {"54": 1.0, "99": 1.0}, "must match"),
+        ("category_median_amount", {"meals": 35}, "must match"),
+        ("weekday_factor", [1.0] * 6, "at least 7"),
+        ("clear_days", {"type": "uniform", "min": 1, "max": 9}, "invariant 4"),
+        ("refund_delay_days", {"type": "uniform", "min": 0, "max": 30}, ">= 1"),
+        ("country_currency", {"US": "USD", "CA": "CAD"}, "misses"),
+        ("currencies", {"CAD": {"usd_rate": 0.73, "decimals": 2}}, "without a rate"),
+    ],
+)
+def test_rejects_bad_transaction_params(raw_spec, key, value, message):
+    raw = copy.deepcopy(raw_spec)
+    _params(raw, "transactions")[key] = value
+    with pytest.raises(ValidationError, match=message):
+        Spec.model_validate(raw)
+
+
+def test_every_merchant_country_has_a_currency():
+    """The catch-all "other" country is filled from a pool the spec can't see."""
+    params = load_spec().platforms[PLATFORM].table("transactions").params_as(TransactionParams)
+    assert set(OTHER_COUNTRIES) <= set(params.country_currency)

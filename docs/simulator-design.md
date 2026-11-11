@@ -1,6 +1,6 @@
 # Simulator design
 
-Status: slices 1-3 implemented (see below); slices 4-6 pending
+Status: slices 1-3 implemented (see below); slice 4 planned; slices 5-6 pending
 Spec: [`simulator/config/platforms.yml`](../simulator/config/platforms.yml)
 
 ## Purpose
@@ -64,14 +64,34 @@ Suggested modules under `src/expense_sim/`:
 
 ## Volumes and scale
 
-- `base_rows` and `rate` volumes are multiplied by `--scale`; `per_parent` volumes follow their
-  parent automatically. `merchants` is `scaled: false`.
-- Scale 1 targets about 10k entities, 10k accounts, 20k users, 30k cards and 500k transactions over
-  2020-01-01 to as_of_date. Use `--scale 0.01` for development and `--scale 100` for the Spark demo.
+- `base_rows` volumes are multiplied by `--scale`; `per_parent` and `rate` volumes are per parent
+  row, so they follow their parent automatically. `merchants` is `scaled: false`.
+- Scale 1 targets about 10k entities, 10k accounts, 20k users, 23k cards and 9M transactions over
+  2020-01-01 to as_of_date (~245k account-months at ~37 purchases each).
+- The spec stays realistic (per-account rates); `--scale` alone sets the volume for each use:
+
+  | Use | Scale | Roughly |
+  |---|---|---|
+  | Simulator tests | 0.01 | 100 accounts, 90k transactions |
+  | Building the AWS stack (Terraform, Spark bronze, dbt, Airflow) | 0.1 | 1k accounts, 900k transactions, ~100 MB |
+  | Showcase run and demos | 1 | 10k accounts, 9M transactions, ~1 GB |
+  | Showing Spark at scale (one-off) | 10 | 90M transactions |
+
+  Scale 0.1 is the default for upstream work: big enough that partitioning, incremental merges
+  and data-quality tests do real work, small enough that a run is quick and cheap. At these sizes
+  AWS cost is compute time (Spark jobs, warehouses, Kafka brokers), not storage, so keep clusters
+  and warehouses on auto-stop rather than shrinking the data. Scale 100 (~900M rows) is not a
+  goal: the simulator holds the world in memory and would need chunked writes first.
+- The number of days costs more than the number of rows upstream: a backfill from 2020 is ~2,500
+  daily partitions per table (small files for Spark and Iceberg, one Airflow run per day). Load
+  history in one bulk job and run daily after that. For quick iterations, `--start` a later date
+  (e.g. 2024-01-01): the world starts empty that day and signups follow the same anchored growth
+  curve, so it has only the accounts created since, and far fewer rows.
 - Account signups grow over time (e.g. exponential with a monthly growth rate of a few percent), so
   accounts and transaction volume skew recent, like a real growing product.
-- Transaction volume per account per month = rate distribution × employee-band factor × industry
-  factor × weekday curve (weekends ~30% of weekdays) × mild seasonality (December and August dips).
+- Transaction volume per account per month = the account's intensity (drawn once from the rate
+  distribution) × employee-band factor × industry factor × weekday curve (weekends ~30% of
+  weekdays) × mild seasonality (December and August dips). No intra-day curve.
 
 ## Output layout
 
@@ -92,11 +112,15 @@ row). Days with no changes for a table produce no file for that table.
 3. `transactions`: account_id = card.account_id = budget.account_id; budget_id = card.budget_id;
    user_id = card.cardholder_user_id.
 4. No transaction is `pending` with authorized_at more than 7 days before as_of_date.
-5. No child activity after the account's closed_at; no transactions while an account is suspended.
+5. No child activity after the account's closed_at; no transactions authorized while an account is
+   suspended. Settling a transaction authorized earlier (clearing or canceling) is not activity.
 6. Every account has at least one admin membership; (account_id, user_id) is unique.
 7. Child created_at >= parent created_at (membership vs user and account, card vs budget and membership).
-8. Budget amount <= account credit_limit; canceled purchases explain any would-be overspend.
-9. Every account with an active card has at least one transaction.
+8. Budget amount <= account credit_limit; approved period spend never exceeds the budget amount or
+   the card's spend_limit, and every canceled purchase broke one of them at authorization
+   ([ADR 0005](adr/0005-enforce-budget-and-card-limits-at-authorization.md)).
+9. Every account that is active at as_of_date and has had an active card for 30 days has at least
+   one transaction (guaranteed by a forced first purchase, `first_purchase_within_days`).
 10. Same seed + same as_of_date ⇒ byte-identical truth output (determinism test at small scale).
 11. An `update` row's `updated_at` falls on its batch day and is later than the previous version's;
     if `status` changed, `status_changed_at` obeys the same two rules. (Checked by
@@ -121,7 +145,7 @@ output (row counts, distributions, null rates) in DuckDB, then review.
 | 1 ✅ | `rng.py`, `pools.py`, `merchants`, `business_entities`, `accounts` (creation only), `emit.py`, `backfill` | Parquet written per day; invariants 1, 2, 10 pass; credit_limit and signup curves look right |
 | 2 ✅ | `users`, `account_user_memberships`, account lifecycle (`advance`), derived `users.is_active` ([ADR 0003](adr/0003-derive-cross-table-updates-at-end-of-day.md)), `_op` change tracking | Invariants 5 (accounts part), 6, 7 pass; status changes are emitted as `update` rows with the new full row; invariant 11 passes on real lifecycle data |
 | 3 ✅ | `budgets`, `cards` (creation, lifecycle, expiry and reissue), derived card cancellations ([ADR 0004](adr/0004-cascade-account-closure-to-cards-only.md)) | Invariants 7, 8 (budget part), 11, 12, 13 pass; the cascade deriver has a recompute-and-compare test (ADR 0003 rule 5); final card status mix is within tolerance of the spec |
-| 4 | `transactions` creation + pending → cleared/canceled lifecycle (uses slice 2's `advance`) | Invariants 3, 4, 9 pass; updates emitted on clearing day |
+| 4 | `transactions` creation, limit enforcement ([ADR 0005](adr/0005-enforce-budget-and-card-limits-at-authorization.md)), pending → cleared/canceled lifecycle, refunds | Invariants 3, 4, 5 (transactions part), 8, 9, 11 pass; updates emitted on the settlement day; status, type and volume within tolerance of the spec |
 | 5 | `world.py` save/load + `day` command | `backfill` to D then `day` D+1 equals `backfill` to D+1 |
 | 6 | `corrupt.py` | Each corruption rate is within tolerance of the spec; truth/ is untouched |
 
@@ -227,8 +251,96 @@ Spec: `budgets` and `cards` in `platforms.yml` (params, lifecycle, rules). Decis
   hand-built world (ADR 0003, rule 5), guard tests that break the cascade check, and unit tests
   for the queue, the name uniqueness loop and `pick_one`.
 
+### Slice 4 plan
+
+Spec: `transactions` in `platforms.yml` (params, lifecycle, rules). Decisions in
+[ADR 0005](adr/0005-enforce-budget-and-card-limits-at-authorization.md) (status: Proposed).
+
+- **Scope cuts (agreed).** No intra-day curve: `authorized_at` is uniform over the usable part of
+  the day. No local time zones: `transaction_date` is the UTC date and budget periods are UTC.
+  `merchant_name` is the merchant's name exactly; statement-descriptor noise is a slice 6
+  corruption. No random cancellations: a purchase is canceled only for breaking a limit. FX rates
+  are fixed constants in the spec.
+- **Volume.** When an account is created, `transactions.create` draws its intensity (purchases per
+  month) from the `rate` distribution and keeps it in `World.txn_accounts` (account_id,
+  intensity, has_transacted). Each day: purchases per eligible account ~ Poisson(intensity ×
+  band × industry × weekday × month × 12/365.25), with weekday factors renormalized to mean 1.
+  The rate is per account, so it is not multiplied by `--scale` (the convention in the spec
+  header was wrong for per-parent rates and is fixed).
+- **Eligibility** (read from authoritative state, ADR 0003 rule 6): account `active`, card
+  `active`, budget not archived, cardholder membership not removed. The last two matter because
+  the card cascade runs in phase 2, after `transactions.create`. `authorized_at` is uniform
+  between the latest of the day's start, the card's `created_at` and the account's last change,
+  and the day's end (`children.creation_micros`). Card is uniform over the account's eligible
+  cards.
+- **Forced first purchase (invariant 9).** An eligible account with `has_transacted = false`
+  whose oldest active card is at least `first_purchase_within_days` old gets one purchase that day,
+  on top of its Poisson draw.
+- **Merchants and amounts.** Merchant by Zipf rank (`merchant_zipf_s` = 0.9: the top 1% of 5,000
+  merchants get ~38%; the old s = 1.1 gave 61%, not the 40% the rule claimed). Well-known
+  merchants rank first. Amount = lognormal with the category's median and the column's sigma,
+  clipped, in cents. `mcc` and `merchant_name` copied from the merchant.
+- **FX.** If the merchant's country is not US: `original_currency` from `country_currency`,
+  `original_amount = amount / usd_rate`, rounded to the currency's `decimals` (JPY and KRW whole).
+  The "other" country bucket is filled from `pools.OTHER_COUNTRIES`, so a spec test checks every
+  pool country has a currency.
+- **Limits (ADR 0005).** Calendar periods in UTC; `World.period_spend` holds approved cents per
+  (budget, period) and (card, period). Per day: sort attempts by `authorized_at`, cumulative sums
+  per budget and per card on top of the stored spend; a purchase is approved iff both stay within
+  the limit. Approved amounts are added to `period_spend`; ended periods are pruned.
+- **Lifecycle (`transactions.advance`).** At insert each transaction gets a resolution (cleared
+  after `clear_days`, or canceled after `cancel_days` if it broke a limit), queued in
+  `World.txn_resolutions` (transaction_id, due_date, outcome) with the usual `<=` rule. On the due
+  day: status and `updated_at` set at a random time, `cleared_at = updated_at` for cleared. It
+  settles whatever has happened to the card or account since (settlement is not new activity;
+  invariant 5 is reworded). Transactions have no `status_changed_at`: invariant 11 uses
+  `status_col=None`.
+- **Memory.** Cleared and canceled transactions are terminal. After emitting, the World drops them
+  from the transactions frame, which keeps only pending rows (a few days' worth). Needs a small
+  `World.evict(table, predicate)`. Nothing else reads settled transactions: spend is in
+  `period_spend`, refunds carry what they need in their queue.
+- **Refunds.** When a purchase clears, `refund_share` of them are queued in `World.pending["refunds"]`
+  with the purchase's columns and a due date `refund_delay_days` later. On the due day a refund is
+  created if the card and account are usable (same eligibility as a purchase), else dropped. It
+  is a full refund (`amount` and `original_amount` negated), `original_transaction_id` = the
+  purchase, not limit-checked, never canceled, and clears like a purchase.
+- **Cross-day state for slice 5:** `txn_accounts`, `period_spend`, `txn_resolutions`,
+  `pending["refunds"]` and the pending transactions frame.
+- **Calibration.** `status` (96% cleared / 4% canceled) and `type` (97% / 3%) are outcomes. The
+  type mix follows from `refund_share` minus dropped refunds. The cancel share depends on card
+  limits most: ~60% of cards have a limit with a median of $1,000 per budget period, against
+  roughly $1,500 of monthly spend per card, so expect far more than 4% at first. Levers, in order:
+  `cards.spend_limit` distribution, then purchase amounts. Restate the target if realism argues
+  against it.
+- **Tests and run time.** Today a cold test run (after any simulator edit, since the run cache is
+  keyed on the code) rebuilds ~16 cached runs one after another: about 280 s, of which the
+  scale-0.2 run to 2026-11-01 is 84 s. Transactions make every run about 20 times bigger, so
+  slice 4 does two things before the transaction tests land:
+  1. **Build cached runs in parallel.** Add `pytest-xdist` to the dev group and run
+     `uv run pytest -n auto`. `cached_run` must then be safe across worker processes: each
+     worker builds into its own temporary folder, and a file lock per cache entry (the
+     `filelock` package) makes the second worker wait for the first instead of building the
+     same run twice. Today the `.building-<entry>` folder is shared, so two workers would
+     delete each other's build. The cold time should drop to about the longest single run.
+     Add a test that two processes asking for the same entry build it once.
+  2. **Calibrate transactions on a small run.** Scale 0.01 to 2026-11-01 (~90k transactions)
+     stays the shared run for invariants. Transaction rates and shares (status mix, type mix,
+     weekday and month factors, Zipf share, volume per account-month) use a scale-0.05 run to
+     2023-12-31: about 170k transactions, enough to measure shares within a point. Slice 3's
+     scale-0.2 run keeps its card and budget checks but must not grow a transactions
+     dependency: give `do_run`/`cached_run` a `stop_after` table (part of the cache key) so it
+     builds through `cards` only, or move those checks to the scale-0.05 run if their
+     tolerances still hold.
+  Target: a cold run in about 2 minutes on the laptop, warm under 30 s. The limit check gets a
+  recompute-and-compare test on a hand-built day (two budgets, two cards, attempts that cross
+  each limit).
+
 ## Out of scope for now
 
 - Kafka publishing (phase 2; the transaction generator should expose events so it can be added).
 - Reimbursements, receipts and approvals (candidate tables for a later version of the spec).
+- Local time zones (transaction_date and budget periods are UTC), intra-day time curves and FX
+  rates that change over time.
+- An account-level credit check: budgets are capped at the credit limit one by one, but the sum
+  of an account's spend is not checked against it.
 - Uploading to S3 (the Airflow DAG will sync `output/landing` to the bucket).
