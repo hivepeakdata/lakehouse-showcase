@@ -209,6 +209,18 @@ class Volume(_Strict):
 # (or, for weights, silently rescaling them).
 
 
+def _check_whole_days(dist: NumericDistribution, where: str) -> None:
+    """A day count drawn as whole days, uniform over [min, max] inclusive, at least 1."""
+    if (
+        dist.type != "uniform"
+        or not float(dist.min).is_integer()
+        or not float(dist.max).is_integer()
+    ):
+        raise ValueError(f"{where} must be uniform with whole-day min and max")
+    if dist.min < 1:
+        raise ValueError(f"{where}.min must be >= 1")
+
+
 class MerchantParams(_Strict):
     max_age_days: int = Field(gt=0)  # created_at falls up to this many days before start_date
 
@@ -237,11 +249,7 @@ class AccountParams(_Strict):
 
     @model_validator(mode="after")
     def _check(self) -> AccountParams:
-        r = self.suspend_return_days
-        if r.type != "uniform" or not float(r.min).is_integer() or not float(r.max).is_integer():
-            raise ValueError("suspend_return_days must be uniform with whole-day min and max")
-        if r.min < 1:
-            raise ValueError("suspend_return_days.min must be >= 1 (a suspension lasts a day+)")
+        _check_whole_days(self.suspend_return_days, "suspend_return_days")
         if self.credit_increase_factor.min is None or self.credit_increase_factor.min <= 1:
             raise ValueError("credit_increase_factor.min must be > 1 (limits only go up)")
         return self
@@ -263,6 +271,40 @@ class MembershipParams(_Strict):
     removal_hazard_per_day: float = Field(ge=0, le=1)  # per active membership of an open account
 
 
+class BudgetParams(_Strict):
+    # Owner = an active member, by role; keys must be the membership roles (checked in Platform).
+    owner_role_weights: dict[str, float]
+    one_time_duration_days: NumericDistribution  # whole days from start_date to end_date
+    archive_hazard_per_day: float = Field(ge=0, le=1)  # recurring budgets only
+
+    @model_validator(mode="after")
+    def _check(self) -> BudgetParams:
+        _check_categorical(self.owner_role_weights, "owner_role_weights")
+        _check_whole_days(self.one_time_duration_days, "one_time_duration_days")
+        return self
+
+
+class CardParams(_Strict):
+    # Cardholder = an active member, by role; keys must be the membership roles.
+    cardholder_role_weights: dict[str, float]
+    freeze_hazard_per_day: float = Field(ge=0, le=1)  # active -> frozen
+    unfreeze_share: float = Field(ge=0, le=1)  # share of freezes that end by themselves
+    unfreeze_days: NumericDistribution  # whole days until such a freeze ends
+    # By card type; keys must be the cards.type values (checked in Platform).
+    cancel_hazard_per_day: dict[str, float]
+    reissue_on_expiry_share: dict[str, float]
+    expiry_years: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _check(self) -> CardParams:
+        _check_categorical(self.cardholder_role_weights, "cardholder_role_weights")
+        _check_whole_days(self.unfreeze_days, "unfreeze_days")
+        for name in ("cancel_hazard_per_day", "reissue_on_expiry_share"):
+            if any(not 0 <= v <= 1 for v in getattr(self, name).values()):
+                raise ValueError(f"{name} values must be in [0, 1]")
+        return self
+
+
 # A table without an entry here must not set params.
 TABLE_PARAMS: dict[str, type[BaseModel]] = {
     "merchants": MerchantParams,
@@ -270,6 +312,8 @@ TABLE_PARAMS: dict[str, type[BaseModel]] = {
     "accounts": AccountParams,
     "users": UserParams,
     "account_user_memberships": MembershipParams,
+    "budgets": BudgetParams,
+    "cards": CardParams,
 }
 
 
@@ -340,6 +384,24 @@ class Table(_Strict):
         return deps
 
 
+def _check_param_keys(table: str, params: BaseModel, by_name: dict[str, Table]) -> None:
+    """Role- and type-keyed params must name exactly the values their columns can take."""
+    roles = set(by_name["account_user_memberships"].column("role").distribution)
+    types = set(by_name["cards"].column("type").distribution)
+    expected = {
+        "owner_role_weights": roles,
+        "cardholder_role_weights": roles,
+        "cancel_hazard_per_day": types,
+        "reissue_on_expiry_share": types,
+    }
+    for name, values in expected.items():
+        keys = getattr(params, name, None)
+        if keys is not None and set(keys) != values:
+            raise ValueError(
+                f"{table}.params.{name} keys {sorted(keys)} must match {sorted(values)}"
+            )
+
+
 class Platform(_Strict):
     description: str
     generation_order: list[str]
@@ -379,6 +441,8 @@ class Platform(_Strict):
                         f"users.params.band_factor keys {sorted(t.params.band_factor)} must match "
                         f"employee_count_band values {sorted(bands)}"
                     )
+            if isinstance(t.params, (BudgetParams, CardParams)):
+                _check_param_keys(t.name, t.params, by_name)
             for dep in t.dependencies:
                 if dep not in by_name:
                     raise ValueError(f"{t.name} depends on unknown table {dep}")

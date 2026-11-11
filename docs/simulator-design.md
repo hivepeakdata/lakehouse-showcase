@@ -101,6 +101,14 @@ row). Days with no changes for a table produce no file for that table.
     if `status` changed, `status_changed_at` obeys the same two rules. (Checked by
     `tests/invariants.py`; first exercised on slice 1's fake `advance`, applies to every
     lifecycle from slice 2.)
+12. Cards: `canceled_at` is set iff status = canceled, and a canceled card never changes again. No
+    card is active or frozen after its account's closed_at, its cardholder's membership
+    removed_at or its budget's archival; a cascaded cancellation's `canceled_at` is that event's
+    time ([ADR 0004](adr/0004-cascade-account-closure-to-cards-only.md)).
+13. Budgets: the owner and every cardholder are active members of the account when the budget or
+    card is created; (account_id, name) is unique; end_date is set iff period = one_time; budgets
+    and cards are created only while their account is active, and cards only against
+    non-archived budgets.
 
 ## Build slices
 
@@ -111,7 +119,7 @@ output (row counts, distributions, null rates) in DuckDB, then review.
 |---|---|---|
 | 1 ✅ | `rng.py`, `pools.py`, `merchants`, `business_entities`, `accounts` (creation only), `emit.py`, `backfill` | Parquet written per day; invariants 1, 2, 10 pass; credit_limit and signup curves look right |
 | 2 ✅ | `users`, `account_user_memberships`, account lifecycle (`advance`), derived `users.is_active` ([ADR 0003](adr/0003-derive-cross-table-updates-at-end-of-day.md)), `_op` change tracking | Invariants 5 (accounts part), 6, 7 pass; status changes are emitted as `update` rows with the new full row; invariant 11 passes on real lifecycle data |
-| 3 | `budgets`, `cards` | Invariants 7, 8 pass |
+| 3 | `budgets`, `cards` (creation, lifecycle, expiry and reissue), derived card cancellations ([ADR 0004](adr/0004-cascade-account-closure-to-cards-only.md)) | Invariants 7, 8 (budget part), 11, 12, 13 pass; the cascade deriver has a recompute-and-compare test (ADR 0003 rule 5); final card status mix is within tolerance of the spec |
 | 4 | `transactions` creation + pending → cleared/canceled lifecycle (uses slice 2's `advance`) | Invariants 3, 4, 9 pass; updates emitted on clearing day |
 | 5 | `world.py` save/load + `day` command | `backfill` to D then `day` D+1 equals `backfill` to D+1 |
 | 6 | `corrupt.py` | Each corruption rate is within tolerance of the spec; truth/ is untouched |
@@ -170,6 +178,41 @@ output (row counts, distributions, null rates) in DuckDB, then review.
   closed.
 - Scale 1 (as of 2026-11-01) takes about 45 s for the tables built so far, mostly writing small
   daily files.
+
+### Slice 3 plan
+
+Spec: `budgets` and `cards` in `platforms.yml` (params, lifecycle, rules). Decisions in
+[ADR 0004](adr/0004-cascade-account-closure-to-cards-only.md).
+
+- **Delayed children.** Budgets and cards use `per_parent.delay_days` like accounts do: the first
+  is created with its account, the rest are queued. Generalize `World.pending_accounts` into one
+  queue per table (`World.pending[table]`), with the same `<=` rule so an overdue item isn't lost.
+  Due items wait while the account is suspended and are dropped once it is closed. Slice 5 must
+  save these queues.
+- **Choosing people.** Budget owners and cardholders are drawn from the account's active
+  memberships with the role weights in `params`, renormalized over the roles present that day.
+  Use the current-state memberships frame (authoritative), sorted by id before drawing.
+- **Amounts.** Budget amount = min(draw, account credit_limit); card spend_limit = min(draw,
+  budget amount). Both caps are multiples of 50, so `round_to` still holds. Integer cents inside.
+- **Budget lifecycle (`budgets.advance`).** One-time budgets archive the day after `end_date`;
+  recurring budgets archive at a daily hazard. Archiving is terminal.
+- **Card lifecycle (`cards.advance`).** Freeze/unfreeze mirrors account suspension (queued
+  returns in `World`, saved by slice 5), cancel hazards by type, expiry on `expiration_date`
+  with reissue for physical cards. A reissue is a `create` of a new row, so `advance` hands the
+  reissues to `cards.create` through per-day scratch on `World` (like `new_user_homes`).
+  `advance` skips cards owned by the cascade (ADR 0004, decision 4).
+- **Cascade (`cards.derive`).** Cancels active or frozen cards whose account closed, whose
+  cardholder's membership was removed or whose budget was archived today, using `changes` for
+  those three tables. `canceled_at = updated_at =` the event's time.
+- **Invariant 11 for cards.** Cards have no `status_changed_at`, so call
+  `assert_update_timestamps(..., status_col=None)` and check separately that a canceling update
+  has `canceled_at == updated_at`.
+- **Calibration.** The card status mix in the spec (72% active, 3% frozen, 25% canceled) is a
+  target, not a draw. Most accounts are young (signups grow ~3%/month), so few cards reach expiry
+  by 2026-11-01; tune the hazards on the scale-0.2 run and update the spec numbers if the target
+  turns out unrealistic.
+- **Tests** follow the slice 2 pattern: invariant tests on the shared runs, rate and calibration
+  checks on the cached scale-0.2 run, and spec-validation tests for the new params (done).
 
 ## Out of scope for now
 

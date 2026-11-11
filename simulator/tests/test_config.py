@@ -121,6 +121,24 @@ def test_rejects_out_of_range_param(raw_spec):
 
 def test_rejects_params_on_a_table_that_takes_none(raw_spec):
     raw = copy.deepcopy(raw_spec)
-    _table(raw, "cards")["params"] = {"anything": 1}
+    _table(raw, "transactions")["params"] = {"anything": 1}
     with pytest.raises(ValidationError, match="unexpected params"):
+        Spec.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    ("table", "key", "value", "message"),
+    [
+        ("budgets", "owner_role_weights", {"admin": 0.5, "cardholder": 0.5}, "must match"),
+        ("cards", "cardholder_role_weights", {"admin": 0.5, "owner": 0.5}, "must match"),
+        ("cards", "cancel_hazard_per_day", {"virtual": 0.001}, "must match"),
+        ("cards", "reissue_on_expiry_share", {"virtual": 0.0, "physical": 1.5}, r"\[0, 1\]"),
+        ("cards", "unfreeze_days", {"type": "uniform", "min": 1, "max": 14.5}, "whole-day"),
+        ("budgets", "one_time_duration_days", {"type": "uniform", "min": 0, "max": 90}, ">= 1"),
+    ],
+)
+def test_rejects_bad_budget_and_card_params(raw_spec, table, key, value, message):
+    raw = copy.deepcopy(raw_spec)
+    _params(raw, table)[key] = value
+    with pytest.raises(ValidationError, match=message):
         Spec.model_validate(raw)
