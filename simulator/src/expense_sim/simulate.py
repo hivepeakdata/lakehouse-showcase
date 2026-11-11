@@ -1,4 +1,9 @@
-"""The daily loop: per simulated day and table, advance existing rows, create new ones, emit."""
+"""The daily loop (ADR 0003). Each simulated day has three phases:
+
+1. per table in generation order: `advance` existing rows, then `create` new ones;
+2. per table in generation order: `derive` columns that follow from other tables' final state;
+3. emit every table's batch.
+"""
 
 from __future__ import annotations
 
@@ -9,10 +14,10 @@ from pathlib import Path
 import polars as pl
 
 from expense_sim.config import Spec
-from expense_sim.emit import Emitter, conform
-from expense_sim.generators import ADVANCERS, CREATORS
+from expense_sim.emit import Emitter, conform, empty_frame
+from expense_sim.generators import ADVANCERS, CREATORS, DERIVERS
 from expense_sim.timeutil import daterange
-from expense_sim.world import World
+from expense_sim.world import HOMES_SCHEMA, TableChanges, World
 
 
 @dataclass
@@ -20,6 +25,29 @@ class RunSummary:
     rows: dict[str, int] = field(default_factory=dict)
     files: dict[str, int] = field(default_factory=dict)
     skipped_tables: list[str] = field(default_factory=list)
+
+
+def merge_derived(changes: TableChanges, derived: pl.DataFrame, pk: str) -> TableChanges:
+    """Fold derived rows into the day's batch: one row per key (ADR 0003, rule 3).
+
+    A key already inserted today keeps `insert` and a key already updated today stays an update,
+    each with the derived version in place; any other key becomes a new update.
+    """
+    if derived.height == 0:
+        return changes
+    inserted = changes.inserted.update(
+        derived.filter(pl.col(pk).is_in(changes.inserted[pk].implode())),
+        on=pk,
+        how="left",
+        include_nulls=True,
+    )
+    known = derived.filter(pl.col(pk).is_in(changes.updated[pk].implode()))
+    new = derived.filter(
+        ~pl.col(pk).is_in(changes.inserted[pk].implode())
+        & ~pl.col(pk).is_in(changes.updated[pk].implode())
+    )
+    updated = changes.updated.update(known, on=pk, how="left", include_nulls=True)
+    return TableChanges(inserted, pl.concat([updated, new]))
 
 
 def run_backfill(
@@ -39,16 +67,20 @@ def run_backfill(
     emitter.reset()
 
     order = world.platform.generation_order
-    built = [t for t in order if t in CREATORS or t in ADVANCERS]
+    built = [t for t in order if t in CREATORS or t in ADVANCERS or t in DERIVERS]
     summary = RunSummary(
         rows={t: 0 for t in built},
         skipped_tables=[t for t in order if t not in built],
     )
     for day in daterange(start, as_of):
         world.emitted = {}
+        world.new_user_homes = pl.DataFrame(schema=HOMES_SCHEMA)
+        changes: dict[str, TableChanges] = {}
+
+        # Phase 1: lifecycle and creation. Applied to the world at once so later tables see it.
         for table in built:
             spec_table = world.platform.table(table)
-            batches = []
+            updated = created = empty_frame(spec_table)
             advance = ADVANCERS.get(table)
             if advance is not None:
                 updated = conform(
@@ -56,13 +88,32 @@ def run_backfill(
                     spec_table,
                 )
                 world.update(table, updated)
-                batches.append(updated.with_columns(_op=pl.lit("update")))
             create = CREATORS.get(table)
             if create is not None:
                 created = create(world, day, world.rng.for_key(table, day.toordinal()))
                 world.insert(table, created)
                 world.emitted[table] = created
-                batches.append(created.with_columns(_op=pl.lit("insert")))
-            summary.rows[table] += emitter.emit(table, day, pl.concat(batches))
+            changes[table] = TableChanges(inserted=created, updated=updated)
+
+        # Phase 2: derived columns, from the day's final state of the tables they depend on.
+        for table in built:
+            derive = DERIVERS.get(table)
+            if derive is None:
+                continue
+            spec_table = world.platform.table(table)
+            derived = conform(derive(world, day, changes), spec_table)
+            world.update(table, derived)
+            changes[table] = merge_derived(changes[table], derived, spec_table.primary_key)
+
+        # Phase 3: emit.
+        for table in built:
+            c = changes[table]
+            batch = pl.concat(
+                [
+                    c.updated.with_columns(_op=pl.lit("update")),
+                    c.inserted.with_columns(_op=pl.lit("insert")),
+                ]
+            )
+            summary.rows[table] += emitter.emit(table, day, batch)
     summary.files = dict(emitter.files_written)
     return summary

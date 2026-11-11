@@ -97,7 +97,7 @@ def test_inv10_same_seed_same_as_of_is_byte_identical(tmp_path, spec_name):
     assert _digests(a.landing) == _digests(b.landing)
     assert len(_digests(a.truth)) > 100
     if spec_name == "two_accounts":
-        accounts = a.read("accounts")
+        accounts = a.inserts("accounts")
         assert accounts["business_entity_id"].n_unique() < accounts.height  # extras were created
 
 
@@ -160,7 +160,7 @@ def test_metadata_columns(run):
         df = run.read(name).with_columns(
             dt=pl.col("_batch_id").str.extract(r"(\d{8})$").str.to_date("%Y%m%d")
         )
-        assert (df["_op"] == "insert").all()
+        assert df["_op"].is_in(["insert", "update"]).all()
         assert (df["_batch_id"].str.starts_with(f"{PLATFORM}-{name}-")).all()
         # Extracted after the simulated day ends, within the jitter window.
         lag = (df["_extracted_at"].dt.date() - df["dt"]).dt.total_days()
@@ -285,7 +285,7 @@ def test_entity_formed_before_first_account(run):
 
 
 def test_accounts_created_with_their_entity_and_active(run):
-    accounts = run.read("accounts")
+    accounts = run.inserts("accounts")
     assert (accounts["status"] == "active").all()
     assert (accounts["status_changed_at"] == accounts["created_at"]).all()
     assert (accounts["updated_at"] == accounts["created_at"]).all()
@@ -300,7 +300,7 @@ def test_accounts_created_with_their_entity_and_active(run):
 
 def test_credit_limit_distribution(run):
     dist = run.spec.platforms[PLATFORM].table("accounts").column("credit_limit").distribution
-    limits = run.read("accounts")["credit_limit"].cast(pl.Float64)
+    limits = run.inserts("accounts")["credit_limit"].cast(pl.Float64)
     assert limits.min() >= dist.min and limits.max() <= dist.max
     assert (limits % dist.round_to == 0).all()
     assert abs(limits.median() - dist.median) < 0.3 * dist.median
@@ -309,7 +309,7 @@ def test_credit_limit_distribution(run):
 def test_signups_grow_over_time(run):
     start, as_of = run.spec.defaults.start_date, date(2026, 11, 1)
     mid = start + (as_of - start) / 2
-    created = run.read("accounts")["created_at"].dt.date()
+    created = run.inserts("accounts")["created_at"].dt.date()
     assert (created >= mid).sum() > 2 * (created < mid).sum()
     per_year = created.dt.year().value_counts().sort("created_at")
     assert per_year["count"][-2] > per_year["count"][0]  # 2025 vs 2020
@@ -318,7 +318,7 @@ def test_signups_grow_over_time(run):
 def test_additional_accounts_appear_after_the_configured_delay(tmp_path):
     spec = two_account_spec()
     run = do_run(tmp_path, as_of=date(2026, 11, 1), scale=0.02, spec=spec)
-    accounts = run.read("accounts").sort("created_at")
+    accounts = run.inserts("accounts").sort("created_at")
     per_entity = accounts.group_by("business_entity_id").agg(
         pl.len().alias("n"),
         pl.col("created_at").min().alias("first"),

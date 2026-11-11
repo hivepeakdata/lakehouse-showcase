@@ -7,8 +7,9 @@ memory (the emitted parquet files are the history), so memory is one copy of the
 slice 5's `day` command can save these frames as they are. Row order is not meaningful: an
 updated row moves to the end.
 
-Besides the tables, the world carries small cross-day state: a counter for unique tax ids and
-the queue of accounts that will be opened later for entities that get a second account.
+Besides the tables, the world carries small cross-day state: a counter for unique tax ids, the
+queue of accounts that will be opened later for entities that get a second account, and the
+suspended accounts that will reactivate.
 """
 
 from __future__ import annotations
@@ -32,6 +33,19 @@ PENDING_SCHEMA = {
 }
 
 
+RETURNS_SCHEMA = {"account_id": pl.String, "return_date": pl.Date}
+HOMES_SCHEMA = {"user_id": pl.String, "account_id": pl.String}
+
+
+@dataclass
+class TableChanges:
+    """One table's rows for the current day: full new rows (`inserted`) and full new versions
+    of existing rows (`updated`). A key is in at most one of them (ADR 0003, rule 3)."""
+
+    inserted: pl.DataFrame
+    updated: pl.DataFrame
+
+
 @dataclass
 class World:
     spec: Spec
@@ -47,8 +61,16 @@ class World:
     pending_accounts: pl.DataFrame = field(
         default_factory=lambda: pl.DataFrame(schema=PENDING_SCHEMA)
     )
-    # Rows emitted on the current simulated day (inserts only), by table, for dependent creators.
+    # Suspended accounts that will reactivate on their own, and when (a suspension that does not
+    # return stays until the account closes). Cross-day state: slice 5 saves it with the world.
+    suspension_returns: pl.DataFrame = field(
+        default_factory=lambda: pl.DataFrame(schema=RETURNS_SCHEMA)
+    )
+    # Per-day scratch, reset by the loop each day. Not saved.
+    # Rows inserted on the current day, by table, for dependent creators.
     emitted: dict[str, pl.DataFrame] = field(default_factory=dict)
+    # Home account of each user created today (users have no account column).
+    new_user_homes: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=HOMES_SCHEMA))
     # Current state by table: the latest version of every row emitted so far.
     _current: dict[str, pl.DataFrame] = field(default_factory=dict)
 

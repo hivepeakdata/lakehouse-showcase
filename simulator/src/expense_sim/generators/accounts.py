@@ -1,11 +1,14 @@
-"""accounts (creation only; lifecycle arrives in slice 2).
+"""accounts: creation and lifecycle.
 
 Accounts come from two sources on any day:
 - the first account of every business entity created today;
 - additional accounts whose scheduled day has arrived (queued in `world.pending_accounts`
   when the entity was created, from the spec's per_parent distribution and delay_days).
 
-New accounts are all `active`; status changes are lifecycle events (slice 2).
+New accounts are all `active`. `advance` then moves open accounts through the lifecycle with
+daily hazards from the spec's params: active -> suspended (which may end by itself within days),
+active|suspended -> closed (terminal), and occasional credit limit increases. An account has at
+most one event per day, so one row per key per batch; its `updated_at` is the event's time.
 """
 
 from __future__ import annotations
@@ -21,8 +24,13 @@ from expense_sim.emit import conform, empty_frame
 from expense_sim.money import cents_to_decimal, to_cents
 from expense_sim.pools import SECOND_ACCOUNT_TAGS
 from expense_sim.rng import sample_categorical, sample_numeric, uuid4_strings
-from expense_sim.timeutil import random_timestamps_on
-from expense_sim.world import PENDING_SCHEMA, World
+from expense_sim.timeutil import (
+    MICROS_PER_DAY,
+    epoch_days,
+    random_timestamps_on,
+    timestamps_from_micros,
+)
+from expense_sim.world import PENDING_SCHEMA, RETURNS_SCHEMA, World
 
 _LEGAL_SUFFIX_RE = r",\s[^,]+$"
 
@@ -113,3 +121,78 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
         }
     )
     return conform(df, table)
+
+
+def advance(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
+    """Accounts whose status or credit limit changed today, as full updated rows.
+
+    Reads `status` (authoritative), never derived columns. Accounts created today are not in the
+    frame yet (advance runs before create), so every event is on a later day than creation.
+    """
+    table = world.platform.table("accounts")
+    p = table.params_as(AccountParams)
+    acc = world.table_frame("accounts").sort("id")  # sorted: draws below are by position
+    n = acc.height
+    if n == 0:
+        return acc
+    status = acc["status"].to_numpy().astype("U")
+    u = rng.random((n, 3))
+    offset = rng.integers(0, MICROS_PER_DAY, n)
+
+    returns = world.suspension_returns
+    world.suspension_returns = returns.filter(pl.col("return_date") > day)
+    due = returns.filter(pl.col("return_date") <= day)  # `<=`: a skipped day is not lost
+    is_due = acc["id"].is_in(due["account_id"].implode()).to_numpy()
+
+    active, suspended = status == "active", status == "suspended"
+    close = (active | suspended) & (u[:, 0] < p.close_hazard_per_day)
+    suspend = ~close & active & (u[:, 1] < p.suspend_hazard_per_day)
+    reactivate = ~close & suspended & is_due
+    min_created = day - timedelta(days=p.credit_increase_min_age_days)
+    old_enough = (acc["created_at"].dt.date() <= min_created).to_numpy()
+    grow = ~close & ~suspend & active & old_enough & (u[:, 2] < p.credit_increase_hazard_per_day)
+
+    # Credit increases: new limit = old * factor, on the column's own rounding and cap.
+    credit = table.column("credit_limit").distribution
+    old_cents = (acc["credit_limit"] * 100).cast(pl.Int64).to_numpy()
+    new_cents = old_cents.copy()
+    grow_idx = np.flatnonzero(grow)
+    if len(grow_idx):
+        factor = sample_numeric(rng, p.credit_increase_factor, len(grow_idx))
+        raised = np.rint(old_cents[grow_idx] / 100 * factor / credit.round_to) * credit.round_to
+        new_cents[grow_idx] = to_cents(np.minimum(raised, credit.max))
+    grow &= new_cents > old_cents  # at the cap: no change, so no update row (ADR 0003, rule 7)
+
+    # A suspension that returns by itself is queued; the rest stay until the account closes.
+    suspend_idx = np.flatnonzero(suspend)
+    if len(suspend_idx):
+        returns_by_itself = rng.random(len(suspend_idx)) < p.suspend_return_share
+        days = np.ceil(sample_numeric(rng, p.suspend_return_days, len(suspend_idx)))
+        queued = pl.DataFrame(
+            {
+                "account_id": acc["id"].to_numpy()[suspend_idx[returns_by_itself]],
+                "return_date": [day + timedelta(days=int(d)) for d in days[returns_by_itself]],
+            },
+            schema=RETURNS_SCHEMA,
+        )
+        world.suspension_returns = pl.concat([world.suspension_returns, queued])
+
+    status_event = close | suspend | reactivate
+    idx = np.flatnonzero(status_event | grow)
+    if len(idx) == 0:
+        return acc.head(0)
+    at = timestamps_from_micros(epoch_days(day) * MICROS_PER_DAY + offset[idx])
+    new_status = np.select(
+        [close[idx], suspend[idx], reactivate[idx]],
+        ["closed", "suspended", "active"],
+        default=status[idx],
+    )
+    return acc[idx].with_columns(
+        status=pl.Series(new_status),
+        status_changed_at=pl.when(pl.Series(status_event[idx]))
+        .then(at)
+        .otherwise(pl.col("status_changed_at")),
+        closed_at=pl.when(pl.Series(close[idx])).then(at).otherwise(pl.col("closed_at")),
+        credit_limit=cents_to_decimal(new_cents[idx]),
+        updated_at=at,
+    )

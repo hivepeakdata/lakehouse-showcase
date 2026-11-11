@@ -114,3 +114,8 @@ sorted by primary key for the same reason.
 - Add the `users.is_active` invariant test (rule 5) and a test that a row both advanced and
   derived on the same day is emitted once (rule 3).
 - Update the module table and slice 2 notes in `docs/simulator-design.md` to point here.
+
+As built: `changes` holds today's inserted and updated *rows* per table (`TableChanges` in
+`world.py`), not only keys, because the `users` deriver needs the memberships' `user_id` and
+`updated_at`. `simulate.merge_derived` implements rule 3. Saved state for the `day` command stays
+in slice 5.

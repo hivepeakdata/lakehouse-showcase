@@ -23,29 +23,46 @@ def assert_primary_keys_valid(raw: pl.DataFrame, pk: str) -> None:
     assert set(updates[pk]) <= set(inserts[pk]), "an update has no insert"
 
 
-def assert_update_timestamps(raw: pl.DataFrame, pk: str) -> None:
+def assert_update_timestamps(
+    raw: pl.DataFrame,
+    pk: str,
+    status_col: str | None = "status",
+    status_changed_col: str = "status_changed_at",
+) -> None:
     """Invariant 11: an update's `updated_at` is on its batch day and later than the previous
-    version's. If the update changed `status`, `status_changed_at` obeys the same two rules."""
+    version's. If the update changed `status_col`, `status_changed_col` obeys the same two rules.
+    Tables without a status (users, memberships) pass `status_col=None`."""
     versions = (
         raw.with_columns(batch_day=BATCH_DAY)
         .sort(pk, "_extracted_at")
-        .with_columns(
-            prev_updated_at=pl.col("updated_at").shift(1).over(pk),
-            prev_status_changed_at=pl.col("status_changed_at").shift(1).over(pk),
-            prev_status=pl.col("status").shift(1).over(pk),
-        )
+        .with_columns(prev_updated_at=pl.col("updated_at").shift(1).over(pk))
     )
     updates = versions.filter(pl.col("_op") == "update")
+    assert updates.height > 0, "no updates to check"
     assert (updates["updated_at"].dt.date() == updates["batch_day"]).all(), (
         "updated_at is not on the batch day"
     )
     assert (updates["updated_at"] > updates["prev_updated_at"]).all(), (
         "updated_at did not move forward"
     )
-    changed = updates.filter(pl.col("status") != pl.col("prev_status"))
-    assert (changed["status_changed_at"].dt.date() == changed["batch_day"]).all(), (
-        "status_changed_at is not on the batch day"
+    if status_col is None:
+        return
+    versions = versions.with_columns(
+        prev_status_changed_at=pl.col(status_changed_col).shift(1).over(pk),
+        prev_status=pl.col(status_col).shift(1).over(pk),
     )
-    assert (changed["status_changed_at"] > changed["prev_status_changed_at"]).all(), (
-        "status_changed_at did not move forward"
+    changed = versions.filter(
+        (pl.col("_op") == "update") & (pl.col(status_col) != pl.col("prev_status"))
+    )
+    assert (changed[status_changed_col].dt.date() == changed["batch_day"]).all(), (
+        f"{status_changed_col} is not on the batch day"
+    )
+    assert (changed[status_changed_col] > changed["prev_status_changed_at"]).all(), (
+        f"{status_changed_col} did not move forward"
+    )
+    unchanged = versions.filter(
+        (pl.col("_op") == "update") & (pl.col(status_col) == pl.col("prev_status"))
+    )
+    assert (unchanged[status_changed_col] == unchanged["prev_status_changed_at"]).all(), (
+        f"{status_changed_col} changed without a status change"
     )

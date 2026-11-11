@@ -190,6 +190,15 @@ platforms:
           - {name: updated_at, data_type: timestamp_utc}
         params:
           trade_name_shorten_rate: 0.30   # 'Acme Holdings, LLC' is displayed as 'Acme'
+          # Lifecycle hazards (per day). The final status mix in `status` above is an outcome of
+          # these, not sampled: closure ~10% and suspension ~3% of accounts by 2026-11-01.
+          close_hazard_per_day: 0.00012
+          suspend_hazard_per_day: 0.00015
+          suspend_return_share: 0.70
+          suspend_return_days: {type: uniform, min: 1, max: 30}
+          credit_increase_hazard_per_day: 0.0008
+          credit_increase_min_age_days: 183
+          credit_increase_factor: {type: uniform, min: 1.25, max: 2.0}
         lifecycle:
           - "active -> suspended (rare, returns to active within 1-30 days 70% of the time)"
           - "active|suspended -> closed (terminal)"
@@ -206,6 +215,10 @@ platforms:
             table: accounts
             distribution: {type: poisson, mean: 1.0, min: 1, offset: 1}
             notes: "mean of about 2 users per account, scaled up by employee_count_band; generated per home account"
+        params:
+          # Scales the per_parent poisson mean by the entity's employee_count_band, so the
+          # overall mean stays near 2 users per account (~21k users at scale 1).
+          band_factor: {"1-10": 0.4, "11-50": 0.8, "51-200": 1.5, "201-1000": 3.0, "1000+": 6.0}
         columns:
           - {name: id, data_type: uuid, primary_key: true}
           - {name: first_name, data_type: string}
@@ -222,6 +235,9 @@ platforms:
         grain: "one row per user-account association"
         volume:
           notes: "one membership per user for the home account, plus a second membership for ~0.5% of users (about 100 at scale 1)"
+        params:
+          second_membership_rate: 0.005
+          removal_hazard_per_day: 0.0003   # ~10% of memberships removed per year
         columns:
           - {name: id, data_type: uuid, primary_key: true}
           - name: account_id
@@ -233,12 +249,15 @@ platforms:
           - name: role
             data_type: string
             distribution: {admin: 0.15, cardholder: 0.75, bookkeeper: 0.10}
+            notes: "an account's first user is always its admin (so overall admin share is ~half, not 15%: accounts have ~2 users); every other membership draws from this distribution"
           - {name: created_at, data_type: timestamp_utc, notes: ">= max(user.created_at, account.created_at)"}
           - {name: removed_at, data_type: timestamp_utc, nullable: true}
           - {name: updated_at, data_type: timestamp_utc}
         rules:
           - "(account_id, user_id) is unique."
-          - "Every account has at least one admin membership at all times."
+          - "Every account has at least one admin membership at all times (a removal that would leave an account without an active admin is not drawn)."
+          - "Memberships of a closed account are left as they were at closure: closing is not child activity."
+          - "A second membership joins an account created on an earlier day that is not closed."
 
       # ------------------------------------------------------------------
       - name: budgets

@@ -31,6 +31,10 @@ class Run:
     def read(self, table: str, root: str = "truth") -> pl.DataFrame:
         return read_table(getattr(self, root), table)
 
+    def inserts(self, table: str) -> pl.DataFrame:
+        """Rows as first emitted (one per key), without later `update` versions."""
+        return self.read(table).filter(pl.col("_op") == "insert")
+
     def final_state(self, table: str) -> pl.DataFrame:
         """Last version of each row by primary key (inserts and, later, updates)."""
         pk = self.spec.platforms[PLATFORM].table(table).primary_key

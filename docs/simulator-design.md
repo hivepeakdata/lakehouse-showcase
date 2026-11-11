@@ -1,6 +1,6 @@
 # Simulator design
 
-Status: slice 1 implemented (see below); slices 2-6 pending
+Status: slices 1-2 implemented (see below); slices 3-6 pending
 Spec: [`simulator/config/platforms.yml`](../simulator/config/platforms.yml)
 
 ## Purpose
@@ -37,11 +37,11 @@ config/platforms.yml ──► config.py (pydantic) ──► Spec
                      ▼
               World (in-memory state: polars DataFrames per table + generator state)
                      │
-     for each day ───┤  1. lifecycle step: advance existing entities
-                     │     (pending → cleared, accounts close, cards canceled, ...)
-                     │  2. creation step: new entities in generation_order
-                     │     (accounts sign up, users join, budgets, cards, transactions)
-                     │  3. collect today's changes per table (inserts + updates)
+     for each day ───┤  1. per table in generation_order: advance existing entities
+                     │     (pending → cleared, accounts close, ...), then create new ones
+                     │  2. derive: per table, columns that follow from other tables' final
+                     │     state (users.is_active), see ADR 0003
+                     │  3. emit every table's batch (inserts + updates)
                      ▼
               Emitter ──► truth/<table>/dt=YYYY-MM-DD/      (clean)
                      └──► Corruptor ──► output/landing/...  (what bronze sees)
@@ -55,8 +55,8 @@ Suggested modules under `src/expense_sim/`:
 | `rng.py` | Seeded generator tree; distribution samplers driven by spec `Distribution` objects |
 | `pools.py` | Name pools, merchant seed list, MCC-by-category map (distributions live in the spec) |
 | `world.py` | `World` state: one current-state frame per table (`insert`, `update`, `table_frame`; no history in memory) plus small cross-day state; save/load for the `day` command in slice 5 |
-| `generators/<table>.py` | One module per table: `create(world, day, rng)` (inserts) and optional `advance(world, day, rng)` (updates); registered in `generators/__init__.py` |
-| `simulate.py` | The daily loop: per table, `advance` (rows emitted as `update`) then `create` (rows emitted as `insert`) |
+| `generators/<table>.py` | One module per table: `create(world, day, rng)` (inserts), optional `advance(world, day, rng)` (updates) and optional `derive(world, day, changes)` (derived columns, no rng); registered in `generators/__init__.py` as `CREATORS`, `ADVANCERS`, `DERIVERS` |
+| `simulate.py` | The daily loop in three phases (advance + create, derive, emit); `merge_derived` keeps one row per key per batch |
 | `emit.py` | Write partitioned parquet with metadata columns, splitting at `max_rows_per_file` |
 | `corrupt.py` | Apply the `corruption` section to emitted batches |
 | `cli.py` | `validate`, `backfill`, `day` (skeleton done) |
@@ -110,7 +110,7 @@ output (row counts, distributions, null rates) in DuckDB, then review.
 | Slice | Scope | Done when |
 |---|---|---|
 | 1 ✅ | `rng.py`, `pools.py`, `merchants`, `business_entities`, `accounts` (creation only), `emit.py`, `backfill` | Parquet written per day; invariants 1, 2, 10 pass; credit_limit and signup curves look right |
-| 2 | `users`, `account_user_memberships`, account lifecycle (`advance`), `_op` change tracking and saved world state | Invariants 5 (accounts part), 6, 7 pass; status changes are emitted as `update` rows with the new full row; invariant 11 passes on real lifecycle data |
+| 2 ✅ | `users`, `account_user_memberships`, account lifecycle (`advance`), derived `users.is_active` ([ADR 0003](adr/0003-derive-cross-table-updates-at-end-of-day.md)), `_op` change tracking | Invariants 5 (accounts part), 6, 7 pass; status changes are emitted as `update` rows with the new full row; invariant 11 passes on real lifecycle data |
 | 3 | `budgets`, `cards` | Invariants 7, 8 pass |
 | 4 | `transactions` creation + pending → cleared/canceled lifecycle (uses slice 2's `advance`) | Invariants 3, 4, 9 pass; updates emitted on clearing day |
 | 5 | `world.py` save/load + `day` command | `backfill` to D then `day` D+1 equals `backfill` to D+1 |
@@ -138,6 +138,34 @@ output (row counts, distributions, null rates) in DuckDB, then review.
 - Merchants are emitted once, on `start_date`, with `created_at` up to five years earlier.
 - `backfill` writes landing files to `<out>/landing` and the clean truth to `--truth` (default
   `truth/`). It deletes the previous output for the platform in both roots first.
+
+### Slice 2 notes
+
+- The daily loop has three phases (ADR 0003): `advance` + `create` per table, then `derive`, then
+  emit. `derive` gets `changes`, a `TableChanges(inserted, updated)` per table holding today's
+  full rows (not just keys: the `users` deriver needs the memberships' `user_id`). Saved world
+  state moved to slice 5, which already owns `world.py` save/load; the one piece of new
+  cross-day state, `World.suspension_returns`, is part of what it must save.
+- Account lifecycle uses daily hazards from `accounts.params`, so the spec's final status mix is
+  an outcome, not a draw: at scale 0.2 it comes out around 10% closed, 3% suspended. An account
+  has at most one event a day (close beats suspend beats return beats credit increase). A
+  suspension returns by itself 70% of the time, after 1-30 days (queued in `suspension_returns`);
+  the rest stay suspended until the account closes. Credit increases (x1.25-2.0, rounded to
+  $1,000, capped at $250k) apply to active accounts older than 183 days.
+- Users arrive with their account (team size = Poisson(mean x band factor) + 1, band factors in
+  `users.params` keep the overall mean near 2). Emails are `first.last@<account slug>.com`, made
+  unique with a numeric suffix, no randomness. A user's home account is carried to the memberships
+  generator in `World.new_user_homes` (per-day scratch) since `users` has no account column.
+- An account's first user is its admin, which guarantees invariant 6 at creation; the other
+  roles follow the spec's distribution. The spec's 15% admin share therefore applies to everyone
+  but the first user (about half of all memberships are admins, because accounts have ~2 users).
+- Memberships are removed at ~10%/year, never the last active admin, and never in a closed
+  account: closing is not child activity, so a closed account's memberships stay as they were
+  (this keeps invariant 5). Removal is what makes `users.is_active` false, via the deriver.
+- ~0.5% of new users also join a second account that was created on an earlier day and is not
+  closed.
+- Scale 1 (as of 2026-11-01) takes about 45 s for the tables built so far, mostly writing small
+  daily files.
 
 ## Out of scope for now
 

@@ -25,7 +25,7 @@ SCALE = 0.2
 
 
 def _fake_advance(world, day, rng):
-    """On the 15th, suspend the oldest account at noon (and draw from rng).
+    """On the 15th, flip the oldest account between suspended and active at noon (draws from rng).
 
     Returns the columns in reverse order: the loop must put them back in spec order.
     """
@@ -36,7 +36,9 @@ def _fake_advance(world, day, rng):
     noon = datetime(day.year, day.month, day.day, 12, tzinfo=UTC)
     one = current.sort("created_at").head(1)
     changed = one.with_columns(
-        status=pl.lit("suspended"),
+        status=pl.when(pl.col("status") == "active")
+        .then(pl.lit("suspended"))
+        .otherwise(pl.lit("active")),
         status_changed_at=pl.lit(noon),
         updated_at=pl.lit(noon),
     )
@@ -53,7 +55,7 @@ def test_advance_emits_updates_without_changing_what_create_draws(tmp_path, monk
     updates = raw.filter(pl.col("_op") == "update")
 
     # create draws are independent of advance: the inserts are identical to the baseline run.
-    assert inserts.equals(baseline.read("accounts"))
+    assert inserts.equals(baseline.inserts("accounts"))
     # advance output is tagged as updates of existing rows, one row per changed key per batch.
     assert updates.height >= 3
     assert set(updates["id"]) <= set(inserts["id"])
@@ -74,7 +76,7 @@ def test_advance_emits_updates_without_changing_what_create_draws(tmp_path, monk
     # Final state reflects the updates, and key count is unaffected.
     final = run.final_state("accounts")
     assert final.height == inserts.height
-    assert final.filter(pl.col("id") == target)["status"].item() == "suspended"
+    assert final.filter(pl.col("id") == target)["status"].item() == history["status"][-1]
 
 
 def test_world_table_frame_keeps_latest_version_per_key():

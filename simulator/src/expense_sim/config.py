@@ -226,6 +226,38 @@ class BusinessEntityParams(_Strict):
 
 class AccountParams(_Strict):
     trade_name_shorten_rate: float = Field(ge=0, le=1)  # 'Acme Holdings, LLC' -> 'Acme'
+    # Lifecycle: daily hazards for an account that is open (active or suspended, as noted).
+    close_hazard_per_day: float = Field(ge=0, le=1)  # active|suspended -> closed (terminal)
+    suspend_hazard_per_day: float = Field(ge=0, le=1)  # active -> suspended
+    suspend_return_share: float = Field(ge=0, le=1)  # share of suspensions that end by themselves
+    suspend_return_days: NumericDistribution  # days until such a suspension ends
+    credit_increase_hazard_per_day: float = Field(ge=0, le=1)  # active accounts only
+    credit_increase_min_age_days: int = Field(ge=0)  # "older than 6 months"
+    credit_increase_factor: NumericDistribution  # new limit = old * factor, then rounded/capped
+
+    @model_validator(mode="after")
+    def _check(self) -> AccountParams:
+        if self.suspend_return_days.min is None or self.suspend_return_days.min < 1:
+            raise ValueError("suspend_return_days.min must be >= 1 (a suspension lasts a day+)")
+        if self.credit_increase_factor.min is None or self.credit_increase_factor.min <= 1:
+            raise ValueError("credit_increase_factor.min must be > 1 (limits only go up)")
+        return self
+
+
+class UserParams(_Strict):
+    # Multiplies the spec's per_parent poisson mean by the entity's employee_count_band.
+    band_factor: dict[str, float]
+
+    @model_validator(mode="after")
+    def _check(self) -> UserParams:
+        if any(f <= 0 for f in self.band_factor.values()):
+            raise ValueError("band_factor values must be > 0")
+        return self
+
+
+class MembershipParams(_Strict):
+    second_membership_rate: float = Field(ge=0, le=1)  # new users who also join another account
+    removal_hazard_per_day: float = Field(ge=0, le=1)  # per active membership of an open account
 
 
 # A table without an entry here must not set params.
@@ -233,6 +265,8 @@ TABLE_PARAMS: dict[str, type[BaseModel]] = {
     "merchants": MerchantParams,
     "business_entities": BusinessEntityParams,
     "accounts": AccountParams,
+    "users": UserParams,
+    "account_user_memberships": MembershipParams,
 }
 
 
@@ -334,6 +368,13 @@ class Platform(_Strict):
                 if target.column(ref.column).data_type != c.data_type:
                     raise ValueError(
                         f"{t.name}.{c.name} type differs from {ref.table}.{ref.column}"
+                    )
+            if isinstance(t.params, UserParams):
+                bands = set(by_name["business_entities"].column("employee_count_band").distribution)
+                if set(t.params.band_factor) != bands:
+                    raise ValueError(
+                        f"users.params.band_factor keys {sorted(t.params.band_factor)} must match "
+                        f"employee_count_band values {sorted(bands)}"
                     )
             for dep in t.dependencies:
                 if dep not in by_name:
