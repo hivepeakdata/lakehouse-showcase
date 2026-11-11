@@ -126,7 +126,7 @@ def test_update_timestamp_check_fails_on_broken_data(run):
 def test_overdue_pending_accounts_are_created_on_the_next_run():
     """A skipped day must not lose queued accounts (matters for the `day` command, slice 5)."""
     world = World.create(load_spec(), PLATFORM, date(2020, 1, 1), date(2020, 3, 1), 0.01, 42)
-    world.pending_accounts = pl.DataFrame(
+    world.pending["accounts"] = pl.DataFrame(
         {
             "business_entity_id": ["e-overdue", "e-later"],
             "base_name": ["Acme Labs", "Beta Works"],
@@ -138,7 +138,7 @@ def test_overdue_pending_accounts_are_created_on_the_next_run():
     day = date(2020, 1, 10)  # the 5th was skipped
     df = accounts.create(world, day, RunRng(42).for_key("accounts", day.toordinal()))
     assert df["business_entity_id"].to_list() == ["e-overdue"]
-    assert world.pending_accounts["business_entity_id"].to_list() == ["e-later"]
+    assert world.pending["accounts"]["business_entity_id"].to_list() == ["e-later"]
 
 
 def test_generator_constants_come_from_the_spec(cache):

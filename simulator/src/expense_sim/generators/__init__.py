@@ -32,7 +32,9 @@ import polars as pl
 from expense_sim.generators import (
     account_user_memberships,
     accounts,
+    budgets,
     business_entities,
+    cards,
     merchants,
     users,
 )
@@ -46,13 +48,17 @@ CREATORS: dict[str, Generator] = {
     "accounts": accounts.create,
     "users": users.create,
     "account_user_memberships": account_user_memberships.create,
+    "budgets": budgets.create,
+    "cards": cards.create,
 }
 
 ADVANCERS: dict[str, Generator] = {
     "accounts": accounts.advance,
     "account_user_memberships": account_user_memberships.advance,
+    "budgets": budgets.advance,
+    "cards": cards.advance,
 }
 
 Deriver = Callable[[World, date, dict[str, TableChanges]], pl.DataFrame]
 
-DERIVERS: dict[str, Deriver] = {"users": users.derive}
+DERIVERS: dict[str, Deriver] = {"users": users.derive, "cards": cards.derive}

@@ -144,6 +144,14 @@ NAME_DESCRIPTORS = [
 SECOND_ACCOUNT_TAGS = ["West", "East", "Labs", "Services", "Retail", "Ventures", "International"]
 
 
+# Budget names. An account never repeats one; once its pool is used up, a numeric suffix is added.
+BUDGET_NAMES = [
+    "Travel", "Software", "Marketing", "Office", "Meals & Entertainment", "Fleet", "Events",
+    "Recruiting", "Training", "Equipment", "Facilities", "Professional Services", "Shipping",
+    "Subscriptions", "Client Gifts", "Utilities",
+]  # fmt: skip
+
+
 @dataclass(frozen=True)
 class NamePools:
     last_names: np.ndarray  # unique surnames, used for business names and (later) users

@@ -273,7 +273,7 @@ platforms:
           # over the roles the account has that day; every account has an admin).
           owner_role_weights: {admin: 0.60, bookkeeper: 0.30, cardholder: 0.10}
           one_time_duration_days: {type: uniform, min: 7, max: 90}   # end_date - start_date
-          archive_hazard_per_day: 0.0005   # recurring budgets, ~17% archived per year
+          archive_hazard_per_day: 0.0001   # recurring budgets, ~4% archived per year
         columns:
           - {name: id, data_type: uuid, primary_key: true}
           - name: account_id
@@ -300,6 +300,7 @@ platforms:
           - "one_time budgets are archived on the day after end_date (no randomness)"
           - "recurring budgets are archived at params.archive_hazard_per_day"
           - "archiving is terminal; archived budgets are never edited again"
+          - "budgets of a closed account are left as they were: no further archiving after closed_at"
         rules:
           - "account_id's account is active when the budget is created (no budgets after closed_at or while suspended)."
           - "owner_user_id has an active membership in account_id at created_at."
@@ -322,10 +323,10 @@ platforms:
           # (renormalized over the roles the account has that day).
           cardholder_role_weights: {cardholder: 0.70, admin: 0.20, bookkeeper: 0.10}
           # Lifecycle hazards (per day). The final status mix in `status` below is an outcome.
-          freeze_hazard_per_day: 0.0002
+          freeze_hazard_per_day: 0.0008
           unfreeze_share: 0.80                          # share of freezes that end by themselves
           unfreeze_days: {type: uniform, min: 1, max: 14}
-          cancel_hazard_per_day: {virtual: 0.0012, physical: 0.0001}   # ~35% / ~4% per year
+          cancel_hazard_per_day: {virtual: 0.0002, physical: 0.00003}  # ~7% / ~1% per year
           reissue_on_expiry_share: {virtual: 0.0, physical: 1.0}       # else canceled at expiry
           expiry_years: 3
         columns:
@@ -347,8 +348,8 @@ platforms:
             notes: "reissued cards keep the type of the card they replace"
           - name: status
             data_type: string
-            distribution: {active: 0.72, frozen: 0.03, canceled: 0.25}
-            notes: "final status as of as_of_date, reached through lifecycle events and cascades (approximate target; calibrate the hazards in slice 3)"
+            distribution: {active: 0.50, frozen: 0.04, canceled: 0.46}
+            notes: "final status as of as_of_date, reached through lifecycle events and cascades (an outcome, not a draw; calibrated in slice 3). Canceled is high by construction: cascades alone (closed account, removed cardholder, archived budget, incl. every one_time budget) cancel ~25% of cards, and every virtual card is canceled at its 3-year expiry"
           - name: spend_limit
             data_type: decimal(18,2)
             nullable: true
@@ -363,7 +364,7 @@ platforms:
         lifecycle:
           - "active -> frozen at params.freeze_hazard_per_day; returns to active after params.unfreeze_days for params.unfreeze_share of freezes, the rest stay frozen until canceled"
           - "active|frozen -> canceled at params.cancel_hazard_per_day (by type); terminal"
-          - "on expiration_date the card is canceled; params.reissue_on_expiry_share of them are replaced by a new card (same account, budget, cardholder, type and spend_limit; new id, last_four and expiration_date) issued at the same moment"
+          - "on expiration_date the card is canceled; params.reissue_on_expiry_share of them are replaced by a new card (same account, budget, cardholder, type and spend_limit; new id, last_four and expiration_date) issued at the same moment, only if the account is active then (a card expiring in a suspended account is canceled without a replacement, and none is issued if the account reactivates)"
           - "cascade (derived, ADR 0004): an active or frozen card is canceled when its account closes, its cardholder's membership in the account is removed, or its budget is archived; canceled_at is the triggering event's time"
         rules:
           - "account_id = budget.account_id, and the cardholder has an active membership in that account when the card is issued."

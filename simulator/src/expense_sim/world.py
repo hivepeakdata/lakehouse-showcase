@@ -8,8 +8,8 @@ slice 5's `day` command can save these frames as they are. Row order is not mean
 updated row moves to the end.
 
 Besides the tables, the world carries small cross-day state: a counter for unique tax ids, the
-queue of accounts that will be opened later for entities that get a second account, and the
-suspended accounts that will reactivate.
+queues of accounts, budgets and cards that will be created later, the suspended accounts that
+will reactivate and the frozen cards that will thaw.
 """
 
 from __future__ import annotations
@@ -33,7 +33,10 @@ PENDING_SCHEMA = {
 }
 
 
+# Budgets and cards queued for later: one row per item still to be created for an account.
+CHILD_PENDING_SCHEMA = {"account_id": pl.String, "due_date": pl.Date}
 RETURNS_SCHEMA = {"account_id": pl.String, "return_date": pl.Date}
+UNFREEZES_SCHEMA = {"card_id": pl.String, "return_date": pl.Date}
 HOMES_SCHEMA = {"user_id": pl.String, "account_id": pl.String}
 
 
@@ -58,19 +61,32 @@ class World:
     pools: NamePools
 
     next_entity_index: int = 0
-    pending_accounts: pl.DataFrame = field(
-        default_factory=lambda: pl.DataFrame(schema=PENDING_SCHEMA)
+    # Items to create on a later day, by table: accounts (extra accounts of an entity), budgets
+    # and cards (the ones after an account's first). Cross-day state: slice 5 saves it.
+    pending: dict[str, pl.DataFrame] = field(
+        default_factory=lambda: {
+            "accounts": pl.DataFrame(schema=PENDING_SCHEMA),
+            "budgets": pl.DataFrame(schema=CHILD_PENDING_SCHEMA),
+            "cards": pl.DataFrame(schema=CHILD_PENDING_SCHEMA),
+        }
     )
     # Suspended accounts that will reactivate on their own, and when (a suspension that does not
     # return stays until the account closes). Cross-day state: slice 5 saves it with the world.
     suspension_returns: pl.DataFrame = field(
         default_factory=lambda: pl.DataFrame(schema=RETURNS_SCHEMA)
     )
+    # Frozen cards that will unfreeze on their own, and when (cross-day state, saved by slice 5).
+    card_unfreezes: pl.DataFrame = field(
+        default_factory=lambda: pl.DataFrame(schema=UNFREEZES_SCHEMA)
+    )
     # Per-day scratch, reset by the loop each day. Not saved.
     # Rows inserted on the current day, by table, for dependent creators.
     emitted: dict[str, pl.DataFrame] = field(default_factory=dict)
     # Home account of each user created today (users have no account column).
     new_user_homes: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=HOMES_SCHEMA))
+    # Cards canceled today at expiry that are replaced (full rows of the old cards, with
+    # `canceled_at` = the moment the new card is issued); `cards.create` issues the new ones.
+    card_reissues: pl.DataFrame = field(default_factory=pl.DataFrame)
     # Current state by table: the latest version of every row emitted so far.
     _current: dict[str, pl.DataFrame] = field(default_factory=dict)
 

@@ -2,7 +2,7 @@
 
 Accounts come from two sources on any day:
 - the first account of every business entity created today;
-- additional accounts whose scheduled day has arrived (queued in `world.pending_accounts`
+- additional accounts whose scheduled day has arrived (queued in `world.pending["accounts"]`
   when the entity was created, from the spec's per_parent distribution and delay_days).
 
 New accounts are all `active`. `advance` then moves open accounts through the lifecycle with
@@ -70,7 +70,7 @@ def _schedule_extra_accounts(
         },
         schema=PENDING_SCHEMA,
     )
-    world.pending_accounts = pl.concat([world.pending_accounts, pending])
+    world.pending["accounts"] = pl.concat([world.pending["accounts"], pending])
 
 
 def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
@@ -85,8 +85,8 @@ def create(world: World, day: date, rng: np.random.Generator) -> pl.DataFrame:
 
     # `<=`, not `==`: an account whose day was skipped (e.g. a missed `day` run) is not lost.
     is_due = pl.col("due_date") <= day
-    due = world.pending_accounts.filter(is_due)
-    world.pending_accounts = world.pending_accounts.filter(~is_due)
+    due = world.pending["accounts"].filter(is_due)
+    world.pending["accounts"] = world.pending["accounts"].filter(~is_due)
 
     n_first, n_due = first.height, due.height
     n = n_first + n_due

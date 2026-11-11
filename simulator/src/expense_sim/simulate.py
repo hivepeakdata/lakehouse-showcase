@@ -75,6 +75,7 @@ def run_backfill(
     for day in daterange(start, as_of):
         world.emitted = {}
         world.new_user_homes = pl.DataFrame(schema=HOMES_SCHEMA)
+        world.card_reissues = pl.DataFrame()
         changes: dict[str, TableChanges] = {}
 
         # Phase 1: lifecycle and creation. Applied to the world at once so later tables see it.
