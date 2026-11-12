@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-11
+- Revised: 2026-11-12, region changed from `us-east-1` to `us-west-2` (S3 design doc, D5)
 
 ## Context
 
@@ -32,7 +33,7 @@ a forgotten region, a leaked credential) from becoming a large bill.
    only the buckets and actions its job needs. Locally the owner assumes the same role the
    scheduler will use, so permissions are exercised before Airflow exists.
 5. **Guardrails as service control policies on the member account:** deny every region except
-   `us-east-1` (with AWS's documented exemptions for global services), deny the member account's
+   `us-west-2` (with AWS's documented exemptions for global services), deny the member account's
    root user, deny leaving the organization.
 6. **One organization CloudTrail trail** for management events, stored in the management
    account.
@@ -62,7 +63,7 @@ a forgotten region, a leaked credential) from becoming a large bill.
 
 - The owner signs in once with `aws sso login` and switches accounts by CLI profile. Terraform
   runs as admin; uploads run as the writer role.
-- Creating anything outside `us-east-1` in the member account fails. If a later phase needs a
+- Creating anything outside `us-west-2` in the member account fails. If a later phase needs a
   service available only elsewhere, the region list in `terraform/org` changes first.
 - `terraform/org` owns long-lived things (accounts, permission sets, policies, trail, budget) and
   is never destroyed. Project resources live in `terraform/lakehouse` and can be destroyed freely.

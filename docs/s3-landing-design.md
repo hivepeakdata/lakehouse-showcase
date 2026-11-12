@@ -38,7 +38,7 @@ Contracts the upload must keep:
 ## Proposed architecture
 
 ```
- laptop (later: Airflow)                         workload account, us-east-1
+ laptop (later: Airflow)                         workload account, us-west-2
  ┌───────────────────────┐   aws s3 sync          ┌────────────────────────────────────┐
  │ sim backfill / day    │ ─── landing ─────────► │ lhs-<acct>-landing   (bronze reads) │
  │  output/landing       │ ─── truth ───────────► │ lhs-<acct>-truth     (tests only)   │
@@ -131,11 +131,20 @@ network-free.**
 
 ### D5. Region
 
-**Decided (owner, 2026-11-11): `us-east-1`.** MotherDuck runs in `us-east-1` (confirm when
-creating the account), and
-reading Iceberg from another region costs cross-region transfer on every query. Snowflake and
-Databricks accounts can be created in the same region. All buckets and later compute stay in one
-region.
+**Decided (owner, 2026-11-12): `us-west-2` (Oregon).** Changed from `us-east-1` (decided
+2026-11-11) before anything regional existed, so the change cost only these docs.
+
+- The engines that read the lakehouse must sit in the same region, or every query pays
+  cross-region transfer and latency. Snowflake, Databricks and MotherDuck all offer `us-west-2`
+  (MotherDuck lists it as a Tier 1 region, same as `us-east-1`; checked 2026-11-12).
+- Prices for the services this project uses are the same in both regions.
+- `us-east-1` is AWS's oldest and busiest region and has had the most large outages; `us-west-2`
+  is one of AWS's main regions, with new services arriving early.
+- It is closer to the owner (Utah), which only matters for the console.
+- Global services (IAM, Organizations, Billing, Budgets) run from `us-east-1` behind the scenes
+  whatever region is chosen; the region SCP exempts them.
+
+All buckets and later compute stay in `us-west-2`.
 
 ### D6. Disposable infrastructure
 
@@ -220,7 +229,7 @@ LLC's address works, e.g. `aws+showcase@`).
 
 **Guardrails (SCPs on the member account):**
 
-- Deny every region except `us-east-1`, with AWS's documented exemptions for global services
+- Deny every region except `us-west-2`, with AWS's documented exemptions for global services
   (IAM, Organizations, STS, Budgets and similar). A resource forgotten in another region is a
   classic surprise bill; this makes it impossible.
 - Deny the member account's root user, and deny leaving the organization.
@@ -234,7 +243,7 @@ needs credentials to run at all. They are a one-time runbook (`docs/runbooks/aws
 written in slice 1a):
 
 1. Create the management account; MFA on root; enable IAM access to billing.
-2. Enable AWS Organizations and IAM Identity Center (in `us-east-1`).
+2. Enable AWS Organizations and IAM Identity Center (in `us-west-2`).
 3. Create your Identity Center user, the `admins` group and the `AdministratorAccess` permission
    set, and assign it on the management account, so you can sign in without root.
 
@@ -315,7 +324,7 @@ Why it gets its own bucket, with versioning, locking and no hand edits:
 ## Cost
 
 At scale 1 (about 3 GB per tree) storage is well under $1 a month at S3 Standard prices
-(about $0.023 per GB-month in `us-east-1`). A scale 0.1 backfill is about 18k PUTs for landing
+(about $0.023 per GB-month in `us-west-2`). A scale 0.1 backfill is about 18k PUTs for landing
 and truth (about $0.005 per 1,000), so well under a cent; daily runs add a few dozen. The bill
 in later phases is compute (Spark, warehouses, Kafka), not this storage.
 
@@ -333,7 +342,7 @@ payment card. 1b can't start until it is done.
 |---|---|---|
 | 1a | `docs/runbooks/aws-account-setup.md`: the manual steps, written so the owner can follow them click by click, plus `aws configure sso` for `lhs-mgmt-admin`; a second short section, used after 1b, adds the member account profiles (`lhs-showcase-admin`, `lhs-showcase-readonly`, `lhs-simulator`) | The owner has reviewed it; each step says what to click, what to record (account ids, Identity Center instance ARN and identity store id, the user and group ids) and how to check it worked |
 | owner | Follow the runbook: create the management account, root MFA, enable Organizations and Identity Center, create the user, group and admin permission set, `aws sso login` | `aws sts get-caller-identity --profile lhs-mgmt-admin` shows the Identity Center admin role, not root; the recorded ids are in the owner's `terraform.tfvars` |
-| 1b | `terraform/bootstrap` (state bucket, then its state migrated into it) and `terraform/org` (member account, `import` blocks for the runbook's resources, read-only permission set, assignments, SCPs, CloudTrail, budget) | After the runbook's second section, you sign in with SSO to both accounts as admin and read-only, root is used for nothing; creating a bucket in `us-west-2` from the member account is denied; `terraform plan` is empty for both roots right after apply, including the imported resources; the budget shows in the management account |
+| 1b | Variable names must match the owner's existing, gitignored `terraform/bootstrap/terraform.tfvars` and `terraform/org/terraform.tfvars` (commit matching `example.tfvars` with placeholders; never read real values into chat). `terraform/bootstrap` (state bucket, then its state migrated into it) and `terraform/org` (member account, `import` blocks for the runbook's resources, AWS's default SCP (deny leaving the organization and closing accounts, attached to the root by the console) and its attachment, and the hand-made budget if the owner created one in runbook step 7b, read-only permission set, assignments, SCPs, CloudTrail, budget) | After the runbook's second section, you sign in with SSO to both accounts as admin and read-only, root is used for nothing; creating a bucket in `us-west-2` from the member account is denied; `terraform plan` is empty for both roots right after apply, including the imported resources; the budget shows in the management account |
 | 2 | `terraform/lakehouse`: buckets and `lhs-simulator-writer` | `plan` is empty right after apply; an anonymous `GET` on each bucket is denied; the writer role can put to landing and can't read truth's policy or anything outside its buckets; `destroy` then `apply` gives the same bucket names |
 | 3 | `scripts/sim_run.sh` (`backfill` and `day`): state pull, run, landing and truth sync, state push | After a scale 0.1 backfill, the S3 listing equals the local tree (keys and sizes); a planted stale `part-00009.parquet` in an S3 `dt=D+1` folder is gone after rerunning `day D+1`; `day D+1` run from state pulled from S3 gives the same files as a local `day D+1`; killing the script before the state push and rerunning gives the same result |
 | 4 | Teardown drill and docs | `terraform destroy` on `lakehouse`, `apply`, backfill and upload reproduce the same keys and sizes (determinism end to end); the README explains how to bring the stack up and down |
@@ -367,7 +376,7 @@ All decided on 2026-11-11:
 - D2: truth in its own bucket, readable only by tests.
 - D3, D4: a shell script around `aws s3 sync` replaces each day's folder and pushes state last;
   the simulator stays network-free.
-- D5: `us-east-1`.
+- D5: `us-west-2` (changed from `us-east-1` on 2026-11-12, before anything regional existed).
 - D6: data buckets are disposable (`force_destroy`); the tfstate bucket is not.
 - D7: versioning off on the data buckets, on for tfstate; SSE-S3.
 - D8: a new AWS organization for the LLC with a management account and a `lakehouse-showcase`

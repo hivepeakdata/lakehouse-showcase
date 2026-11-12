@@ -62,7 +62,8 @@ then follow "Working on the simulator" below.
 - Never use the root user, and never create IAM users or access keys. People use IAM Identity
   Center profiles; workloads use roles (ADR 0009). Don't handle passwords, MFA codes or payment
   details: account creation and anything in `docs/runbooks/` is done by the owner.
-- Region is `us-east-1` only (an SCP enforces it in the member account).
+- Region is `us-west-2` only (an SCP enforces it in the member account). Global services such as
+  IAM, Organizations and Billing are served from `us-east-1` regardless; that is expected.
 - Versions: Terraform `>= 1.17` and the AWS provider pinned to a minor version (`~> X.Y`) in every
   root; commit `.terraform.lock.hcl`.
 - Every root sets `default_tags` (`project = "lakehouse-showcase"`, `managed_by = "terraform"`,
@@ -77,6 +78,15 @@ then follow "Working on the simulator" below.
   member account use `lhs-mgmt-admin` for the state backend and `lhs-showcase-admin` for the
   provider. Use the read-only profile for looking around.
 - Shell scripts: `bash` with `set -euo pipefail`, checked with `shellcheck`.
+- **AWS MCP server and AWS skills.** The `aws-mcp` server runs with `--read-only`, which leaves
+  only documentation, region-availability and skill tools; use it to check AWS docs instead of
+  relying on memory. Read account state with the AWS CLI and the read-only profile. Never use the
+  MCP or the CLI to create, change or delete resources:
+  infrastructure changes go through Terraform, with the owner's OK, as above. Where an installed
+  AWS skill's advice conflicts with this file, this file wins: sign in with the Identity Center
+  profiles (`aws sso login --sso-session lhs`), not `aws login` or access keys; write Terraform,
+  not CDK or CloudFormation; stay in `us-west-2`. The skills also describe AWS's newer
+  "projects"/AWS Settings sign-up, which this organization doesn't use.
 
 ## Commands
 
