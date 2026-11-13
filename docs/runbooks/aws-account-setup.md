@@ -321,4 +321,9 @@ None should show `:root`.
   is one of the two reasons to use root.
 - **You lost the root MFA devices:** use the backup device from step 2. Without one, use the
   "Troubleshoot MFA" link on the root sign-in page, which verifies the root email and phone.
+- **`lhs-simulator` says "The security token included in the request is invalid" after
+  `terraform/lakehouse` was destroyed and rebuilt:** the CLI cached a session for the old
+  `lhs-simulator-writer` role, and a recreated role doesn't accept old sessions even with the same
+  name. Delete the cached role sessions with `rm ~/.aws/cli/cache/*.json` (your SSO login lives in
+  `~/.aws/sso/cache` and isn't affected) and run the command again.
 - **Never fix a problem by creating an IAM user or access key.** Ask in chat instead.

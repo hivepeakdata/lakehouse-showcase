@@ -1,6 +1,6 @@
 # S3 landing design
 
-Status: all decisions made (owner, 2026-11-11; listed at the end); ready for slice 1; slice 1b built (see "As built")
+Status: all decisions made (owner, 2026-11-11; listed at the end); ready for slice 1; slices 1b and 2 built (see "As built")
 Depends on: [simulator design](simulator-design.md) (complete), ADR 0007 (daily runs from saved
 state), ADR 0008 (corruption at arrival)
 
@@ -371,12 +371,30 @@ What was applied, and where it differs from the design above.
   - No budget was made by hand (the runbook's step 7b was removed), so Terraform creates it and
     `existing_budget_name` is gone.
   - The CloudTrail bucket expires logs after a year; the design did not say.
-- **Done-when, checked 2026-11-12:** `plan` is empty for both roots right after apply; SSO sign-in
-  works as admin and read-only on the member account; an EC2 call in `us-east-1` from the member
-  account's admin role is denied by the region SCP and the same call in `us-west-2` works (the
-  slice text says a bucket in `us-west-2`; the SCP allows that region, so the test uses another
-  one). The budget and trail show in the management account. Not exercised: the SSO sign-in of
-  the management account as read-only, which isn't assigned there by design... see Open point.
+- **Done-when, checked 2026-11-12:** `plan` is empty for both roots right after apply; the
+  `lhs-showcase-admin` and `lhs-showcase-readonly` profiles sign in as the owner's Identity Center
+  user (assumed `AWSReservedSSO_*` roles, not root); `ec2 describe-vpcs` with the read-only
+  profile works in `us-west-2` and fails in `us-east-1` with an explicit deny from
+  `lhs-deny-other-regions` (a read call, so a broken guardrail couldn't create anything). Both
+  permission sets are provisioned to both accounts. The organization trail is logging and the
+  budget shows in the management account.
+
+## As built: slice 2 (2026-11-12)
+
+`terraform/lakehouse` (member account; state in the bootstrap bucket under its own key).
+
+- **Buckets:** `lhs-<showcase account id>-landing`, `-truth` and `-ops`, from one `local.zones`
+  map with `for_each`. Each has ACLs disabled (`BucketOwnerEnforced`), all four public-access
+  blocks, SSE-S3, no versioning, `force_destroy = true`, a lifecycle rule that aborts incomplete
+  multipart uploads after 7 days, and a bucket policy denying non-TLS requests.
+- **`lhs-simulator-writer`:** trusted only for the account's `AWSReservedSSO_AdministratorAccess_*`
+  roles (matched by pattern, since SSO role names carry a generated suffix). It can list, get, put
+  and delete objects in landing and truth, and in `ops` only under `state/`. It has no bucket-level
+  actions and nothing outside these three buckets.
+- **Difference from the plan:** the bucket tags first used semicolons in their values, which S3
+  rejects (tag values allow only letters, digits, spaces and `+ - = . _ : / @`). The values were
+  reworded, and `s3.tf` has a comment saying why.
+- **Done-when:** checked by the owner on 2026-11-12, including the `destroy` then `apply` drill.
 
 ## ADRs
 
