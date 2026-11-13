@@ -121,6 +121,17 @@ uv run sim backfill --scale 0.01 --as-of 2026-11-01 --out output
 ```
 
 ```bash
+cd spark                                  # Java 17: brew install openjdk@17, then
+export JAVA_HOME=/opt/homebrew/opt/openjdk@17   # (tests set this themselves)
+uv sync                                   # install (pyspark 4.1.1, the simulator for test data)
+scripts/fetch_jars.sh                     # once: cache the Iceberg jar (tests use no network)
+uv run pytest                             # all tests (~35 s; generates a small landing tree)
+uv run ruff check . && uv run ruff format .
+uv run bronze backfill --landing ../simulator/output/landing --warehouse warehouse
+uv run bronze day --date 2026-11-02 --landing ../simulator/output/landing --warehouse warehouse
+```
+
+```bash
 aws sso login --sso-session lhs           # one login covers every lhs-* profile
 cd terraform/<root>
 terraform fmt -recursive && terraform validate

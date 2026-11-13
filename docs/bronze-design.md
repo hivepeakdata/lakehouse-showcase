@@ -1,7 +1,7 @@
 # Bronze design (PySpark → Iceberg)
 
-Status: all decisions made (owner, 2026-11-13; listed at the end); ready for slice 1; nothing
-is built.
+Status: all decisions made (owner, 2026-11-13; listed at the end); slice 1 built (see "As
+built").
 Depends on: [S3 landing design](s3-landing-design.md) (complete), ADR 0008 (corruption at
 arrival), ADRs 0010-0012 (buckets, upload order, disposable infrastructure)
 
@@ -285,6 +285,52 @@ The budget alarm (`lhs-monthly-cost`, $25) stays the backstop; jobs get a timeou
 | 2 | Terraform: lakehouse bucket, `lhs_bronze`, `lhs-bronze` role, log group, job objects (code zip, entry point, spec), the three Glue jobs | `plan` empty after apply; a trivial job run logs to `/lhs/glue/bronze` and imports PyYAML (confirming both slice 2 checks in D7); the role can read landing and write only under `bronze.db/`, and can't read truth; the IAM policy names its buckets and catalog resources (no `*` on data actions) |
 | 3 | Run in AWS: upload scale 0.1 landing, bronze backfill, then `day` for the next two days (simulator upload, then bronze) | Row counts per table and `_landing_date` in bronze equal the landing files'; rerunning a day's job leaves the counts unchanged; the tables show in the Glue catalog |
 | 4 | The maintenance job (code, local test, run in AWS) and the teardown drill | After compaction, row counts and a checksum over the data columns are unchanged and the file count drops; `destroy`, `apply`, upload and backfill give the same bronze rows (data columns) as before |
+
+## As built: slice 1 (2026-11-13)
+
+`spark/` (uv project `lhs-bronze`, Python 3.13, `pyspark==4.1.1` as a dev dependency since Glue
+supplies Spark; runtime dependencies PyYAML and pyarrow).
+
+- **Modules:** `spec.py` reads tables, metadata columns and the rename from `platforms.yml`
+  with PyYAML alone (no simulator code in the job); `landing.py` lists landing files on disk or
+  S3 (pyarrow filesystems) and checks every footer, 32 at a time; `bronze.py` has `run_day` and
+  `run_backfill`; `session.py` builds a local session with an `lhs` Iceberg catalog of type
+  `hadoop`; `cli.py` runs `bronze day|backfill` locally.
+- **Every table's files are checked before any table is written**, so a schema mismatch fails
+  the run with nothing half written. An existing table whose columns differ from the spec is
+  refused (a migration is deliberate, never automatic).
+- **Write layout (not in the design):** each table is created with
+  `WRITE DISTRIBUTED BY PARTITION LOCALLY ORDERED BY _landing_date` (hash distribution by
+  partition, sorted within each task). The first scale 0.1 backfill ran out of memory: with no
+  ordering, Iceberg uses its fanout writer, one open parquet file per partition in a task, and
+  ~2,500 landing days went through few tasks. Hash distribution alone wasn't enough (still
+  fanout); `WRITE ORDERED BY` fixed it but switched the table to range distribution. With
+  partition distribution and a local sort, Iceberg uses its clustered writer: one open file at a
+  time, and one file per landing day per write.
+- **Test data differs from the plan:** a scale 0.05 landing tree from 2024-01-01 to 2024-07-10
+  (about 10 s, ~500 files), not scale 0.01. `--start` makes the world start empty, so a short
+  window at 0.01 had no accounts (only six days of merchants), and the full history at 0.01 took
+  62 s. The six-month window gives every table rows and spans the 2024-07-01 rename.
+- **Iceberg jar:** `spark/scripts/fetch_jars.sh` downloads `iceberg-spark-runtime-4.1_2.13`
+  1.11.0 from Maven Central once and checks its SHA-1, into the gitignored `spark/.jars/`.
+  Java 17 comes from Homebrew (`openjdk@17`, keg-only); tests set `JAVA_HOME` to it when unset.
+- **Done-when, checked 2026-11-13:** 24 tests pass in about 37 s (most of it the one-off
+  landing generation, Spark start-up and one shared backfill; no test call takes over 5 s):
+  - row counts per table and landing day equal landing's;
+  - `day D` twice gives the same rows (ignoring `_ingested_at` and `_run_id`), and the same rows
+    as the backfill for that day;
+  - removing a table's `dt=D` folder and rerunning `day D` leaves no rows for that table and
+    day, other tables untouched;
+  - exact duplicates and late rows are kept (late rows: as many as in landing);
+  - `transactions` has both merchant columns, null where the file lacked one, with landing's
+    null counts; null `merchant_id`s are kept;
+  - an extra, missing or retyped column, and a post-rename file under a pre-rename day, fail
+    the check; a mismatch in one table means no table is written;
+  - tables are format version 2, partitioned by `_landing_date`, with the write layout above.
+- **Scale 0.1, locally (2 cores, 1 GB heap):** a backfill of the full landing tree (9.4k files,
+  1.64M transaction rows) took 116 s; bronze row counts per table and landing day equal
+  landing's for all 8 tables; one file per table and landing day (265 MB in all, against
+  landing's 301 MB); a following `day 2026-11-03` took 6 s.
 
 ## ADRs to write
 

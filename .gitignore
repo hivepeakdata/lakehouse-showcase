@@ -40,3 +40,7 @@ tfplan
 
 # Terraform backend settings (account id in the bucket name); example.backend.hcl is committed
 backend.hcl
+
+# Iceberg jar cached by spark/scripts/fetch_jars.sh
+spark/.jars/
+spark/warehouse/
