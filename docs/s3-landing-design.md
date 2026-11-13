@@ -1,6 +1,6 @@
 # S3 landing design
 
-Status: all decisions made (owner, 2026-11-11; listed at the end); ready for slice 1
+Status: all decisions made (owner, 2026-11-11; listed at the end); ready for slice 1; slice 1b built (see "As built")
 Depends on: [simulator design](simulator-design.md) (complete), ADR 0007 (daily runs from saved
 state), ADR 0008 (corruption at arrival)
 
@@ -346,6 +346,37 @@ payment card. 1b can't start until it is done.
 | 2 | `terraform/lakehouse`: buckets and `lhs-simulator-writer` | `plan` is empty right after apply; an anonymous `GET` on each bucket is denied; the writer role can put to landing and can't read truth's policy or anything outside its buckets; `destroy` then `apply` gives the same bucket names |
 | 3 | `scripts/sim_run.sh` (`backfill` and `day`): state pull, run, landing and truth sync, state push | After a scale 0.1 backfill, the S3 listing equals the local tree (keys and sizes); a planted stale `part-00009.parquet` in an S3 `dt=D+1` folder is gone after rerunning `day D+1`; `day D+1` run from state pulled from S3 gives the same files as a local `day D+1`; killing the script before the state push and rerunning gives the same result |
 | 4 | Teardown drill and docs | `terraform destroy` on `lakehouse`, `apply`, backfill and upload reproduce the same keys and sizes (determinism end to end); the README explains how to bring the stack up and down |
+
+## As built: slice 1b (2026-11-12)
+
+What was applied, and where it differs from the design above.
+
+- **`terraform/bootstrap`:** state bucket `lhs-<management id>-tfstate` (versioned, SSE-S3, public
+  access blocked, `prevent_destroy`, TLS-only policy, noncurrent versions expire after 90 days).
+  First applied on local state, then migrated into itself. Backend settings are partial: the
+  bucket name has the account id in it, so each root reads it from a gitignored `backend.hcl`
+  (`example.backend.hcl` is committed).
+- **`terraform/org`:** adopts the organization, AWS's default SCP and its root attachment, the
+  `admins` group, the AdministratorAccess permission set (and its policy attachment) and its
+  management-account assignment with `import` blocks. Creates the `lakehouse-showcase` member
+  account (`prevent_destroy`), two SCPs on it (deny outside `us-west-2` with the documented
+  global-service exemptions; deny root user), the ReadOnlyAccess permission set, assignments of
+  both permission sets to `admins` on both accounts, an organization CloudTrail trail (multi-region
+  so IAM events are recorded; logs expire after 365 days) and the $25 `lhs-monthly-cost` budget.
+- **The default SCP covers "deny leaving the organization"**, so there is no second copy.
+- **Differences from the plan:**
+  - The Identity Center *user* is not a Terraform resource. Managing it would put the owner's
+    name and email into code or state, and access comes from the group. `user_id` stays a
+    declared variable and is unused.
+  - No budget was made by hand (the runbook's step 7b was removed), so Terraform creates it and
+    `existing_budget_name` is gone.
+  - The CloudTrail bucket expires logs after a year; the design did not say.
+- **Done-when, checked 2026-11-12:** `plan` is empty for both roots right after apply; SSO sign-in
+  works as admin and read-only on the member account; an EC2 call in `us-east-1` from the member
+  account's admin role is denied by the region SCP and the same call in `us-west-2` works (the
+  slice text says a bucket in `us-west-2`; the SCP allows that region, so the test uses another
+  one). The budget and trail show in the management account. Not exercised: the SSO sign-in of
+  the management account as read-only, which isn't assigned there by design... see Open point.
 
 ## ADRs
 
