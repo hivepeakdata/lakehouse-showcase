@@ -1,7 +1,7 @@
 # Bronze design (PySpark → Iceberg)
 
-Status: all decisions made (owner, 2026-11-13; listed at the end); slices 1 and 2 built (see
-"As built").
+Status: all decisions made (owner, 2026-11-13; listed at the end); slices 1-3 built (see "As
+built").
 Depends on: [S3 landing design](s3-landing-design.md) (complete), ADR 0008 (corruption at
 arrival), ADRs 0010-0012 (buckets, upload order, disposable infrastructure)
 
@@ -380,6 +380,48 @@ supplies Spark; runtime dependencies PyYAML and pyarrow).
     so PyYAML and pyarrow), and created the 8 bronze tables as Iceberg tables in `lhs_bronze`
     (format version 2, partitioned by `_landing_date`, hash distribution with the
     `_landing_date` sort order, every column optional), with metadata files only.
+
+## As built: slice 3 (2026-11-13)
+
+Scale 0.1 in AWS: `sim_run.sh backfill --scale 0.1 --as-of 2026-11-01`, the
+`lhs-bronze-backfill` job, then `sim_run.sh day D` and `lhs-bronze-day` for 2026-11-02 and
+2026-11-03.
+
+- **A check tool (not in the design):** `bronze check` compares rows per table and landing day,
+  bronze against landing. Landing rows come from parquet footers in S3; bronze rows from
+  Iceberg's `partitions` metadata table (per-file row counts summed by partition), so no data
+  file is read. That is exact only while there are no delete files, which holds because bronze
+  overwrites are copy-on-write; the tool checks it and fails a table that has any, rather than
+  report counts that would be too high.
+  The first version counted with a `groupBy` over the data and took over 10 minutes from the
+  laptop (it read all 2,480 transaction files from S3); the metadata version takes about 75 s.
+  Against the real tables it runs locally through `glue_session` (the Glue catalog and
+  S3FileIO, the job's settings) with the read-only profile's exported credentials, which needs
+  a second cached jar, `iceberg-aws-bundle` 1.11.0 (`fetch_jars.sh` fetches both). Tests
+  check it against a local backfill, that it flags a day off by one row, and that it fails a
+  missing table and a table with delete files.
+- **Runs (Glue 6.0, G.1X):**
+
+  | Run | Workers | Time | DPU-seconds |
+  |---|---|---|---|
+  | backfill (to 2026-11-01) | 4 | 523 s | 2,095 |
+  | day 2026-11-02 | 2 | 120 s | 240 |
+  | day 2026-11-03 | 2 | 94 s | 189 |
+  | day 2026-11-03, rerun | 2 | 94 s | about 190 |
+
+  The backfill was slower on Glue than the same backfill on the laptop (116 s on local files):
+  it reads ~9.4k small files from S3 and checks their footers first. Not investigated yet; the
+  day runs are dominated by start-up.
+- **Done-when, checked 2026-11-13:**
+  - After the backfill, and again after each day, `bronze check` matched landing for all 8
+    tables on every landing day (end state: `transactions` 1,636,005 rows over 2,482 landing
+    days, the same total as the local scale 0.1 run in slice 1).
+  - Rerunning `day 2026-11-03` committed a new snapshot (the table's metadata moved from
+    version 5 to 6) and left every count unchanged.
+  - The 8 tables are in the Glue catalog as Iceberg tables under `warehouse/lhs_bronze.db/`.
+- **Gotcha, again:** `terraform apply` recreated `lhs-simulator-writer`, so the CLI's cached
+  session for the old role had to be deleted before the upload (as in the landing slice 4
+  drill; the README describes it).
 
 ## ADRs to write
 

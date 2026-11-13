@@ -1,7 +1,11 @@
-"""A local SparkSession with an Iceberg catalog in a directory, for development and tests.
+"""Local SparkSessions with an Iceberg catalog named `lhs`.
 
-On Glue the entry-point script builds the session and points the same catalog name at the Glue
-Data Catalog (slice 2); the job code doesn't change (ADR 0013).
+- `local_session`: the catalog is a directory (development and tests).
+- `glue_session`: the catalog is the real Glue Data Catalog, read from the laptop with whatever
+  AWS credentials are in the environment (use the read-only profile), for `bronze check`.
+
+On Glue the job's `--conf` configures the same catalog name; the job code doesn't change
+(ADR 0013).
 """
 
 from __future__ import annotations
@@ -15,13 +19,18 @@ from lhs_bronze.bronze import DATABASE
 CATALOG = "lhs"
 JAR_DIR = Path(__file__).resolve().parents[2] / ".jars"
 ICEBERG_JAR = "iceberg-spark-runtime-4.1_2.13-1.11.0.jar"
+AWS_BUNDLE_JAR = "iceberg-aws-bundle-1.11.0.jar"
 
 
-def iceberg_jar() -> Path:
-    jar = JAR_DIR / ICEBERG_JAR
+def _jar(name: str) -> Path:
+    jar = JAR_DIR / name
     if not jar.is_file():
         raise FileNotFoundError(f"{jar} not found; run spark/scripts/fetch_jars.sh once")
     return jar
+
+
+def iceberg_jar() -> Path:
+    return _jar(ICEBERG_JAR)
 
 
 def local_session(warehouse: str | Path, app_name: str = "lhs-bronze-local") -> SparkSession:
@@ -45,3 +54,29 @@ def local_session(warehouse: str | Path, app_name: str = "lhs-bronze-local") -> 
     # On Glue, Terraform creates the database and the job role can't; locally we create it.
     spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {CATALOG}.{DATABASE}")
     return spark
+
+
+def glue_session(warehouse: str, app_name: str = "lhs-bronze-check") -> SparkSession:
+    """A single-machine session whose `lhs` catalog is the Glue Data Catalog, with data read
+    through S3FileIO, the same settings the Glue jobs use (terraform/lakehouse/glue.tf). AWS
+    credentials and the region come from the environment (AWS_REGION and exported credentials)."""
+    jars = ",".join(str(j) for j in (_jar(ICEBERG_JAR), _jar(AWS_BUNDLE_JAR)))
+    return (
+        SparkSession.builder.master("local[2]")
+        .appName(app_name)
+        .config("spark.jars", jars)
+        .config(
+            "spark.sql.extensions",
+            "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
+        )
+        .config(f"spark.sql.catalog.{CATALOG}", "org.apache.iceberg.spark.SparkCatalog")
+        .config(
+            f"spark.sql.catalog.{CATALOG}.catalog-impl", "org.apache.iceberg.aws.glue.GlueCatalog"
+        )
+        .config(f"spark.sql.catalog.{CATALOG}.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
+        .config(f"spark.sql.catalog.{CATALOG}.warehouse", warehouse)
+        .config("spark.sql.session.timeZone", "UTC")
+        .config("spark.sql.shuffle.partitions", "4")
+        .config("spark.ui.enabled", "false")
+        .getOrCreate()
+    )

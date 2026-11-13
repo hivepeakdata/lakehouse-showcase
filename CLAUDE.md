@@ -129,6 +129,10 @@ uv run pytest                             # all tests (~35 s; generates a small 
 uv run ruff check . && uv run ruff format .
 uv run bronze backfill --landing ../simulator/output/landing --warehouse warehouse
 uv run bronze day --date 2026-11-02 --landing ../simulator/output/landing --warehouse warehouse
+# rows per table and landing day, real bronze tables (Glue) vs S3 landing, read-only credentials:
+eval "$(aws configure export-credentials --profile lhs-showcase-readonly --format env)"
+uv run bronze check --region us-west-2 --landing s3://lhs-<acct>-landing \
+    --warehouse s3://lhs-<acct>-lakehouse/warehouse
 ```
 
 ```bash

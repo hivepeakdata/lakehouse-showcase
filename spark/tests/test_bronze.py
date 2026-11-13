@@ -171,3 +171,39 @@ def test_schema_mismatch_fails_the_run_before_writing(spark, catalog, landing_co
         # users comes after merchants and accounts in the spec, so a check-as-you-go run would
         # have created those tables before failing.
         assert not spark.catalog.tableExists(table_ident(catalog, name)), name
+
+
+def test_check_agrees_with_landing_and_spots_a_day_off_by_one_row(
+    spark, backfilled, landing_root, spec
+):
+    from lhs_bronze.check import compare
+
+    landing = Landing.open(landing_root, PLATFORM)
+    results = compare(spark, backfilled, landing, spec)
+    assert all(r.ok for r in results), [r.table for r in results if not r.ok]
+    tx = next(r for r in results if r.table == "transactions")
+    tx.bronze[DAY] -= 1  # as if bronze had lost a row that day
+    assert tx.mismatched_days == [DAY]
+
+
+def test_check_fails_a_missing_table(spark, catalog, landing_root, spec):
+    from lhs_bronze.check import compare
+
+    results = compare(spark, catalog, Landing.open(landing_root, PLATFORM), spec)
+    assert all(r.problem == "table missing" and not r.ok for r in results)
+
+
+def test_check_refuses_to_count_a_table_with_delete_files(spark, catalog):
+    from lhs_bronze.check import Uncountable, bronze_rows
+
+    ident = table_ident(catalog, "with_deletes")
+    spark.sql(
+        f"CREATE TABLE {ident} (id BIGINT, _landing_date DATE) USING iceberg "
+        "PARTITIONED BY (_landing_date) "
+        "TBLPROPERTIES ('format-version'='2', 'write.delete.mode'='merge-on-read')"
+    )
+    spark.sql(f"INSERT INTO {ident} VALUES (1, DATE '2026-11-02'), (2, DATE '2026-11-02')")
+    assert bronze_rows(spark, catalog, "with_deletes") == Counter({date(2026, 11, 2): 2})
+    spark.sql(f"DELETE FROM {ident} WHERE id = 1")  # a position delete file, not a rewrite
+    with pytest.raises(Uncountable, match="delete record"):
+        bronze_rows(spark, catalog, "with_deletes")
