@@ -421,6 +421,24 @@ What was applied, and where it differs from the design above.
     snapshot.
 - S3 now holds this scale 0.1 data (regenerable, ADR 0012).
 
+## As built: slice 4 (2026-11-12)
+
+The teardown drill, plus a README section on bringing the stack up and down.
+
+- **Drill:** recorded every key and size in landing, truth and ops; `terraform destroy` on
+  `lakehouse` (20 resources; all three buckets then returned 404); `terraform apply` of a saved
+  plan (20 added; a fresh `plan` was empty); then `sim_run.sh backfill --scale 0.1 --as-of
+  2026-11-01`, `day 2026-11-02` and `day 2026-11-03`, the same runs that had filled the buckets
+  (about 6 minutes in all).
+- **Done-when, checked 2026-11-12:** the listings after the rebuild are identical to the ones
+  before the destroy, keys and sizes: landing 9,368 objects, truth 9,340, ops 78 (three state
+  snapshots of 26 files). Bucket names came back the same, since they are built from the account
+  id.
+- **Gotcha:** the first upload after the rebuild failed at `sts get-caller-identity` with
+  `InvalidClientTokenId`. The CLI had cached a session for the old `lhs-simulator-writer`, and a
+  role recreated under the same name has a new unique id, so the old sessions stop working.
+  Deleting that role's file in `~/.aws/cli/cache` fixed it; the README says so.
+
 ## ADRs
 
 - [0009](adr/0009-management-and-workload-accounts-with-identity-center.md): A management account
