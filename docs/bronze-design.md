@@ -417,6 +417,7 @@ Scale 0.1 in AWS: `sim_run.sh backfill --scale 0.1 --as-of 2026-11-01`, the
   | day 2026-11-02 | 2 | 120 s | 240 |
   | day 2026-11-03 | 2 | 94 s | 189 |
   | day 2026-11-03, rerun | 2 | 94 s | about 190 |
+  | day 2026-11-03, rerun with the commit guard | 2 | 103 s | 206 |
 
   The backfill was slower on Glue than the same backfill on the laptop (116 s on local files):
   it reads ~9.4k small files from S3 and checks their footers first. Not investigated yet; the
@@ -428,6 +429,9 @@ Scale 0.1 in AWS: `sim_run.sh backfill --scale 0.1 --as-of 2026-11-01`, the
   - Rerunning `day 2026-11-03` committed a new snapshot (the table's metadata moved from
     version 5 to 6) and left every count unchanged.
   - The 8 tables are in the Glue catalog as Iceberg tables under `warehouse/lhs_bronze.db/`.
+  - After the commit guard was deployed (ADR 0014, item 8), a further rerun of `day 2026-11-03`
+    on Glue committed (metadata version 6 to 7) and `bronze check` still matched landing for
+    all 8 tables, so serializable validation doesn't block a normal rerun.
 - **Gotcha, again:** `terraform apply` recreated `lhs-simulator-writer`, so the CLI's cached
   session for the old role had to be deleted before the upload (as in the landing slice 4
   drill; the README describes it).
