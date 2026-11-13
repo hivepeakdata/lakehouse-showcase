@@ -1,0 +1,320 @@
+# Bronze design (PySpark → Iceberg)
+
+Status: all decisions made (owner, 2026-11-13; listed at the end); ready for slice 1; nothing
+is built.
+Depends on: [S3 landing design](s3-landing-design.md) (complete), ADR 0008 (corruption at
+arrival), ADRs 0010-0012 (buckets, upload order, disposable infrastructure)
+
+## Purpose
+
+Turn the landing files into Iceberg tables that keep every row exactly as it arrived, with a
+record of where and when it came from. Bronze is the pipeline's memory: silver can be rebuilt
+from it at any time, so bronze never cleans, deduplicates or interprets.
+
+This phase adds the Iceberg warehouse bucket, the Glue database, the bronze job and its role. It
+does not build silver or gold (dbt), Airflow, or engine access for Snowflake, Databricks and
+MotherDuck; it is written so each of those can be added without changing bronze.
+
+## What exists today
+
+- Landing: `s3://lhs-<acct>-landing/expense_product/<table>/dt=YYYY-MM-DD/part-NNNNN.parquet`
+  for 8 tables (merchants, business_entities, accounts, users, account_user_memberships,
+  budgets, cards, transactions). At scale 0.1 to 2026-11-01: ~9.4k files, 301 MB, 1.63M
+  transaction rows. Files are small (transactions average ~100 KiB, one file per day).
+- Every row carries `_op` (`insert`/`update`), `_extracted_at` and `_batch_id`.
+- What bronze has to survive (ADR 0008): updates before their inserts, rows whose parents
+  haven't landed, exact duplicates within and across days, late rows under the arrival day's
+  `dt=`, nulls and whitespace/case noise, and `transactions.merchant_name` renamed to
+  `merchant_descriptor` in files from 2024-07-01.
+- `scripts/sim_run.sh day D` replaces only the `dt=D` folder of each table and runs before any
+  reader (ADR 0011), so a landing day is complete and final once the upload step succeeds, and a
+  rerun of day D can replace it.
+
+## Proposed architecture
+
+```
+  lhs-<acct>-landing                 bronze job (D1)                 lhs-<acct>-lakehouse
+  expense_product/<table>/dt=D/  ──► read one day (or all, for  ──► warehouse/bronze.db/<table>/
+                                     the backfill), add lineage,     Iceberg data + metadata
+                                     overwrite partition D            │
+                                         │                            │
+                                         └── Glue Data Catalog ◄──────┘
+                                             database lhs_bronze, one table per landing table
+```
+
+One bronze table per landing table, same name, in a Glue database `lhs_bronze` (silver and gold
+get `lhs_silver` and `lhs_gold` later). Data and metadata live under
+`s3://lhs-<acct>-lakehouse/warehouse/`.
+
+## Decisions
+
+### D1. Where Spark runs
+
+| Option | For | Against |
+|---|---|---|
+| **A. AWS Glue jobs (Glue 6.0: Spark 4.1, Python 3.13, Iceberg 1.11)** | Serverless, nothing to start or stop; Iceberg and the Glue catalog built in (`--datalake-formats iceberg`); billed per second while the job runs; a Terraform resource (`aws_glue_job`) and an Airflow operator | Glue-specific job arguments; slower start than a running cluster; local runs need the Glue Docker image or plain PySpark |
+| B. EMR Serverless | Plain open-source Spark, more knobs (worker sizes, pre-initialised capacity); per-second billing, 1-minute minimum | An application to manage as well as jobs; Iceberg jars and catalog settings are yours to wire |
+| C. PySpark on the laptop, writing to S3 | Free compute, fastest loop | Not "on AWS"; Airflow in AWS couldn't run it; credentials and jars on a laptop |
+| D. Databricks jobs | Strong Spark story | A second platform to pay for before the engine-access phase; bronze would no longer be engine-neutral |
+
+**Decided (owner, 2026-11-13): A, Glue 6.0, and the same job code runs under plain local
+PySpark for development and tests.** The job is a small Python package with no Glue-only APIs
+(`awsglue` contexts, DynamicFrames): it takes a `SparkSession` and a date. Glue only supplies
+the session and the catalog. That keeps an exit to EMR Serverless open (one entry-point file),
+and tests stay local and network-free. ADR 0013.
+
+- **Local versions match Glue 6.0:** `pyspark` 4.1 on Python 3.13, with the Iceberg 1.11 Spark
+  runtime, so local tests exercise the same engine as the cloud run.
+- **Spark 4 turns ANSI SQL mode on by default:** a bad cast fails instead of returning null.
+  Bronze barely casts; silver will have to cast deliberately.
+- **Fallback:** if slice 1 hits a Spark 4.1 or Iceberg 1.11 problem, Glue 5.1 (Spark 3.5,
+  Python 3.11, Iceberg 1.10) costs a version pin, not a rewrite.
+- EMR Serverless was the close second: plain open-source Spark and finer worker sizes, but an
+  application to manage, and job runs that are API calls rather than Terraform resources.
+
+### D2. Catalog and table storage
+
+- **A. Glue Data Catalog + a general-purpose bucket (the plan so far).** Widest engine support:
+  Snowflake, Databricks and DuckDB/MotherDuck all read Glue-catalogued Iceberg (directly or via
+  the Glue Iceberg REST endpoint), and so do the candidate dbt engines (Athena, Glue, Spark).
+  Maintenance (compaction, snapshot expiry, orphan files) is ours to run.
+- **B. S3 Tables (table buckets).** Checked against the AWS docs on 2026-11-13:
+  - AWS runs maintenance: compaction (target 512 MB by default), snapshot expiry (keep at least
+    1, expire after 120 hours by default) and unreferenced-file removal (after 3 days).
+  - IAM can name individual tables (`s3tables:*` actions on table ARNs).
+  - Object access is limited to `GetObject`, `HeadObject`, `PutObject` and multipart uploads:
+    no `ListObjects` or `DeleteObject`, so the Iceberg files can't be browsed with `aws s3 ls`.
+  - Athena and the Glue catalog see table buckets only after the per-region analytics
+    integration, which creates the `S3TablesRoleForLakeFormation` service role, registers every
+    table bucket in the region as a Lake Formation data location and adds an `s3tablescatalog`
+    to the Glue catalog. Access can then be granted with IAM; done from code, its steps are
+    ours to script.
+  - A table bucket can't be deleted until all its namespaces and tables are. Spark creates the
+    tables, not Terraform, so `terraform destroy` would need a cleanup step first.
+
+**Decided (owner, 2026-11-13): A**, as the landing design anticipated.
+
+- **Teardown stays one command.** ADR 0012 relies on `destroy` and `apply` being complete and
+  cheap; `force_destroy` on a general-purpose bucket does that (shown in the landing slice 4
+  drill). A table bucket would need a pre-destroy script, plus Terraform for the region-wide
+  analytics integration.
+- **dbt's engine stays open.** Every candidate reads Glue-catalogued Iceberg in a plain bucket.
+- **Maintenance is worth showing.** Compaction and snapshot expiry are the Iceberg questions
+  interviewers ask; slice 4 runs them and measures the file count before and after.
+- **The files can be shown.** `aws s3 ls` on a table's prefix shows Iceberg's metadata,
+  manifests and data files.
+- **What B would have given:** IAM per table, which would make the engine-access roles neater.
+  Managed maintenance turned out not to be B's alone: the Glue Data Catalog runs the same
+  optimizers (compaction, snapshot retention, orphan file deletion) for Iceberg tables in a
+  general-purpose bucket, per table or catalog-wide (checked 2026-11-13; see D6). Reason to
+  revisit: the engine-access phase needing per-table grants. Moving means rewriting the tables,
+  which can always be rebuilt from landing.
+
+### D3. What a bronze row looks like
+
+**Decided (owner, 2026-11-13).**
+
+- **Every landing column, with the landing types, unchanged:** no trimming, no casing, no type
+  fixes, no deduplication. Landing parquet is already typed (ids as strings, money as
+  `decimal(18,2)`, timestamps as UTC microseconds, `transaction_date` as a date), and the
+  corruptions damage values within their type, so nothing forces strings. D5 makes a type change
+  fail the run on purpose.
+- **Alternative: every column as a string**, a common bronze pattern that survives any upstream
+  type change. It would move all casting into silver, where Spark 4's ANSI mode makes a bad cast
+  fail anyway, and this source doesn't change types.
+- **Lineage columns added by the job:**
+  - `_landing_date` (date, from the `dt=` folder): the day the row arrived. Not the event date:
+    late rows (ADR 0008) arrive days after `created_at`.
+  - `_source_file` (string, the S3 key, from `input_file_name()`).
+  - `_ingested_at` (timestamp, when the bronze run wrote it).
+  - `_run_id` (string, the Glue job run id; `local` in tests), so "which run wrote these rows?"
+    is one query.
+  - `_ingested_at` and `_run_id` describe the pipeline run, not the data, and are the only
+    columns not reproducible from the seed. Comparisons (reruns, the teardown drill) leave them
+    out.
+- **The rename keeps both columns.** `transactions` gets `merchant_name` and
+  `merchant_descriptor`, each null where the file didn't have it. Silver coalesces them. The
+  alternative, renaming in bronze, would be the first interpretation of the data in bronze and
+  would hide the date of the upstream change; keeping both means bronze answers "what did
+  upstream send?"
+
+### D4. Partitioning and idempotent reruns
+
+**Decided (owner, 2026-11-13).**
+
+- **Partition every bronze table by `_landing_date`** (identity transform), including the
+  sparse ones: tables land only on days they changed (scale 0.1: `transactions` on 2,482 days,
+  `accounts` 1,100, `merchants` 6). A daily partition is exactly the unit of a rerun, so an
+  overwrite touches only that day's files. Monthly partitions for small tables would make each
+  daily rerun rewrite a month of files and add a second rule; the small files are what the
+  slice 4 maintenance job compacts.
+- **A daily run replaces day D by condition:**
+  `df.writeTo(t).overwrite(col("_landing_date") == D)`. Iceberg deletes every row of day D and
+  adds the new rows in one commit, even when there are no new rows. **The job runs this for
+  every table, whether or not the table has a `dt=D` folder.** This mirrors ADR 0011 (landing
+  replaces the `dt=D` folder, and `sim_run.sh` empties an S3 `dt=D` prefix the rerun no longer
+  writes), so rerunning day D gives the same rows, never twice the rows and never stale ones.
+- **Not `overwritePartitions()`**, which the first draft proposed: it replaces only the
+  partitions present in the new rows, so a rerun that leaves a table with no rows for day D
+  would keep the old rows. Given how many days most tables skip, that case is common.
+- **The backfill replaces each whole table:** `overwrite(lit(True))`, one commit per table,
+  mirroring `sim backfill` wiping everything. Not `createOrReplace()`, which starts a new table
+  history and drops the old snapshots (and time travel to them).
+- **Downstream tracks progress by `_landing_date`, not by snapshot.** An overwrite commit is not
+  an append, and Iceberg's incremental reads (changes between two snapshot ids) handle append
+  snapshots only. Silver keeps a `_landing_date` watermark and reads the days after it, which
+  also picks up late rows naturally.
+- **One run at a time.** Concurrent commits to one table would make Iceberg reject one of them
+  (no corruption, but a failed run); Airflow will run with `max_active_runs=1`, the same rule as
+  `sim_run.sh`.
+- **Alternatives:** plain `append` (a rerun doubles the day; bronze would then need its own
+  dedupe, which is silver's job); `MERGE` on a row hash (an expensive way to get what an
+  overwrite gives for free, and it would silently drop the exact duplicates ADR 0008 put there
+  on purpose); event-date partitioning (`days(created_at)`), which suits queries by business
+  date: silver's concern, not bronze's.
+- [ADR 0014](adr/0014-bronze-is-raw-partitioned-by-landing-day-and-replaced-per-day.md) covers
+  D3 and D4.
+
+### D5. Schema: from the spec, and strict
+
+**Decided (owner, 2026-11-13).**
+
+- **One copy of the spec.** Terraform uploads the repo's `simulator/config/platforms.yml` to
+  `s3://lhs-<acct>-ops/jobs/`, and the job takes its path as an argument; local tests read the
+  repo file. A spec change shows in `terraform plan` (the object's checksum changes).
+- **Strict per file and landing day:** a file's columns must match the spec's for that table on
+  its landing day exactly: names and types, data and metadata columns. `transactions` files
+  before 2024-07-01 must have `merchant_name`, files from then on `merchant_descriptor` (the
+  simulator applies the rename by arrival day, ADR 0008). An extra column, a missing column or
+  a different type fails the run. The check reads parquet footers only, so it is cheap even for
+  the backfill's ~9.4k files.
+- **No non-null constraints in bronze.** Every bronze column is optional: the simulator injects
+  nulls on purpose, even into columns that are keys in the spec. Silver enforces non-null;
+  otherwise bronze would reject exactly the rows silver exists to fix.
+- **Schema changes happen through the spec:** a spec change, a commit and an ADR, never a
+  silent table change. That is the "data contract" story of phase 3, early.
+- **Alternative:** Iceberg schema evolution on write (`mergeSchema`). More forgiving, but an
+  upstream surprise would quietly change every downstream table.
+
+### D6. Backfill, maintenance and table format
+
+**Decided (owner, 2026-11-13).**
+
+- **Backfill is one bulk run** over all of landing (~2,500 landing days per table from 2020),
+  one commit per table (`overwrite(lit(True))`, D4), then daily runs. One job run per historical
+  day would be ~20k tiny Spark jobs.
+- **Iceberg format version 2, set explicitly** on every table (v3 is new in Glue 6.0; stay on v2
+  until each query engine is confirmed to read v3), zstd parquet, target file size left at the
+  default.
+- **Our own maintenance job**, `lhs-bronze-maintenance` (a third Glue job, same code package),
+  running Iceberg's procedures:
+  - `rewrite_data_files` on partitions older than 7 days (landing files are ~100 KiB, and
+    daily partitions stay small in bronze too);
+  - `expire_snapshots` older than 7 days, so a week of time travel remains (snapshot expiry
+    also bounds the lakehouse bucket's size, which ADR 0012 relies on with S3 versioning off);
+  - `remove_orphan_files` older than 3 days, so it never deletes a file a running job is still
+    writing.
+  It runs after the backfill and then monthly (from Airflow later).
+- **Why not Glue's managed table optimizers** (the same three operations, run by AWS): they are
+  configured per table, and the tables exist only after the first job run, so the set-up would
+  sit outside Terraform (or catalog-wide through `UpdateCatalog`). Their timing is AWS's, which
+  makes the teardown drill's before/after measurement unreliable. Our own job keeps everything
+  in Terraform and gives measurable results; it is also what interviewers ask about. In
+  production, managed optimizers are the choice to switch to.
+
+### D7. IAM, logging and shipping the code
+
+**Decided (owner, 2026-11-13).**
+
+- **`lhs-bronze` role**, trusted by `glue.amazonaws.com` with an `aws:SourceAccount` condition
+  (whether Glue also supports `aws:SourceArn` for job roles is checked in slice 2). It is used
+  by all three bronze jobs and can:
+  - landing: `GetObject`, and `ListBucket` limited to the `expense_product/` prefix;
+  - lakehouse: get, put and delete objects under `warehouse/bronze.db/`, with a matching
+    `ListBucket` (delete is needed by snapshot expiry and orphan file removal);
+  - ops: `GetObject` under `jobs/`;
+  - Glue catalog: `GetDatabase` and get, create, update and delete table, on the catalog,
+    `lhs_bronze` and `lhs_bronze/*` only;
+  - CloudWatch Logs: write to its own log group only.
+  - Nothing on truth (ADR 0010).
+- **A log group owned by Terraform:** `/lhs/glue/bronze`, 14-day retention, set on each job with
+  `--continuous-log-logGroup`. Glue's default groups (`/aws-glue/jobs/logs-v2`,
+  `/aws-glue/jobs/output`) aren't created by Terraform, so they would survive every `destroy`
+  and keep logs forever. The AWS page found for this parameter covers Glue 4.0 and earlier;
+  slice 2 confirms it on Glue 6.0.
+- **Code:** `spark/` as a uv project like the simulator (`src/lhs_bronze/`, `tests/`).
+  Terraform zips `spark/src/lhs_bronze` itself (an `archive_file` data source), uploads the zip
+  and a short entry-point script to `s3://lhs-<acct>-ops/jobs/`, and passes the zip with
+  `--extra-py-files`. A wheel would need a build step before every `apply`, and the wheel isn't
+  in git, so `apply` from a fresh checkout would fail; the zip keeps `apply` alone sufficient
+  (ADR 0012). The one dependency is PyYAML, for the spec: slice 2 checks that Glue 6.0 ships it,
+  else `--additional-python-modules pyyaml`.
+- **Tests:** local PySpark with a Hadoop-type Iceberg catalog in a temp directory, against a
+  scale 0.01 landing tree. The Iceberg Spark runtime jar must not be downloaded during tests
+  (CLAUDE.md: no network), so it is fetched once by a setup command and cached; to be settled
+  in slice 1.
+
+## Terraform
+
+All in `terraform/lakehouse` (disposable, ADR 0012):
+
+- `lhs-<acct>-lakehouse` bucket from the same `local.zones` map (same settings as landing:
+  SSE-S3, no versioning, `force_destroy`, TLS-only policy).
+- `aws_glue_catalog_database.bronze` (`lhs_bronze`). Tables are created by the job, not by
+  Terraform: Iceberg owns their metadata, and Terraform would fight every commit.
+- `lhs-bronze` role and policy, the `/lhs/glue/bronze` log group (14 days), the code zip (from
+  `archive_file`), the entry-point script and `platforms.yml` as objects under `ops/jobs/`, and
+  three `aws_glue_job`s: `lhs-bronze-day`, `lhs-bronze-backfill` and `lhs-bronze-maintenance`
+  (same code, different arguments, worker counts and timeouts).
+- `destroy` takes the Glue tables with the database. A rebuild is `apply`, the simulator upload,
+  then the bronze backfill.
+
+## Cost
+
+Glue bills per DPU-hour, per second, with a minimum per run (check the current Glue 6.0 price
+before slice 3; it was cut 30% from earlier versions). A daily run at scale 0.1 is about a minute
+of the smallest worker setup: cents per day. The backfill at scale 0.1 is a few minutes; at
+scale 1, perhaps tens of minutes. Glue Data Catalog storage is free under a million objects.
+The budget alarm (`lhs-monthly-cost`, $25) stays the backstop; jobs get a timeout.
+
+## Build slices
+
+| Slice | Scope | Done when |
+|---|---|---|
+| 1 | `spark/` project: the bronze job (day and backfill) running under local PySpark against a local landing tree and a local Iceberg catalog; tests | For a scale 0.01 landing tree: row counts per table and day equal landing's; `day D` run twice gives the same rows (ignoring `_ingested_at` and `_run_id`); rerunning `day D` after its landing folder for a table is removed leaves no rows for that table and day; duplicates and late rows are kept; `transactions` has both merchant columns with the right nulls; an unexpected, missing or retyped column fails the run, and a `transactions` file with the wrong merchant column for its landing day fails it too; null keys are kept; tests pass with no network |
+| 2 | Terraform: lakehouse bucket, `lhs_bronze`, `lhs-bronze` role, log group, job objects (code zip, entry point, spec), the three Glue jobs | `plan` empty after apply; a trivial job run logs to `/lhs/glue/bronze` and imports PyYAML (confirming both slice 2 checks in D7); the role can read landing and write only under `bronze.db/`, and can't read truth; the IAM policy names its buckets and catalog resources (no `*` on data actions) |
+| 3 | Run in AWS: upload scale 0.1 landing, bronze backfill, then `day` for the next two days (simulator upload, then bronze) | Row counts per table and `_landing_date` in bronze equal the landing files'; rerunning a day's job leaves the counts unchanged; the tables show in the Glue catalog |
+| 4 | The maintenance job (code, local test, run in AWS) and the teardown drill | After compaction, row counts and a checksum over the data columns are unchanged and the file count drops; `destroy`, `apply`, upload and backfill give the same bronze rows (data columns) as before |
+
+## ADRs to write
+
+- [0013](adr/0013-bronze-runs-as-glue-jobs-with-engine-neutral-pyspark.md): Bronze runs as
+  Glue 6.0 jobs, with engine-neutral PySpark code (D1). Written.
+- [0014](adr/0014-bronze-is-raw-partitioned-by-landing-day-and-replaced-per-day.md): Bronze is
+  raw, partitioned by landing day and replaced per day (D3, D4). Written.
+
+## Out of scope for this phase
+
+- Silver, gold and dbt; Airflow (the jobs take a date, so a DAG can call them after the upload).
+- Read access for Snowflake, Databricks and MotherDuck, and Lake Formation.
+- Streaming ingestion (phase 2).
+- Scale 1 and above; slice 3 runs at scale 0.1.
+
+## Decisions for the owner
+
+All decided on 2026-11-13:
+
+- D1 (2026-11-13): Glue 6.0 jobs, with code that also runs under plain local PySpark 4.1.
+- D2 (2026-11-13): Glue Data Catalog and a general-purpose lakehouse bucket, not S3 Tables.
+- D3 (2026-11-13): landing columns and types unchanged; lineage columns `_landing_date`,
+  `_source_file`, `_ingested_at`, `_run_id`; both merchant columns kept.
+- D4 (2026-11-13): partition by `_landing_date`; daily runs overwrite `_landing_date = D` for
+  every table; the backfill overwrites whole tables; silver tracks a landing-date watermark.
+- D5 (2026-11-13): schema from `platforms.yml` (uploaded by Terraform, passed as a path);
+  exact match per file and landing day, checked from footers; all columns optional; no schema
+  evolution on write.
+- D6 (2026-11-13): one bulk backfill; Iceberg format version 2; our own maintenance job after
+  the backfill and monthly (7 days of snapshots, orphans older than 3 days, compaction of
+  partitions older than 7 days); Glue's managed optimizers noted as the production alternative.
+- D7 (2026-11-13): one `lhs-bronze` role (no truth); a Terraform-owned log group with 14-day
+  retention; code shipped as a Terraform-built zip, not a wheel.

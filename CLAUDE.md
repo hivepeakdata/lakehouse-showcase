@@ -14,21 +14,25 @@ simulator/        Python data simulator (uv project), complete
   config/platforms.yml   the spec: tables, columns, volumes, distributions (source of truth)
   src/expense_sim/       package
   tests/                 spec tests + invariant tests
-terraform/        AWS infrastructure  ← current focus (S3 landing phase)
+terraform/        AWS infrastructure (S3 landing phase complete; bronze adds to lakehouse/)
   bootstrap/             management account: the Terraform state bucket. Never destroyed.
   org/                   management account: member account, Identity Center, SCPs, CloudTrail,
                          budget. Never destroyed.
-  lakehouse/             member account: buckets and workload roles. Destroyed after demos.
+  lakehouse/             member account: buckets, workload roles, (bronze) Glue database and
+                         jobs. Destroyed after demos.
 scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011)
 docs/
   simulator-design.md    design and build slices for the simulator
-  s3-landing-design.md   design and build slices for S3 landing and Terraform
+  s3-landing-design.md   design and build slices for S3 landing and Terraform (complete)
+  bronze-design.md       design and build slices for PySpark bronze on Iceberg  ← current focus
   runbooks/              manual steps Terraform can't do (AWS account set-up)
   adr/                   architecture decision records
-(later) spark/, dbt/, airflow/
+spark/            (bronze slice 1) PySpark bronze job (uv project): src/lhs_bronze/, tests/
+(later) dbt/, airflow/
 ```
 
-The simulator is complete. Change it only to fix a bug or when a later phase needs something, and
+The simulator and S3 landing are complete; the current phase is bronze (`docs/bronze-design.md`).
+Change the simulator only to fix a bug or when a later phase needs something, and
 then follow "Working on the simulator" below.
 
 ## Working on the simulator
@@ -47,9 +51,26 @@ then follow "Working on the simulator" below.
 - Money is `Decimal`-safe: store cents as int64 internally, emit `decimal(18,2)`.
 - All timestamps are UTC.
 
+## Working on bronze (spark/)
+
+- Read `docs/bronze-design.md` and ADRs 0013-0014 first. One build slice at a time; decisions
+  recorded there are settled; if one looks wrong, say so instead of working around it.
+- The job code is plain PySpark: no `awsglue` APIs (`GlueContext`, DynamicFrames, bookmarks).
+  It takes a `SparkSession` and a date; only the entry-point script knows about Glue (ADR 0013).
+- Local versions match Glue 6.0: `pyspark` 4.1 on Python 3.13, Iceberg 1.11 Spark runtime.
+- Bronze never cleans, deduplicates or renames: landing columns and types unchanged, plus the
+  lineage columns (ADR 0014). Expected schemas come from `simulator/config/platforms.yml`; never
+  hardcode a column list.
+- Reruns replace a day with `overwrite(col("_landing_date") == D)` for every table, even one with
+  no landing folder for D; never `append` or `overwritePartitions()` (ADR 0014).
+- Tests: pytest, local Iceberg catalog in a temp directory, scale 0.01 landing, no network (the
+  Iceberg jar is cached by a setup step, never downloaded during tests).
+- Infrastructure for bronze lives in `terraform/lakehouse` and follows the Terraform rules below.
+
 ## Working on Terraform and AWS
 
-- Read `docs/s3-landing-design.md` and ADRs 0009-0012 first. One build slice at a time, as for the
+- Read `docs/s3-landing-design.md` and ADRs 0009-0012 first (and `docs/bronze-design.md` for
+  bronze resources). One build slice at a time, as for the
   simulator. Decisions recorded there are settled; if one looks wrong, say so instead of
   working around it.
 - **Changing real infrastructure needs the owner's OK in chat, every time.** You may run

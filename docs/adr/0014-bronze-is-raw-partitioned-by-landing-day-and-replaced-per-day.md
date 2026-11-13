@@ -1,0 +1,66 @@
+# ADR 0014: Bronze is raw, partitioned by landing day and replaced per day
+
+- Status: Accepted
+- Date: 2026-11-13
+
+## Context
+
+Bronze turns the landing files into Iceberg tables ([bronze design](../bronze-design.md), D3
+and D4). The landing files are deliberately messy (ADR 0008): duplicates within and across days,
+late rows under the arrival day's `dt=`, updates before inserts, value noise, and
+`transactions.merchant_name` renamed to `merchant_descriptor` from 2024-07-01. Landing is
+already typed parquet.
+
+Landing days are replaceable: `sim_run.sh day D` replaces each table's `dt=D` folder in S3 and
+empties a `dt=D` prefix the rerun no longer writes (ADR 0011). Bronze must follow, so a rerun of
+day D neither doubles its rows nor keeps stale ones. Tables land only on days they changed (at
+scale 0.1, `transactions` on 2,482 days, `accounts` on 1,100, `merchants` on 6), so "this table
+has nothing for day D" is common, including after a rerun.
+
+## Decision
+
+1. **Bronze keeps every landing column with its landing type, unchanged.** No trimming,
+   casing, type fixes or deduplication; silver does all of that and can be rebuilt from bronze.
+2. **The job adds lineage columns:** `_landing_date` (from `dt=`), `_source_file`,
+   `_ingested_at` and `_run_id`. The last two describe the run, not the data, and are left out
+   of any comparison; everything else is reproducible from the simulator's seed.
+3. **The rename keeps both columns.** `transactions` has `merchant_name` and
+   `merchant_descriptor`, each null where the file lacked it. Silver coalesces them.
+4. **Every table is partitioned by `_landing_date`** (identity), whatever its volume.
+5. **A daily run replaces day D by condition, for every table:**
+   `overwrite(col("_landing_date") == D)`, in one commit, even when the table has no rows for D.
+6. **The backfill replaces each table whole:** `overwrite(lit(True))`, one commit per table,
+   keeping the table's history.
+7. **Downstream tracks progress by `_landing_date`**, not by Iceberg snapshot, and runs are
+   serial.
+
+## Alternatives considered
+
+- **Every column as a string.** Survives any upstream type change, but moves all casting to
+  silver; this source doesn't change types, and D5 makes a change fail loudly instead.
+- **Rename `merchant_name` to `merchant_descriptor` in bronze.** Tidier, but the first
+  interpretation of the data in bronze, and it hides when upstream changed.
+- **`overwritePartitions()` (dynamic overwrite).** Replaces only partitions present in the new
+  rows, so a rerun that leaves a table empty for day D keeps the old rows. It was the first
+  draft's choice; the empty-day case is what ruled it out.
+- **`append`.** A rerun doubles the day, and bronze would need its own dedupe.
+- **`MERGE` on a row hash.** Idempotent, but costly, and it would drop the exact duplicates
+  ADR 0008 put there on purpose.
+- **Partition by event date (`days(created_at)`), or monthly for small tables.** Event date
+  suits business-date queries, which is silver's job; monthly partitions would make every daily
+  rerun rewrite a month of files.
+- **`createOrReplace()` for the backfill.** Starts a new table history, losing earlier
+  snapshots and time travel.
+
+## Consequences
+
+- Bronze answers "what did upstream send, and when?" for any row, including the duplicates,
+  late rows and both merchant columns.
+- Overwrite commits are not appends, so Iceberg incremental reads (between snapshot ids) can't
+  be used downstream; silver keeps a `_landing_date` watermark, which also picks up late rows.
+- Daily partitions on sparse tables mean many small files; the maintenance job (D6) compacts
+  them.
+- Two runs at once would make Iceberg reject one commit; orchestration runs one at a time
+  (`max_active_runs=1`).
+- Slice 1 tests the empty-day rerun explicitly: remove a table's landing folder for day D,
+  rerun D, expect no rows for that table and day.
