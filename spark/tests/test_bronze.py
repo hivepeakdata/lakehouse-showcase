@@ -207,3 +207,53 @@ def test_check_refuses_to_count_a_table_with_delete_files(spark, catalog):
     spark.sql(f"DELETE FROM {ident} WHERE id = 1")  # a position delete file, not a rewrite
     with pytest.raises(Uncountable, match="delete record"):
         bronze_rows(spark, catalog, "with_deletes")
+
+
+def _with_a_run_landing_mid_run(monkeypatch, competing):
+    """Make the next run call `competing()` after it has listed landing and taken its snapshots
+    but before it writes, as if another job had committed in the meantime."""
+    import lhs_bronze.bronze as b
+
+    real = b.check_files
+    pending = [competing]
+
+    def check_then_compete(*args, **kwargs):
+        if pending:
+            pending.pop()()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(b, "check_files", check_then_compete)
+
+
+def test_a_backfill_overlapping_a_day_run_fails_instead_of_erasing_it(
+    spark, catalog, landing_root, spec, monkeypatch
+):
+    landing = Landing.open(landing_root, PLATFORM)
+    run_day(spark, landing, spec, catalog, DRIFT, run_id="before")
+    _with_a_run_landing_mid_run(
+        monkeypatch, lambda: run_day(spark, landing, spec, catalog, DAY, run_id="concurrent")
+    )
+    with pytest.raises(Exception, match="(?i)conflicting"):
+        run_backfill(spark, landing, spec, catalog, run_id="stale-backfill")
+    tx = bronze(spark, catalog, "transactions")
+    assert {r["_run_id"] for r in tx.select("_run_id").distinct().collect()} == {
+        "before",
+        "concurrent",
+    }
+
+
+def test_day_runs_for_different_days_can_overlap(spark, catalog, landing_root, spec, monkeypatch):
+    landing = Landing.open(landing_root, PLATFORM)
+    run_day(spark, landing, spec, catalog, DRIFT, run_id="before")
+    _with_a_run_landing_mid_run(
+        monkeypatch, lambda: run_day(spark, landing, spec, catalog, DAY, run_id="other-day")
+    )
+    run_day(spark, landing, spec, catalog, DRIFT, run_id="rerun")
+    days = {
+        r["_landing_date"]: r["_run_id"]
+        for r in bronze(spark, catalog, "transactions")
+        .select("_landing_date", "_run_id")
+        .distinct()
+        .collect()
+    }
+    assert days == {DAY: "other-day", DRIFT: "rerun"}

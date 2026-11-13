@@ -166,7 +166,7 @@ data "aws_iam_policy_document" "bronze" {
   }
 
   # Iceberg's Glue catalog: load, create and commit tables in lhs_bronze only (a commit is an
-  # UpdateTable that swaps the metadata location).
+  # UpdateTable that swaps the metadata location). No DeleteTable: nothing drops a bronze table.
   statement {
     sid    = "BronzeCatalog"
     effect = "Allow"
@@ -176,7 +176,6 @@ data "aws_iam_policy_document" "bronze" {
       "glue:GetTables",
       "glue:CreateTable",
       "glue:UpdateTable",
-      "glue:DeleteTable",
     ]
     resources = [
       "arn:aws:glue:${var.region}:${var.showcase_account_id}:catalog",

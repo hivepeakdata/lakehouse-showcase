@@ -164,9 +164,15 @@ and tests stay local and network-free. ADR 0013.
   an append, and Iceberg's incremental reads (changes between two snapshot ids) handle append
   snapshots only. Silver keeps a `_landing_date` watermark and reads the days after it, which
   also picks up late rows naturally.
-- **One run at a time.** Concurrent commits to one table would make Iceberg reject one of them
-  (no corruption, but a failed run); Airflow will run with `max_active_runs=1`, the same rule as
-  `sim_run.sh`.
+- **One run at a time, and an overlap fails instead of overwriting.** Airflow will run with
+  `max_active_runs=1`, the same rule as `sim_run.sh`. (Corrected after slice 3: the first
+  version said Iceberg would reject one of two concurrent commits. It doesn't by default: it
+  retries the losing commit without checking what the winner wrote, so the last writer wins,
+  and a backfill that listed landing before a `day D` commit would erase D without an error.)
+  Every overwrite therefore uses serializable isolation, validated from the table's snapshot
+  at the start of the run (`validate-from-snapshot-id`): a run fails if another committed rows
+  matching its filter in the meantime. Runs for different days don't conflict. The Glue limit
+  of one concurrent run per job doesn't cover a day and a backfill at once; this does.
 - **Alternatives:** plain `append` (a rerun doubles the day; bronze would then need its own
   dedupe, which is silver's job); `MERGE` on a row hash (an expensive way to get what an
   overwrite gives for free, and it would silently drop the exact duplicates ADR 0008 put there
@@ -344,7 +350,10 @@ supplies Spark; runtime dependencies PyYAML and pyarrow).
   `lhs-bronze` role and policy; log groups `/lhs/glue/bronze/error` and `/output` (14 days); the
   code zip, entry-point script and `platforms.yml` under `ops/jobs/bronze/`; and the jobs
   `lhs-bronze-day` (2 G.1X workers, 20-minute timeout) and `lhs-bronze-backfill` (4 workers,
-  60 minutes), Glue 6.0, one concurrent run each, no retries.
+  60 minutes), Glue 6.0, one concurrent run each, no retries, bookmarks off explicitly (added
+  after slice 3; they were off by default). The role can create and update tables in
+  `lhs_bronze` but not delete them (`glue:DeleteTable` removed after slice 3: nothing drops a
+  bronze table).
 - **Iceberg on Glue:** `--datalake-formats iceberg` and one chained `--conf` that sets the
   Iceberg extensions and the `lhs` catalog (`GlueCatalog`, `S3FileIO`, warehouse
   `s3://lhs-<acct>-lakehouse/warehouse`) and the session time zone (UTC). The entry script

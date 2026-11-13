@@ -1,6 +1,7 @@
 # ADR 0014: Bronze is raw, partitioned by landing day and replaced per day
 
-- Status: Accepted
+- Status: Accepted (amended 2026-11-13 after slice 3: decision 8 and the concurrency
+  consequence)
 - Date: 2026-11-13
 
 ## Context
@@ -33,6 +34,10 @@ has nothing for day D" is common, including after a rerun.
    keeping the table's history.
 7. **Downstream tracks progress by `_landing_date`**, not by Iceberg snapshot, and runs are
    serial.
+8. **Overlapping runs fail rather than overwrite each other.** Every overwrite uses
+   serializable isolation, validated from each table's snapshot at the start of the run, so a
+   run fails if another committed rows matching its filter after it started. Runs for
+   different days don't conflict.
 
 ## Alternatives considered
 
@@ -60,7 +65,10 @@ has nothing for day D" is common, including after a rerun.
   be used downstream; silver keeps a `_landing_date` watermark, which also picks up late rows.
 - Daily partitions on sparse tables mean many small files; the maintenance job (D6) compacts
   them.
-- Two runs at once would make Iceberg reject one commit; orchestration runs one at a time
-  (`max_active_runs=1`).
+- Orchestration runs one at a time (`max_active_runs=1`). If two runs overlap anyway (a day
+  run and a backfill are separate Glue jobs, so Glue doesn't stop it), the later commit fails
+  rather than erasing the other's rows. Without decision 8 Iceberg would retry the losing
+  commit and the last writer would win silently; the first version of this ADR said it would
+  reject one, which is wrong for overwrites without an isolation level.
 - Slice 1 tests the empty-day rerun explicitly: remove a table's landing folder for day D,
   rerun D, expect no rows for that table and day.

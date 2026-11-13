@@ -27,7 +27,10 @@ docs/
   bronze-design.md       design and build slices for PySpark bronze on Iceberg  ← current focus
   runbooks/              manual steps Terraform can't do (AWS account set-up)
   adr/                   architecture decision records
-spark/            (bronze slice 1) PySpark bronze job (uv project): src/lhs_bronze/, tests/
+spark/            PySpark bronze job (uv project)
+  src/lhs_bronze/        package: day and backfill jobs, `bronze check`
+  glue/bronze_entry.py   Glue entry point, the only Glue-aware file (ADR 0013)
+  tests/                 local Spark and Iceberg, no network
 (later) dbt/, airflow/
 ```
 
@@ -62,7 +65,8 @@ then follow "Working on the simulator" below.
   lineage columns (ADR 0014). Expected schemas come from `simulator/config/platforms.yml`; never
   hardcode a column list.
 - Reruns replace a day with `overwrite(col("_landing_date") == D)` for every table, even one with
-  no landing folder for D; never `append` or `overwritePartitions()` (ADR 0014).
+  no landing folder for D; never `append` or `overwritePartitions()` (ADR 0014). Every
+  overwrite goes through `_commit_guard`, so overlapping runs fail instead of overwriting.
 - Tests: pytest, local Iceberg catalog in a temp directory, scale 0.01 landing, no network (the
   Iceberg jar is cached by a setup step, never downloaded during tests).
 - Infrastructure for bronze lives in `terraform/lakehouse` and follows the Terraform rules below.

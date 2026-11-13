@@ -51,7 +51,7 @@ data "archive_file" "lhs_bronze" {
   type        = "zip"
   source_dir  = "${local.repo}/spark/src"
   output_path = "${path.module}/.build/lhs_bronze.zip"
-  excludes    = ["**/__pycache__/**", "**/*.pyc"]
+  excludes    = ["**/__pycache__/**", "**/*.pyc", "**/.DS_Store"] # keep the zip, and plan, stable
 }
 
 resource "aws_s3_object" "bronze_code" {
@@ -102,7 +102,9 @@ resource "aws_glue_job" "bronze" {
   timeout           = each.value.timeout
   max_retries       = 0
 
-  # One run of each job at a time: concurrent commits to a table would make Iceberg reject one.
+  # One run of each job at a time. This doesn't stop a day run and a backfill overlapping (two
+  # jobs); the job code does: each overwrite is validated from the run's starting snapshot, so
+  # the later commit fails instead of silently replacing the other's rows (ADR 0014, item 8).
   execution_property {
     max_concurrent_runs = 1
   }
@@ -119,6 +121,7 @@ resource "aws_glue_job" "bronze" {
     "--conf"                   = local.bronze_spark_conf
     "--extra-py-files"         = "s3://${aws_s3_object.bronze_code.bucket}/${aws_s3_object.bronze_code.key}"
     "--custom-logGroup-prefix" = local.bronze_log_dir
+    "--job-bookmark-option"    = "job-bookmark-disable" # Glue's default, stated: ADR 0013
     "--run-mode"               = each.key
     "--landing"                = "s3://${local.bucket_names["landing"]}"
     "--spec"                   = "s3://${aws_s3_object.bronze_spec.bucket}/${aws_s3_object.bronze_spec.key}"

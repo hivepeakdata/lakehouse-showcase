@@ -6,6 +6,8 @@ runs on Glue or a laptop. The caller configures an Iceberg catalog and passes it
 - `run_day` replaces `_landing_date = D` in every bronze table, including tables with no landing
   folder for D (their day is emptied), so a rerun never doubles or keeps stale rows.
 - `run_backfill` replaces each whole table from all of landing, one commit per table.
+- Overlapping runs fail instead of overwriting each other: each write is validated against the
+  table as it was when the run started (`_commit_guard`).
 - Bronze keeps landing values as they are and adds lineage columns; it never cleans,
   deduplicates or renames. A renamed column keeps both names (D3).
 """
@@ -69,6 +71,33 @@ class Run:
     @classmethod
     def start(cls, run_id: str) -> Run:
         return cls(run_id=run_id, ingested_at=datetime.now(UTC))
+
+
+def current_snapshots(spark: SparkSession, catalog: str, names: Iterable[str]) -> dict[str, int]:
+    """Each existing table's current snapshot id (absent: no table or no snapshot yet). Taken
+    when a run starts, before it lists landing."""
+    out = {}
+    for name in names:
+        ident = table_ident(catalog, name)
+        if spark.catalog.tableExists(ident):
+            rows = spark.sql(f"SELECT snapshot_id FROM {ident}.refs WHERE name = 'main'").collect()
+            if rows:
+                out[name] = rows[0]["snapshot_id"]
+    return out
+
+
+def _commit_guard(writer, base_snapshot: int | None):
+    """Make an overwrite fail if another run committed matching rows since this run started.
+
+    By default Iceberg retries a commit that lost a race and does not check what the other
+    commit wrote, so the last writer would win silently: a backfill that listed landing before
+    `day D` committed would erase D. Serializable isolation validates that no data or deletes
+    matching the overwrite's filter were committed after `base_snapshot` (from the start of the
+    table's history when the table had none). Runs for different days don't conflict."""
+    writer = writer.option("isolation-level", "serializable")
+    if base_snapshot is not None:
+        writer = writer.option("validate-from-snapshot-id", str(base_snapshot))
+    return writer
 
 
 def ensure_table(spark: SparkSession, ident: str, schema: T.StructType) -> None:
@@ -177,6 +206,7 @@ def _run(
     run: Run,
     files_for: dict[str, dict[date, list[str]]],
     day: date | None,
+    base: Mapping[str, int],
 ) -> dict[str, int]:
     # Check every table's files before writing any table, so a schema mismatch fails the run
     # without leaving it half written.
@@ -189,7 +219,7 @@ def _run(
         ident = table_ident(catalog, name)
         df = _bronze_frame(spark, landing, spec, spec.table(name), files, run, day)
         ensure_table(spark, ident, df.schema)
-        df.writeTo(ident).overwrite(condition)
+        _commit_guard(df.writeTo(ident), base.get(name)).overwrite(condition)
     return rows
 
 
@@ -203,11 +233,12 @@ def run_day(
 ) -> dict[str, int]:
     """Replace landing day `day` in every bronze table, including tables with no landing folder
     for `day` (their day is emptied). Returns landing rows written per table."""
+    base = current_snapshots(spark, catalog, spec.tables)
     files_for: dict[str, dict[date, list[str]]] = {}
     for name in spec.tables:
         paths = landing.day_files(name, day)
         files_for[name] = {day: paths} if paths else {}
-    return _run(spark, landing, spec, catalog, Run.start(run_id), files_for, day)
+    return _run(spark, landing, spec, catalog, Run.start(run_id), files_for, day, base)
 
 
 def run_backfill(
@@ -219,5 +250,6 @@ def run_backfill(
 ) -> dict[str, int]:
     """Replace every bronze table with all of landing, one commit per table. Returns landing
     rows written per table."""
+    base = current_snapshots(spark, catalog, spec.tables)
     files_for = {name: landing.table_files(name) for name in spec.tables}
-    return _run(spark, landing, spec, catalog, Run.start(run_id), files_for, None)
+    return _run(spark, landing, spec, catalog, Run.start(run_id), files_for, None, base)
