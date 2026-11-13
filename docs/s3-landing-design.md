@@ -1,6 +1,6 @@
 # S3 landing design
 
-Status: all decisions made (owner, 2026-11-11; listed at the end); ready for slice 1; slices 1b and 2 built (see "As built")
+Status: all decisions made (owner, 2026-11-11; listed at the end); ready for slice 1; slices 1b, 2 and 3 built (see "As built")
 Depends on: [simulator design](simulator-design.md) (complete), ADR 0007 (daily runs from saved
 state), ADR 0008 (corruption at arrival)
 
@@ -395,6 +395,31 @@ What was applied, and where it differs from the design above.
   rejects (tag values allow only letters, digits, spaces and `+ - = . _ : / @`). The values were
   reworded, and `s3.tf` has a comment saying why.
 - **Done-when:** checked by the owner on 2026-11-12, including the `destroy` then `apply` drill.
+
+## As built: slice 3 (2026-11-12)
+
+`scripts/sim_run.sh backfill [sim options]` and `scripts/sim_run.sh day YYYY-MM-DD`; checked with
+`shellcheck`.
+
+- **Account id:** bucket names are built from `aws sts get-caller-identity`, so nothing
+  account-specific is in git. The profile defaults to `lhs-simulator`; `SIM_OUT` and `SIM_TRUTH`
+  move the local trees (the checks below ran in a scratch directory).
+- **`day D` pulls state into an empty local folder**, not over the old one: `aws s3 sync` compares
+  size and modified time, not content, so merging into stale local files could keep a wrong copy.
+- **A table with no `dt=D` folder after the rerun has its S3 `dt=D` prefix emptied** with
+  `aws s3 rm --recursive`. `sync --delete` needs a source folder, and the simulator clears a local
+  `dt=D` folder on rerun, so without this a rerun that wrote nothing for a table would leave the
+  old files in S3.
+- **Done-when, checked 2026-11-12:**
+  - A scale 0.1 backfill to 2026-11-01 (about 5.7 minutes) left landing (9,354 files), truth (9,326)
+    and state (26) in S3 matching the local trees in keys and sizes.
+  - A planted `part-00009.parquet` in `transactions/dt=2026-11-02` was gone after `day 2026-11-02`.
+  - `day` run from state pulled from S3 gave the same landing and truth files (SHA-1 over the day's
+    files) as a local `sim day` on the same state, for 2026-11-02 and 2026-11-03.
+  - With the state push made to fail (a stub `aws` on `PATH`), S3 kept the 2026-11-02 snapshot as
+    the newest; the rerun then gave the same files as the local run and added the 2026-11-03
+    snapshot.
+- S3 now holds this scale 0.1 data (regenerable, ADR 0012).
 
 ## ADRs
 
