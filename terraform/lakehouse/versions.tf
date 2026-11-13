@@ -6,6 +6,11 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.73"
     }
+    # Zips spark/src/lhs_bronze for the Glue jobs, so `apply` alone ships the code (D7).
+    archive = {
+      source  = "hashicorp/archive"
+      version = "~> 2.8"
+    }
   }
 
   # State lives in the management account's bucket (ADR 0009, 0012), so destroying this root

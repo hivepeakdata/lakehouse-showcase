@@ -1,7 +1,7 @@
 # Bronze design (PySpark → Iceberg)
 
-Status: all decisions made (owner, 2026-11-13; listed at the end); slice 1 built (see "As
-built").
+Status: all decisions made (owner, 2026-11-13; listed at the end); slices 1 and 2 built (see
+"As built").
 Depends on: [S3 landing design](s3-landing-design.md) (complete), ADR 0008 (corruption at
 arrival), ADRs 0010-0012 (buckets, upload order, disposable infrastructure)
 
@@ -34,7 +34,7 @@ MotherDuck; it is written so each of those can be added without changing bronze.
 
 ```
   lhs-<acct>-landing                 bronze job (D1)                 lhs-<acct>-lakehouse
-  expense_product/<table>/dt=D/  ──► read one day (or all, for  ──► warehouse/bronze.db/<table>/
+  expense_product/<table>/dt=D/  ──► read one day (or all, for  ──► warehouse/lhs_bronze.db/<table>/
                                      the backfill), add lineage,     Iceberg data + metadata
                                      overwrite partition D            │
                                          │                            │
@@ -230,7 +230,7 @@ and tests stay local and network-free. ADR 0013.
   (whether Glue also supports `aws:SourceArn` for job roles is checked in slice 2). It is used
   by all three bronze jobs and can:
   - landing: `GetObject`, and `ListBucket` limited to the `expense_product/` prefix;
-  - lakehouse: get, put and delete objects under `warehouse/bronze.db/`, with a matching
+  - lakehouse: get, put and delete objects under `warehouse/lhs_bronze.db/`, with a matching
     `ListBucket` (delete is needed by snapshot expiry and orphan file removal);
   - ops: `GetObject` under `jobs/`;
   - Glue catalog: `GetDatabase` and get, create, update and delete table, on the catalog,
@@ -238,7 +238,8 @@ and tests stay local and network-free. ADR 0013.
   - CloudWatch Logs: write to its own log group only.
   - Nothing on truth (ADR 0010).
 - **A log group owned by Terraform:** `/lhs/glue/bronze`, 14-day retention, set on each job with
-  `--continuous-log-logGroup`. Glue's default groups (`/aws-glue/jobs/logs-v2`,
+  `--continuous-log-logGroup` (as built: Glue 5.0 replaced that argument with
+  `--custom-logGroup-prefix`, which writes to `<prefix>/error` and `<prefix>/output`; see slice 2). Glue's default groups (`/aws-glue/jobs/logs-v2`,
   `/aws-glue/jobs/output`) aren't created by Terraform, so they would survive every `destroy`
   and keep logs forever. The AWS page found for this parameter covers Glue 4.0 and earlier;
   slice 2 confirms it on Glue 6.0.
@@ -282,7 +283,7 @@ The budget alarm (`lhs-monthly-cost`, $25) stays the backstop; jobs get a timeou
 | Slice | Scope | Done when |
 |---|---|---|
 | 1 | `spark/` project: the bronze job (day and backfill) running under local PySpark against a local landing tree and a local Iceberg catalog; tests | For a scale 0.01 landing tree: row counts per table and day equal landing's; `day D` run twice gives the same rows (ignoring `_ingested_at` and `_run_id`); rerunning `day D` after its landing folder for a table is removed leaves no rows for that table and day; duplicates and late rows are kept; `transactions` has both merchant columns with the right nulls; an unexpected, missing or retyped column fails the run, and a `transactions` file with the wrong merchant column for its landing day fails it too; null keys are kept; tests pass with no network |
-| 2 | Terraform: lakehouse bucket, `lhs_bronze`, `lhs-bronze` role, log group, job objects (code zip, entry point, spec), the three Glue jobs | `plan` empty after apply; a trivial job run logs to `/lhs/glue/bronze` and imports PyYAML (confirming both slice 2 checks in D7); the role can read landing and write only under `bronze.db/`, and can't read truth; the IAM policy names its buckets and catalog resources (no `*` on data actions) |
+| 2 | Terraform: lakehouse bucket, `lhs_bronze`, `lhs-bronze` role, log group, job objects (code zip, entry point, spec), the day and backfill Glue jobs (maintenance arrives in slice 4) | `plan` empty after apply; a trivial job run logs to `/lhs/glue/bronze` and imports PyYAML (confirming both slice 2 checks in D7); the role can read landing and write only under `lhs_bronze.db/`, and can't read truth; the IAM policy names its buckets and catalog resources (no `*` on data actions) |
 | 3 | Run in AWS: upload scale 0.1 landing, bronze backfill, then `day` for the next two days (simulator upload, then bronze) | Row counts per table and `_landing_date` in bronze equal the landing files'; rerunning a day's job leaves the counts unchanged; the tables show in the Glue catalog |
 | 4 | The maintenance job (code, local test, run in AWS) and the teardown drill | After compaction, row counts and a checksum over the data columns are unchanged and the file count drops; `destroy`, `apply`, upload and backfill give the same bronze rows (data columns) as before |
 
@@ -331,6 +332,54 @@ supplies Spark; runtime dependencies PyYAML and pyarrow).
   1.64M transaction rows) took 116 s; bronze row counts per table and landing day equal
   landing's for all 8 tables; one file per table and landing day (265 MB in all, against
   landing's 301 MB); a following `day 2026-11-03` took 6 s.
+
+## As built: slice 2 (2026-11-13)
+
+`terraform/lakehouse`: `glue.tf` (new), additions to `s3.tf`, `iam.tf`, `versions.tf` and
+`outputs.tf`; `spark/glue/bronze_entry.py` (new).
+
+- **Applied:** 36 resources (the landing stack, torn down on 2026-11-12, plus bronze): the
+  `lakehouse` bucket (same settings as the other zones, from the same `local.zones` map); the
+  `lhs_bronze` Glue database with its location set to `warehouse/lhs_bronze.db/`; the
+  `lhs-bronze` role and policy; log groups `/lhs/glue/bronze/error` and `/output` (14 days); the
+  code zip, entry-point script and `platforms.yml` under `ops/jobs/bronze/`; and the jobs
+  `lhs-bronze-day` (2 G.1X workers, 20-minute timeout) and `lhs-bronze-backfill` (4 workers,
+  60 minutes), Glue 6.0, one concurrent run each, no retries.
+- **Iceberg on Glue:** `--datalake-formats iceberg` and one chained `--conf` that sets the
+  Iceberg extensions and the `lhs` catalog (`GlueCatalog`, `S3FileIO`, warehouse
+  `s3://lhs-<acct>-lakehouse/warehouse`) and the session time zone (UTC). The entry script
+  parses only its own arguments with `argparse`, no `awsglue`, and uses Glue's `--JOB_RUN_ID` as
+  `_run_id`.
+- **Differences from the design:**
+  - **Logging:** Glue 5.0 deprecated `--continuous-log-logGroup`; the jobs use
+    `--custom-logGroup-prefix /lhs/glue/bronze`, so Terraform owns two groups, `.../error` and
+    `.../output`. The smoke run wrote only there; no `/aws-glue/jobs/*` group was created.
+  - **No extra Python modules:** Glue 6.0 ships PyYAML 6.0.3 and pyarrow 23.0.1.
+  - **Two jobs, not three:** `lhs-bronze-maintenance` is added in slice 4 with its code, so no
+    job exists that can't run.
+  - **The S3 region is passed in.** Without it, pyarrow looks a bucket's region up with a
+    request that needs `s3:ListBucket` on the whole bucket, which the role has only on
+    prefixes. `Landing.open` and `load_spec` take a `region`.
+  - **Paths:** tables live under `warehouse/lhs_bronze.db/` (the database's name), not
+    `bronze.db/`.
+  - **Trust:** `aws:SourceAccount` and `aws:SourceArn` (`job/lhs-bronze-*`); AWS documents both
+    for Glue job roles.
+  - **Landing is listable whole** (no prefix condition): it holds only landing data, and
+    Spark's S3 client lists folders. The lakehouse listing keeps its prefix condition.
+- **The code zip is deterministic:** `archive_file` stamps a fixed time on every entry, so
+  rebuilding gives the same bytes (checked) and the plan stays empty.
+- **Done-when, checked 2026-11-13:**
+  - `plan` is empty right after apply.
+  - IAM policy simulation of `lhs-bronze` (with `aws:RequestedRegion=us-west-2`, else the
+    region SCP denies everything): allowed to read landing, write and delete under
+    `lhs_bronze.db/`, read `ops/jobs/bronze/`, create tables in `lhs_bronze`; denied writing
+    landing, writing under another database's prefix, reading truth or listing it, reading
+    `ops/state/`, creating tables in or creating another database, deleting a bucket.
+  - A smoke run of `lhs-bronze-day` for 2026-11-02 against the empty landing bucket succeeded
+    in 89 s: it logged to `/lhs/glue/bronze/output` and `/error`, imported `lhs_bronze` (and
+    so PyYAML and pyarrow), and created the 8 bronze tables as Iceberg tables in `lhs_bronze`
+    (format version 2, partitioned by `_landing_date`, hash distribution with the
+    `_landing_date` sort order, every column optional), with metadata files only.
 
 ## ADRs to write
 

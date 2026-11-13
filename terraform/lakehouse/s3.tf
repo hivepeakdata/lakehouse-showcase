@@ -1,13 +1,14 @@
-# One bucket per zone, named lhs-<account id>-<zone> (ADR 0010). All three hold regenerable data,
-# so they are force-destroyed and unversioned (ADR 0012); the lakehouse bucket joins this map in
-# the bronze phase.
+# One bucket per zone, named lhs-<account id>-<zone> (ADR 0010). All of them hold regenerable data,
+# so they are force-destroyed and unversioned (ADR 0012). The lakehouse bucket is the Iceberg
+# warehouse; Iceberg keeps its own snapshots, so S3 versioning stays off there too.
 
 # Tag values allow letters, digits, spaces and + - = . _ : / @ only (no semicolons or commas).
 locals {
   zones = {
-    landing = "Corrupted daily batches - bronze reads this"
-    truth   = "Clean batches - only tests may read this"
-    ops     = "Simulator state snapshots under state/"
+    landing   = "Corrupted daily batches - bronze reads this"
+    truth     = "Clean batches - only tests may read this"
+    ops       = "Simulator state under state/ and Glue job code under jobs/"
+    lakehouse = "Iceberg warehouse - bronze tables under warehouse/lhs_bronze.db/"
   }
 
   bucket_names = { for zone in keys(local.zones) : zone => "lhs-${var.showcase_account_id}-${zone}" }

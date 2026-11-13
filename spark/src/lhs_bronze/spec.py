@@ -122,11 +122,13 @@ def parse_spec(text: str, platform: str = "expense_product") -> Spec:
     return Spec(platform=platform, tables=tables, metadata_columns=metadata)
 
 
-def load_spec(path: str | Path, platform: str = "expense_product") -> Spec:
-    """Read the spec from a local path, or from any URI pyarrow can open (`s3://...` on Glue)."""
-    from pyarrow import fs
+def load_spec(
+    path: str | Path, platform: str = "expense_product", region: str | None = None
+) -> Spec:
+    """Read the spec from a local path, or from `s3://...` on Glue (pass the region)."""
+    from lhs_bronze.landing import open_uri
 
     uri = str(path) if "://" in str(path) else Path(path).resolve().as_uri()
-    filesystem, p = fs.FileSystem.from_uri(uri)
+    filesystem, p = open_uri(uri, region)
     with filesystem.open_input_stream(p) as f:
         return parse_spec(f.read().decode("utf-8"), platform)

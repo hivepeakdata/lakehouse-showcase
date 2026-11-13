@@ -28,6 +28,15 @@ class SchemaMismatch(ValueError):
     """A landing file doesn't match the spec. The run fails; bronze never adapts silently."""
 
 
+def open_uri(uri: str, region: str | None = None) -> tuple[fs.FileSystem, str]:
+    """A filesystem and path for a URI. For `s3://` pass the region: otherwise pyarrow looks
+    the bucket's region up with a request that needs `s3:ListBucket` on the whole bucket, which
+    the bronze role has only on prefixes."""
+    if uri.startswith("s3://") and region:
+        return fs.S3FileSystem(region=region), uri.removeprefix("s3://")
+    return fs.FileSystem.from_uri(uri)
+
+
 @dataclass(frozen=True)
 class Landing:
     """A landing root on some filesystem. `uri_prefix` turns a filesystem path into the URI
@@ -39,10 +48,10 @@ class Landing:
     platform: str
 
     @classmethod
-    def open(cls, root: str | Path, platform: str) -> Landing:
+    def open(cls, root: str | Path, platform: str, region: str | None = None) -> Landing:
         root = str(root)
         if "://" in root:
-            filesystem, base = fs.FileSystem.from_uri(root)
+            filesystem, base = open_uri(root, region)
             scheme = root.split("://", 1)[0]
             return cls(filesystem, base.rstrip("/"), f"{scheme}://", platform)
         return cls(fs.LocalFileSystem(), str(Path(root).resolve()), "", platform)
