@@ -33,3 +33,10 @@ logs/
 .DS_Store
 .idea/
 .vscode/
+
+# Saved Terraform plans hold variable values (emails, ids) in plain text
+*.tfplan
+tfplan
+
+# Terraform backend settings (account id in the bucket name); example.backend.hcl is committed
+backend.hcl

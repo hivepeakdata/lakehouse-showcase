@@ -69,12 +69,10 @@ Sign in at <https://console.aws.amazon.com> choosing **Root user** and the root 
    aws freetier get-account-plan-state --region us-east-1
    ```
 
-   Look at `accountPlanType` (`FREE` or `PAID`) and `accountPlanRemainingCredits`.
+   Look at `accountPlanType` (`FREE` or `PAID`).
    - **Paid plan:** good, go on.
-   - **Free plan:** upgrade now (**Upgrade plan**, then **Upgrade account**). The Free plan can't
-     use AWS Organizations, and AWS's Identity Center docs say that creating an organization on a
-     Free plan upgrades you automatically *and expires your free credits immediately*, while a
-     manual upgrade keeps them. Upgrade first, then create the organization in step 4.
+   - **Free plan:** upgrade (**Upgrade plan**, then **Upgrade account**) before step 4. AWS
+     Organizations needs the Paid plan.
 2. Account menu (top right, your account name) shows the 12-digit **Account ID**. Record it as
    `management_account_id`.
 
@@ -255,26 +253,7 @@ aws sts get-caller-identity --profile lhs-mgmt-admin
 `terraform/bootstrap/terraform.tfvars` and `terraform/org/terraform.tfvars` is replaced, including
 the two email addresses.
 
-### 7b. (Optional) Earn the activity credits
-
-The console's **Explore AWS** widget offers up to USD $100 in credits for five activities, $20
-each. They are cheap if you clean up straight away. Do them now, signed in through the access
-portal as your Identity Center admin (not root), in the management account, region us-west-2,
-before slice 1b adds anything. Delete everything except the budget as soon as each one is marked
-complete.
-
-| Activity | Keep it cheap | Clean up |
-|---|---|---|
-| Set up a cost budget using AWS Budgets | Monthly cost budget, name `lhs-monthly-cost`, $25, email alerts at 50% and 100% of actual and 100% of forecast to your billing address | **Keep it.** Slice 1b imports it into `terraform/org` instead of creating a second one. Record the name |
-| Launch an instance using EC2 | Smallest free-tier-eligible type, default VPC, no key pair needed | Terminate it (its volume is deleted with it); delete the security group the wizard made |
-| Use a foundation model in the Amazon Bedrock playground | One short prompt to a small model (e.g. Amazon Nova Micro) | Nothing to delete |
-| Create a web app using AWS Lambda | The console's hello-world function, with a function URL if the activity asks for one | Delete the function, its execution role (`<name>-role-...` in IAM) and its log group in CloudWatch |
-| Create an Aurora or RDS database | The **Free tier** template: single-AZ, smallest burstable class, minimum storage; not Aurora Serverless | Delete it with **no final snapshot** and **no retained automated backups**, then delete any leftover subnet group, security group and monitoring role. This is the one that bills by the hour if forgotten |
-
-Check: the widget shows the activities complete; Billing, **Credits** lists them; EC2, Lambda and
-RDS show nothing running.
-
-Hand back to the agent: slice 1b can start. If you kept the budget, tell the agent its name.
+Hand back to the agent: slice 1b can start.
 
 ---
 
