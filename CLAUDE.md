@@ -32,7 +32,8 @@ spark/            PySpark bronze job (uv project)
   src/lhs_bronze/        package: day and backfill jobs, `bronze check`
   glue/bronze_entry.py   Glue entry point, the only Glue-aware file (ADR 0013)
   tests/                 local Spark and Iceberg, no network
-dbt/              (slice 2) dbt project on Athena: staging, silver, gold, truth tests
+dbt/              dbt project on Athena (uv): staging views, silver versions; gold, truth tests later
+  data_tests/            dbt generic tests;  tests/ is pytest (no AWS)
 (later) airflow/
 ```
 
@@ -161,6 +162,18 @@ uv run bronze day --date 2026-11-02 --landing ../simulator/output/landing --ware
 eval "$(aws configure export-credentials --profile lhs-showcase-readonly --format env)"
 uv run bronze check --region us-west-2 --landing s3://lhs-<acct>-landing \
     --warehouse s3://lhs-<acct>-lakehouse/warehouse
+```
+
+```bash
+cd dbt                                    # dbt-core 1.11 + dbt-athena, against Athena (needs AWS)
+uv sync
+export AWS_PROFILE=lhs-dbt LHS_ACCOUNT_ID=$(aws sts get-caller-identity --profile lhs-dbt --query Account --output text)
+uv run dbt build                          # dev target: lhs_staging_dev, lhs_silver_dev
+uv run dbt build --vars '{to_date: "2026-11-01"}'    # read landing days up to D (D9)
+uv run dbt build --full-refresh           # backfill
+uv run dbt run-operation fingerprint --args '{table: lhs_silver_dev.transactions_versions}'
+uv run pytest                             # spec checks, no AWS
+uv run ruff check . && uv run ruff format .
 ```
 
 ```bash

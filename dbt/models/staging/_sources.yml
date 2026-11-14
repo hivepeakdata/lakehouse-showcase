@@ -1,0 +1,15 @@
+version: 2
+
+sources:
+  - name: bronze
+    description: "Raw Iceberg tables written by the PySpark bronze job (ADR 0014), one per spec table."
+    schema: lhs_bronze
+    tables:
+      - name: merchants
+      - name: business_entities
+      - name: accounts
+      - name: users
+      - name: account_user_memberships
+      - name: budgets
+      - name: cards
+      - name: transactions

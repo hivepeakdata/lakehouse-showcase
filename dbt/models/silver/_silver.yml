@@ -1,0 +1,22 @@
+version: 2
+
+models:
+  - name: merchants_versions
+    description: "One row per merchant (merchants never change): version key id."
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+
+  - name: transactions_versions
+    description: >
+      One row per transaction version, version key (id, updated_at), with validity columns:
+      valid_from = updated_at, valid_to = the next version's updated_at, is_current.
+    data_tests:
+      - unique_combination: {arguments: {columns: [id, updated_at]}}
+    columns:
+      - name: id
+        data_tests: [not_null]
+      - name: updated_at
+        data_tests: [not_null]
+      - name: is_current
+        data_tests: [not_null]

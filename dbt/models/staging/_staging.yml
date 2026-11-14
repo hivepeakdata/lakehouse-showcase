@@ -1,0 +1,9 @@
+version: 2
+
+models:
+  - name: stg_merchants
+    data_tests:
+      - copies_identical: {arguments: {key: [id]}}
+  - name: stg_transactions
+    data_tests:
+      - copies_identical: {arguments: {key: [id, updated_at]}}

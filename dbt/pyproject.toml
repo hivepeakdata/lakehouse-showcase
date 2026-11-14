@@ -1,0 +1,32 @@
+[project]
+name = "lhs-dbt"
+version = "0.1.0"
+description = "Silver and gold: dbt on Athena engine v3, Iceberg tables in the Glue catalog (ADR 0015)"
+requires-python = ">=3.13,<3.14"
+# dbt-athena tracks dbt-core minor versions (1.11 both); pinned exactly so a run means the same SQL.
+# Not dbt-core 1.12: it depends on dbt-core-experimental-parser, whose build downloads a binary.
+dependencies = [
+    "dbt-core==1.11.9",
+    "dbt-athena==1.11.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pyyaml>=6.0",
+    "ruff>=0.6",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]

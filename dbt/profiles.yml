@@ -1,0 +1,26 @@
+# Credentials come from the caller (D9): AWS_PROFILE=lhs-dbt for dev and prod, lhs-reconcile for
+# the truth tests. LHS_ACCOUNT_ID names the buckets, e.g.
+#   export LHS_ACCOUNT_ID=$(aws sts get-caller-identity --profile lhs-dbt --query Account --output text)
+lhs:
+  target: dev
+  outputs:
+    dev: &athena
+      type: athena
+      region_name: us-west-2
+      database: awsdatacatalog
+      schema: lhs_silver
+      work_group: lhs-dbt
+      # The workgroup enforces its result location; dbt-athena still wants one set.
+      s3_staging_dir: "s3://lhs-{{ env_var('LHS_ACCOUNT_ID') }}-ops/athena/lhs-dbt/"
+      # Tables at warehouse/<database>/<table>/<uuid>/: the unique suffix is what lets dbt-athena
+      # build a replacement beside the live table and swap names (full refresh, table models).
+      s3_data_dir: "s3://lhs-{{ env_var('LHS_ACCOUNT_ID') }}-lakehouse/warehouse/"
+      s3_data_naming: schema_table_unique
+      threads: 4
+      num_retries: 1
+    prod:
+      <<: *athena
+    reconcile:
+      <<: *athena
+      work_group: lhs-reconcile
+      s3_staging_dir: "s3://lhs-{{ env_var('LHS_ACCOUNT_ID') }}-ops/athena/lhs-reconcile/"

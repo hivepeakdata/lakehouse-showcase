@@ -1,0 +1,22 @@
+name: lhs
+version: "0.1.0"
+config-version: 2
+profile: lhs
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["data_tests"]   # tests/ is pytest (no AWS)
+clean-targets: ["target"]
+
+models:
+  lhs:
+    # Every table is Iceberg in the Glue catalog, created by dbt (ADR 0015). Staging stays views:
+    # Athena views are Athena-only, so they live apart from what other engines read (D7).
+    +table_type: iceberg
+    +format: parquet
+    staging:
+      +schema: lhs_staging
+      +materialized: view
+    silver:
+      +schema: lhs_silver
+      +materialized: table

@@ -25,6 +25,7 @@ truth/
 target/
 dbt_packages/
 logs/
+.user.yml
 
 # Local env / secrets
 .env

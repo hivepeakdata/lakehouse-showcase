@@ -1,6 +1,6 @@
 # Silver and gold design (dbt → Iceberg)
 
-Status: design complete; slice 1 built (see "As built"). All decisions made (owner,
+Status: design complete; slices 1 and 2 built (see "As built"). All decisions made (owner,
 2026-11-14; listed at the end).
 Depends on: [bronze design](bronze-design.md) (complete), ADR 0008 (corruption at arrival),
 ADR 0010 (truth readable only by tests), ADR 0012 (disposable infrastructure), ADRs 0013-0014
@@ -345,8 +345,8 @@ unchanged.
   `VACUUM`, the checksum query runs on every table and reads every live data file, so a file the
   current snapshot still needs but `VACUUM` removed fails the run (a full scan per table, weekly:
   fractions of a cent at this scale).
-- **Format:** Iceberg format version 2 on every table through `table_properties` (as bronze,
-  until every query engine reads v3); `write.target-file-size-bytes` left at the default.
+- **Format:** Iceberg format version 2 on every table (as bronze, until every query engine reads
+  v3); Athena creates only v2 tables, so nothing needs setting (slice 2); `write.target-file-size-bytes` left at the default.
 - **What this costs:** two maintenance implementations (Spark for bronze, SQL for silver and
   gold), so the guard logic exists twice. Accepted: the alternative was two engines writing one
   table and widening a bronze role to the other layers.
@@ -603,6 +603,86 @@ to 2026-11-01.
 - **Found for slice 4:** Athena reads truth's microsecond timestamps at millisecond precision
   (`23:59:01.956815` comes back as `23:59:01.956`) in these Hive tables. Reconciliation has to
   compare timestamps at milliseconds, or truncate silver's to match.
+
+## As built: slice 2 (2026-11-14)
+
+Against the stack from slice 1 (applied, scale 0.1 landing to 2026-11-01): the
+`lhs-bronze-backfill` job (530 s; `bronze check` matched landing for all 8 tables), then
+`dbt/` against the `dev` target (`lhs_staging_dev`, `lhs_silver_dev`).
+
+- **Project:** `dbt/`, a uv project (not a package) pinning **dbt-core 1.11.9 and dbt-athena
+  1.11.1**. dbt-athena is now maintained by dbt Labs in `dbt-labs/dbt-adapters`
+  (`dbt-athena-community` is a shim that installs it), which answers D1's open question. Not
+  dbt-core 1.12: it depends on `dbt-core-experimental-parser`, whose build downloads a binary
+  from GitHub, and dbt-athena is on the 1.11 line anyway. `profiles.yml` is in the project
+  (targets `dev`, `prod`, `reconcile`; bucket names from `LHS_ACCOUNT_ID`, credentials from
+  `AWS_PROFILE`, D9). A `generate_schema_name` override gives Terraform's fixed database names:
+  `lhs_staging`/`lhs_silver` in prod, with `_dev` for every other target (the `reconcile`
+  target's databases are settled in slice 4). dbt tests are in `data_tests/`; `tests/` is
+  pytest, which needs no AWS (staging selects every spec column, every spec table is a source).
+- **Staging:** 8 views, one per bronze table: the merchant column coalesce
+  (`merchant_descriptor_raw`), `merchants.name` trimmed with runs of spaces collapsed, lineage
+  columns kept. No casts after all, because of timestamps (next point).
+- **Timestamps (found in this slice):** bronze's are `timestamp(6) with time zone` in Athena.
+  Athena creates Iceberg `timestamp` columns only (no time zone) and refuses `timestamp(3)`, and
+  an Athena view's columns are stored as Hive types, which have no `timestamp(6)` (creating the
+  view fails; a plain `timestamp` would cut microseconds). So staging passes bronze's timestamps
+  through unchanged and **silver converts them when it reads staging**, to UTC
+  `timestamp(6)`, chosen by column type (`utc_select` macro), not a hand-kept list. Silver keeps
+  bronze's microseconds; reconciliation still compares at milliseconds (slice 1 finding).
+- **`merchants_versions`:** `merge` on `id` with `update_condition='false'`, so it only inserts;
+  among copies, the earliest `_landing_date`, then `_source_file`.
+- **`transactions_versions`:** as D3: new versions deduplicated on `(id, updated_at)` (first
+  arrival wins); touched ids' existing versions read back and recomputed together with the new
+  ones (`valid_to` = `lead(updated_at)`, `merchant_id` filled from any version of the
+  transaction, `merchant_name` from `merchants_versions`); the merge updates only
+  `merchant_id`, `merchant_name`, `valid_to`, `is_current`, and only when one changed, so
+  lineage stays the first arrival's. Partitioned by `month(updated_at)`. Two additions:
+  - **Touched ids also include versions with a `merchant_id` but no `merchant_name`,** so a
+    transaction whose merchant lands later than it (a late merchant row) gets its name on the
+    run that brings the merchant, not never.
+  - **Ties on `updated_at`:** after deduplicating on the version key there can be none, so D4's
+    tie order isn't needed in the window. Instead a generic test, `copies_identical`, checks that
+    the rows sharing a version key in staging agree on every data column (ADR 0008 makes copies
+    exact). A real tie (two different rows, one key) fails it instead of being collapsed
+    silently, which was D4's reason for the version key.
+- **Bounds (D9):** `landing_bounds()` reads the model's watermark with a query at compile time
+  and writes the bounds as date literals, so Athena prunes bronze's `_landing_date` partitions
+  (a subquery bound would leave that to dynamic filtering). `--vars '{to_date: D}'` sets D;
+  without it there is no upper bound (dev runs). A full refresh with `to_date` stops at D,
+  which the chain test below uses.
+- **How dbt-athena does it (D6's open question):** a `merge` model first creates
+  `<table>__dbt_tmp` as an **Iceberg table in the same database** (same partitioning), runs one
+  `MERGE INTO ... USING` it, then drops it with its files. A full refresh of an existing Iceberg
+  model builds `<table>__dbt_tmp` at a new unique location, renames the live table to
+  `__bkp`, renames the new one into place and drops the backup with its files: with
+  `s3_data_naming: schema_table_unique` the tables live at
+  `warehouse/<database>/<table>/<uuid>/` (not `<database>.db/`), and after the refreshes below
+  only the live table's folder remains. Slice 1's grants were enough: no IAM change.
+- **Merge write mode, measured:** merge-on-read. The 2026-10-31 run merged 2,823 rows into
+  `transactions_versions` as 1 new data file plus 1 delete file of 1,215 position deletes
+  (the earlier versions whose `valid_to` it closed); 2026-11-01: 2,283 rows, 2 data files, 2
+  delete files (937 position deletes). D6's compaction of the versions tables is needed.
+- **Done-when, checked 2026-11-14:**
+  - Tests pass: `unique` and `not_null` on `merchants_versions.id`;
+    `unique_combination(id, updated_at)` and `not_null` on `transactions_versions`;
+    `copies_identical` on both staging models (so no different rows were merged as copies).
+  - No exact duplicates left, and row counts equal bronze's distinct version keys:
+    `transactions_versions` 1,628,944 (bronze 1,632,157 rows), `merchants_versions` 5,000
+    (bronze 5,006); 814,988 current transaction versions, one per distinct id.
+  - A second run with no new landing day: both models merged 0 rows, row counts and checksums
+    (`dbt run-operation fingerprint`, every column) unchanged, and no new Iceberg snapshot.
+  - Bronze `day 2026-11-01` rerun on Glue (100 s, new `_run_id` on that day's rows), then
+    `dbt run --vars '{to_date: "2026-11-01"}'` (a rerun below the watermark): 0 rows merged,
+    checksums unchanged, so the first arrival's lineage was kept.
+  - A full refresh equals the incremental chain: `--full-refresh` to 2026-10-30, then
+    2026-10-31, then 2026-11-01 gives the same row count and checksum as one full refresh
+    (`transactions_versions` 1,628,944, checksum 4310910373080998372248).
+  - Residuals: 4,931 bronze transaction rows have a null `merchant_id`; after filling, 13 silver
+    versions do (and so lack `merchant_name`). Slice 3's residual test gets its threshold
+    from the spec.
+- **Timing:** a full build of the 2 staging views, 2 versions models and 8 tests takes about 45 s;
+  an incremental day about 35 s for the two models.
 
 ## ADRs to write
 
