@@ -354,6 +354,16 @@ data "aws_iam_policy_document" "dbt" {
     resources = ["${aws_s3_bucket.zone["lakehouse"].arn}/${local.bronze_prefix}/*"]
   }
 
+  # Athena lists in-progress multipart uploads in every bucket it writes to (AWS knowledge center,
+  # "Athena output location errors"). Kept apart from the prefix-conditioned ListBucket
+  # statements: it returns upload keys only, never object data.
+  statement {
+    sid       = "ListMultipartUploads"
+    effect    = "Allow"
+    actions   = ["s3:ListBucketMultipartUploads"]
+    resources = [aws_s3_bucket.zone["lakehouse"].arn, aws_s3_bucket.zone["ops"].arn]
+  }
+
   # Delete: merges, table swaps and VACUUM (snapshot expiry, orphan removal; ADR 0018).
   statement {
     sid    = "ReadWriteSilverGoldData"
@@ -371,7 +381,7 @@ data "aws_iam_policy_document" "dbt" {
   statement {
     sid       = "ListOwnAthenaResults"
     effect    = "Allow"
-    actions   = ["s3:ListBucket", "s3:ListBucketMultipartUploads"]
+    actions   = ["s3:ListBucket"]
     resources = [aws_s3_bucket.zone["ops"].arn]
 
     condition {
@@ -451,6 +461,14 @@ data "aws_iam_policy_document" "reconcile" {
     ]
   }
 
+  # Athena lists in-progress multipart uploads where it writes: here only the results bucket.
+  statement {
+    sid       = "ListMultipartUploads"
+    effect    = "Allow"
+    actions   = ["s3:ListBucketMultipartUploads"]
+    resources = [aws_s3_bucket.zone["ops"].arn]
+  }
+
   # Truth is read whole, as the simulator writer writes it whole: it holds nothing else.
   statement {
     sid       = "ListTruth"
@@ -489,7 +507,7 @@ data "aws_iam_policy_document" "reconcile" {
   statement {
     sid       = "ListOwnAthenaResults"
     effect    = "Allow"
-    actions   = ["s3:ListBucket", "s3:ListBucketMultipartUploads"]
+    actions   = ["s3:ListBucket"]
     resources = [aws_s3_bucket.zone["ops"].arn]
 
     condition {

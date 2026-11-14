@@ -88,7 +88,9 @@ resource "aws_glue_catalog_database" "truth" {
 # --- Truth tables ------------------------------------------------------------------------------
 # Partition projection on dt: Athena computes the partition paths from the table properties, so
 # no crawler or MSCK REPAIR is needed and a day is queryable as soon as it is uploaded. `dt` is a
-# string ('YYYY-MM-DD', compares in date order); the range starts at the spec's first day.
+# string key with a `date` projection, the pattern AWS documents: the projection type only tells
+# Athena how to build paths. Filter with the same format (`dt >= '2026-11-01'`), not a DATE
+# literal. The range starts at the spec's first day.
 
 resource "aws_glue_catalog_table" "truth" {
   for_each = local.truth_tables
