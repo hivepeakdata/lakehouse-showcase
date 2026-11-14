@@ -20,3 +20,17 @@ models:
     silver:
       +schema: lhs_silver
       +materialized: table
+
+# Truth (D7, ADR 0017): the sources and the reconciliation tests on them exist only under the
+# reconcile targets, so the pipeline's graph never contains a node that reads truth, whatever
+# is selected. IAM is the guarantee (lhs-dbt can't read truth); this keeps it from being tested.
+sources:
+  lhs:
+    truth:
+      +enabled: "{{ target.name.startswith('reconcile') }}"
+
+data_tests:
+  lhs:
+    truth:
+      +enabled: "{{ target.name.startswith('reconcile') }}"
+      +tags: [truth]

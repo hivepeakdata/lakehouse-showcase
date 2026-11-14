@@ -12,6 +12,8 @@ build/
 simulator/output/
 output/
 truth/
+# ...but dbt/models/truth/ holds generated dbt properties, not simulator truth
+!dbt/models/truth/
 *.parquet
 
 # Terraform
