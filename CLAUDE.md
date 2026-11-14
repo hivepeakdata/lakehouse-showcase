@@ -14,29 +14,31 @@ simulator/        Python data simulator (uv project), complete
   config/platforms.yml   the spec: tables, columns, volumes, distributions (source of truth)
   src/expense_sim/       package
   tests/                 spec tests + invariant tests
-terraform/        AWS infrastructure (S3 landing phase complete; bronze adds to lakehouse/)
+terraform/        AWS infrastructure (S3 landing and bronze complete; silver/gold add to lakehouse/)
   bootstrap/             management account: the Terraform state bucket. Never destroyed.
   org/                   management account: member account, Identity Center, SCPs, CloudTrail,
                          budget. Never destroyed.
-  lakehouse/             member account: buckets, workload roles, (bronze) Glue database and
-                         jobs. Destroyed after demos.
-scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011)
+  lakehouse/             member account: buckets, workload roles, Glue databases, bronze jobs,
+                         Athena workgroups, truth tables. Destroyed after demos.
+scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011); (later) dbt_run.sh
 docs/
   simulator-design.md    design and build slices for the simulator
   s3-landing-design.md   design and build slices for S3 landing and Terraform (complete)
   bronze-design.md       design and build slices for PySpark bronze on Iceberg (complete)
+  silver-gold-design.md  design and build slices for dbt silver and gold on Athena (in progress)
   runbooks/              manual steps Terraform can't do (AWS account set-up)
   adr/                   architecture decision records
 spark/            PySpark bronze job (uv project)
   src/lhs_bronze/        package: day and backfill jobs, `bronze check`
   glue/bronze_entry.py   Glue entry point, the only Glue-aware file (ADR 0013)
   tests/                 local Spark and Iceberg, no network
-(later) dbt/, airflow/
+dbt/              (slice 2) dbt project on Athena: staging, silver, gold, truth tests
+(later) airflow/
 ```
 
-The simulator, S3 landing and bronze are complete; the next phase (silver and gold with dbt) has
-no design yet. Change the simulator or bronze only to fix a bug or when a later phase needs
-something, and then follow the matching "Working on ..." section below.
+The simulator, S3 landing and bronze are complete; silver and gold (dbt) are being built from
+`docs/silver-gold-design.md`. Change the simulator or bronze only to fix a bug or when a later
+phase needs something, and then follow the matching "Working on ..." section below.
 
 ## Working on the simulator
 
@@ -75,10 +77,27 @@ something, and then follow the matching "Working on ..." section below.
   Iceberg jar is cached by a setup step, never downloaded during tests).
 - Infrastructure for bronze lives in `terraform/lakehouse` and follows the Terraform rules below.
 
+## Working on silver and gold (dbt/)
+
+- Read `docs/silver-gold-design.md` and ADRs 0015-0018 first. One build slice at a time;
+  decisions recorded there are settled; if one looks wrong, say so instead of working around it.
+- dbt-athena on Athena engine v3; every silver and gold table is Iceberg (format version 2) in
+  the Glue catalog, created by dbt, never by Terraform. Staging models are views in
+  `lhs_staging`; silver and gold are tables, never views (other engines can't read Athena views).
+- Silver is `<table>_versions` plus `<table>` (current), merged on the version key from the
+  `_landing_date` watermark; a change to a model's logic means `--full-refresh` (ADR 0016).
+- `platforms.yml` is the source of accepted values and residual thresholds; generate, never
+  hand-copy (D5).
+- Never give `lhs-dbt` (or any pipeline model) truth access: truth is read only by `tag:truth`
+  tests under the `reconcile` target and `lhs-reconcile` (ADR 0017).
+- Maintenance (`OPTIMIZE`, `VACUUM`) must never change a table's data: row counts and
+  data-column checksums unchanged, or the run fails (ADR 0018).
+- Develop against the `dev` target (`_dev` databases); dbt needs AWS, pytest still doesn't.
+
 ## Working on Terraform and AWS
 
-- Read `docs/s3-landing-design.md` and ADRs 0009-0012 first (and `docs/bronze-design.md` for
-  bronze resources). One build slice at a time, as for the
+- Read `docs/s3-landing-design.md` and ADRs 0009-0012 first (and `docs/bronze-design.md` or
+  `docs/silver-gold-design.md` for their resources). One build slice at a time, as for the
   simulator. Decisions recorded there are settled; if one looks wrong, say so instead of
   working around it.
 - **Changing real infrastructure needs the owner's OK in chat, every time.** You may run
@@ -103,7 +122,8 @@ something, and then follow the matching "Working on ..." section below.
 - Least privilege: every policy names its buckets and actions; no `*` resources on data actions.
   Write policies with `aws_iam_policy_document` data sources, not JSON strings.
 - AWS CLI profiles (from `aws configure sso`): `lhs-mgmt-admin`, `lhs-showcase-admin`,
-  `lhs-showcase-readonly`, and `lhs-simulator` (assumes `lhs-simulator-writer`). Roots in the
+  `lhs-showcase-readonly`, `lhs-simulator` (assumes `lhs-simulator-writer`), `lhs-dbt` and
+  `lhs-reconcile` (assume the roles of the same names). Roots in the
   member account use `lhs-mgmt-admin` for the state backend and `lhs-showcase-admin` for the
   provider. Use the read-only profile for looking around.
 - Shell scripts: `bash` with `set -euo pipefail`, checked with `shellcheck`.
