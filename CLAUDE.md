@@ -32,9 +32,10 @@ spark/            PySpark bronze job (uv project)
   src/lhs_bronze/        package: day and backfill jobs, `bronze check`
   glue/bronze_entry.py   Glue entry point, the only Glue-aware file (ADR 0013)
   tests/                 local Spark and Iceberg, no network
-dbt/              dbt project on Athena (uv): staging views, silver, truth tests; gold later
+dbt/              dbt project on Athena (uv): staging views, silver, truth tests, gold
   data_tests/            dbt generic tests;  tests/ is pytest (no AWS)
   models/truth/           truth sources + reconciliation tests, enabled only under reconcile targets
+  models/gold/            dims, fct_transactions, marts; business tests in data_tests/gold/
   scripts/gen_silver_yml.py   generates silver/_silver.yml and truth/_truth.yml from platforms.yml
 (later) airflow/
 ```
@@ -82,7 +83,7 @@ phase needs something, and then follow the matching "Working on ..." section bel
 
 ## Working on silver and gold (dbt/)
 
-- Read `docs/silver-gold-design.md` and ADRs 0015-0019 first. One build slice at a time;
+- Read `docs/silver-gold-design.md` and ADRs 0015-0020 first. One build slice at a time;
   decisions recorded there are settled; if one looks wrong, say so instead of working around it.
 - dbt-athena on Athena engine v3; every silver and gold table is Iceberg (format version 2) in
   the Glue catalog, created by dbt, never by Terraform. Staging models are views in

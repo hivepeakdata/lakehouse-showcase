@@ -20,6 +20,17 @@ models:
     silver:
       +schema: lhs_silver
       +materialized: table
+    gold:
+      +schema: lhs_gold
+      +materialized: table   # rebuilt each run (D8)
+
+# Windows from platforms.yml (pytest pins them): rows land at most max_delay_days late
+# (corruption.late_arrival.delay_days.max), and a transaction reaches its final status at most
+# max_settle_days after authorization (the larger of transactions.params clear_days and
+# cancel_days). Gold's orphan and business tests skip what may not have landed or settled yet.
+vars:
+  max_delay_days: 5
+  max_settle_days: 3
 
 # Truth (D7, ADR 0017): the sources and the reconciliation tests on them exist only under the
 # reconcile targets, so the pipeline's graph never contains a node that reads truth, whatever

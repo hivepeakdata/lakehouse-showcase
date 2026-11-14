@@ -1,0 +1,156 @@
+# Gold (D8). Business tests on the rules of the spec are in data_tests/gold/.
+version: 2
+models:
+- name: dim_account
+  description: Accounts with their business entity, type 1 (D8), plus the unknown member.
+  columns:
+  - name: account_key
+    data_tests: [unique, not_null]
+  - name: is_unknown_member
+    data_tests: [not_null]
+- name: dim_user
+  description: Users, type 1 (D8), plus the unknown member.
+  columns:
+  - name: user_key
+    data_tests: [unique, not_null]
+  - name: is_unknown_member
+    data_tests: [not_null]
+- name: dim_card
+  description: Cards, type 1 (D8), plus the unknown member.
+  columns:
+  - name: card_key
+    data_tests: [unique, not_null]
+  - name: is_unknown_member
+    data_tests: [not_null]
+- name: dim_budget
+  description: Budgets, type 1 (D8), plus the unknown member.
+  columns:
+  - name: budget_key
+    data_tests: [unique, not_null]
+  - name: is_unknown_member
+    data_tests: [not_null]
+- name: dim_merchant
+  description: Merchants, type 1 (D8), plus the unknown member.
+  columns:
+  - name: merchant_key
+    data_tests: [unique, not_null]
+  - name: is_unknown_member
+    data_tests: [not_null]
+- name: bridge_account_user
+  description: One row per account membership (D8); a user can belong to more than one account.
+  columns:
+  - name: membership_key
+    data_tests: [unique, not_null]
+  - name: account_key
+    data_tests: [not_null]
+  - name: user_key
+    data_tests: [not_null]
+- name: fct_transactions
+  description: >-
+    One row per transaction (D8): current status, a key to every dimension (the unknown member
+    where the parent hasn't landed or merchant_id stayed null), refunds linked both ways.
+  data_tests:
+  - same_row_count:
+      arguments:
+        compare: ref('transactions')
+  columns:
+  - name: transaction_id
+    data_tests: [unique, not_null]
+  - name: account_key
+    data_tests:
+    - not_null
+    - relationships:
+        arguments:
+          to: ref('dim_account')
+          field: account_key
+    - dimension_key_resolved:
+        arguments:
+          source: ref('transactions')
+          source_column: account_id
+          id_column: transaction_id
+          date_column: transaction_date
+  - name: card_key
+    data_tests:
+    - not_null
+    - relationships:
+        arguments:
+          to: ref('dim_card')
+          field: card_key
+    - dimension_key_resolved:
+        arguments:
+          source: ref('transactions')
+          source_column: card_id
+          id_column: transaction_id
+          date_column: transaction_date
+  - name: budget_key
+    data_tests:
+    - not_null
+    - relationships:
+        arguments:
+          to: ref('dim_budget')
+          field: budget_key
+    - dimension_key_resolved:
+        arguments:
+          source: ref('transactions')
+          source_column: budget_id
+          id_column: transaction_id
+          date_column: transaction_date
+  - name: user_key
+    data_tests:
+    - not_null
+    - relationships:
+        arguments:
+          to: ref('dim_user')
+          field: user_key
+    - dimension_key_resolved:
+        arguments:
+          source: ref('transactions')
+          source_column: user_id
+          id_column: transaction_id
+          date_column: transaction_date
+  - name: merchant_key
+    data_tests:
+    - not_null
+    - relationships:
+        arguments:
+          to: ref('dim_merchant')
+          field: merchant_key
+    - dimension_key_resolved:
+        arguments:
+          source: ref('transactions')
+          source_column: merchant_id
+          id_column: transaction_id
+          date_column: transaction_date
+  - name: original_transaction_id
+    description: >-
+      The purchase a refund refunds (null on purchases). A refund comes at least a day after its
+      purchase cleared, so its purchase has always landed: no orphan window.
+    data_tests:
+    - relationships:
+        arguments:
+          to: ref('fct_transactions')
+          field: transaction_id
+  - name: refund_transaction_id
+    description: The refund of this purchase, if any (a refund is always in full).
+    data_tests: [unique]
+- name: mart_budget_period_spend
+  description: Spend per budget and budget period against the budget's amount (D8, ADR 0005).
+  data_tests:
+  - unique_combination:
+      arguments:
+        columns: [budget_key, period_start]
+- name: mart_account_monthly_spend
+  description: Spend per account, month and merchant category against the credit limit at month end (D8).
+  data_tests:
+  - unique_combination:
+      arguments:
+        columns: [account_key, month, merchant_category]
+  columns:
+  - name: credit_limit
+    description: The account's credit limit in effect at the end of the month (accounts_versions).
+    data_tests:
+    - not_null:
+        config:
+          # every real account has a version valid at month end; the unknown member has none
+          # (the literal is macros/gold.sql's unknown_key())
+          where: "account_key <> '00000000-0000-0000-0000-000000000000'"

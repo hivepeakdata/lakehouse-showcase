@@ -1,6 +1,6 @@
 # Silver and gold design (dbt → Iceberg)
 
-Status: design complete; slices 1 to 3 built (see "As built"). All decisions made (owner,
+Status: design complete; slices 1 to 5 built (see "As built"). All decisions made (owner,
 2026-11-14; listed at the end).
 Depends on: [bronze design](bronze-design.md) (complete), ADR 0008 (corruption at arrival),
 ADR 0010 (truth readable only by tests), ADR 0012 (disposable infrastructure), ADRs 0013-0014
@@ -847,6 +847,90 @@ Against the same stack (scale 0.1 landing, bronze and `dev` silver to 2026-11-01
     `tag:truth` selects nothing;
   - pytest: the generated `_truth.yml` matches the spec; every silver table is reconciled.
 
+## As built: slice 5 (2026-11-14)
+
+Against the same stack (scale 0.1, `dev` silver to 2026-11-01), `dev` target (`lhs_gold_dev`).
+
+- **Models** (`models/gold/`, all Iceberg tables rebuilt each run, D8): `dim_account` (with its
+  business entity), `dim_user`, `dim_card`, `dim_budget`, `dim_merchant`,
+  `bridge_account_user`, `fct_transactions` (partitioned by `month(transaction_date)`, D6),
+  `mart_budget_period_spend`, `mart_account_monthly_spend`.
+- **Choices made here:**
+  - *Dimension keys are the source's natural ids* (`<dim>_key` = the uuid), not surrogate
+    integers. With type 1 dimensions rebuilt every run, a surrogate key would need a stable
+    sequence across rebuilds (Athena has no identity columns; `row_number()` renumbers on
+    every rebuild and would break anything holding old keys), and the uuids are already unique,
+    stable and engine-neutral. A type 2 dimension, if one is added, gets a version key then.
+    ([ADR 0020](adr/0020-gold-dimensions-keyed-on-natural-ids-with-an-unknown-member.md))
+  - *An unknown member per dimension,* key `00000000-0000-0000-0000-000000000000` (a nil uuid
+    can't collide with a generated one), labelled `Unknown`/`unknown`, flagged
+    `is_unknown_member`. Fact rows whose id has no dimension row (a parent still in flight, D4)
+    or no id at all (a residual null `merchant_id`) point there, so every fact joins with
+    inner joins and no spend drops out. Because gold is rebuilt each run, a late parent
+    resolves on the next run without a fix-up step.
+  - *Refunds linked both ways:* `original_transaction_id` on the refund (the spec's column) and
+    `refund_transaction_id` on the purchase, with a `unique` test (a refund is always in full,
+    so at most one per purchase).
+  - *Approved spend* is purchases not canceled (pending included, as the spec defines it),
+    by `authorized_at`'s date; refunds don't restore it and are their own column
+    (`refunded_amount`). The budget mart also splits it into `cleared_spend` and
+    `pending_spend` (the business tests need that) and has `remaining_amount`.
+  - *The account mart's credit limit is the one in effect at the end of the month,* from
+    silver's `accounts_versions` (limits rise over time; type 1 `dim_account` has only today's).
+    Grain account x month x merchant category; `credit_utilization` is the account's whole
+    month against its limit.
+  - *Windows from the spec, as dbt vars:* `max_delay_days` (5, the maximum arrival delay) and
+    `max_settle_days` (3, the larger of `clear_days` and `cancel_days`) in `dbt_project.yml`,
+    pinned to `platforms.yml` by pytest. Two vars don't justify generating gold's properties
+    file the way silver's is.
+- **Business tests** (`data_tests/gold/`, the simulator's rules, ADR 0005):
+  - `budget_period_spend_within_amount` and `card_period_spend_within_limit`: approved spend per
+    period never exceeds the budget's amount or the card's `spend_limit`. A period that ended
+    more than 8 days (delay + settle) before the last landing day has every final status
+    landed, so approved spend is held to the limit. In a later period a pending purchase may
+    still be canceled, so only cleared spend is checked there.
+  - `purchases_canceled_iff_over_limit`: reproduces the rule. A purchase is canceled **if and
+    only if** the earlier days' approved spend in its period, plus every attempt earlier that
+    day (canceled or not), plus itself exceeds the budget's amount or the card's limit. It
+    checks both directions, for purchases from 8 or more days before the last landing day (a
+    purchase on day L−8 has its final status by L−5 and that lands by L). A purchase whose
+    check can't be computed (its budget is the unknown member) fails rather than passing.
+  - `no_transactions_while_account_inactive`: point in time, the account's version valid at
+    `authorized_at` in `accounts_versions` exists and is `active` (transactions from the last
+    5 days skipped: a return from suspension may not have landed yet).
+  - Model tests (`_gold.yml`): `unique`/`not_null` on every dimension key and the fact's id;
+    `same_row_count` (the fact against silver `transactions`); per fact key `not_null`,
+    `relationships` to its dimension and `dimension_key_resolved` (the unknown member only for
+    a null source id or a row from the last 5 days); `relationships` from a refund's
+    `original_transaction_id` to the fact's `transaction_id` (no window: a refund comes days
+    after its purchase cleared); grain uniqueness on both marts; `not_null` on the account
+    mart's `credit_limit` for every real account.
+- **Done-when, checked 2026-11-14:**
+  - `dbt build --vars '{to_date: "2026-11-01"}'`: 158 of 158 pass (8 incremental, 17 table and
+    8 view models, 121 data tests, 4 unit tests), about 4 minutes 45 s; gold alone about 85 s;
+  - `fct_transactions` 814,988 rows = silver `transactions` 814,988; every fact row has every
+    dimension key: 9 rows on the unknown merchant (exactly slice 3's 9 current transactions
+    with a residual null `merchant_id`), 0 on any other unknown member, so 0 orphans outside
+    the window; 21,658 refunds, each linked to its purchase;
+  - business tests pass, and they do test something: 786,177 purchases (39,118 canceled)
+    checked by the cancel rule, 16,263 of 17,203 budget periods closed, with the highest
+    closed-period utilization exactly 1.00 (the limit binds), 810,498 transactions checked
+    against their account's status;
+  - the cancel test catches a wrong rule (the test's query with one change, counting
+    mismatches): ignoring card limits, 21,386; within a day counting only approved earlier
+    attempts instead of every attempt, 5,677; `>=` instead of `>`, 1 (a purchase exactly at
+    the limit). It passes only with the simulator's exact rule;
+  - pytest: the windows match the spec; every gold model has properties; every fact key has
+    its three tests.
+- **Added after the done-when check** (from review): the refund `relationships` test, the
+  account mart's `credit_limit` `not_null`, and the cancel test's failure on an uncomputable
+  check (160 nodes in a full build). Checked 2026-11-14 with
+  `dbt build --select path:models/gold --vars '{to_date: "2026-11-01"}'`: 55 of 55 pass
+  (9 table models, 46 data tests), about 1 minute 52 s.
+- **Not in this slice:** silver's `relationships` warnings with the orphan window (slice 3's
+  note): gold's `dimension_key_resolved` covers the fact's keys; the dimension-to-dimension
+  links (a card's budget, a budget's owner) are not tested.
+
 ## ADRs to write
 
 - [0015](adr/0015-dbt-runs-on-athena-with-dbt-athena.md): dbt runs on Athena with dbt-athena
@@ -863,6 +947,9 @@ Against the same stack (scale 0.1 landing, bronze and `dev` silver to 2026-11-01
 - [0019](adr/0019-silver-timestamps-are-zone-less-utc-at-microseconds.md): Silver and gold
   timestamps are zone-less UTC at microseconds, converted in silver, because of Athena's limits
   on Iceberg and view timestamp types (found in slice 2). Written.
+- [0020](adr/0020-gold-dimensions-keyed-on-natural-ids-with-an-unknown-member.md): Gold
+  dimensions are keyed on the source's natural ids, with an unknown member, not surrogate keys
+  (slice 5). Written.
 
 ## Out of scope for this phase
 
