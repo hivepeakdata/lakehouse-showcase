@@ -1,0 +1,100 @@
+version: 2
+
+# dbt unit tests for D4's rules: fixtures in, the model's select out (for a merge model, the
+# rows it would merge). They run in Athena like everything else (D1). Only the columns listed
+# under `expect` are compared.
+unit_tests:
+  - name: transactions_versions_out_of_order_copies_and_fill
+    description: >
+      Full build. The clearing update lands a day before its insert (late), and a copy of the
+      update lands two days later. Expect two versions ordered by updated_at, not _op; the copy
+      dropped and the update's lineage the first arrival's; the insert's null merchant_id filled
+      from the update, and merchant_name from merchants.
+    model: transactions_versions
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('stg_transactions')
+        rows:
+          - {id: t1, merchant_id: m1, status: cleared, _op: update, updated_at: "2026-01-03 09:00:00 UTC", _landing_date: "2026-01-03", _source_file: a}
+          - {id: t1, merchant_id: null, status: pending, _op: insert, updated_at: "2026-01-01 08:00:00 UTC", _landing_date: "2026-01-04", _source_file: b}
+          - {id: t1, merchant_id: m1, status: cleared, _op: update, updated_at: "2026-01-03 09:00:00 UTC", _landing_date: "2026-01-05", _source_file: c}
+      - input: ref('merchants_versions')
+        rows:
+          - {id: m1, name: Blue Bottle Coffee}
+    expect:
+      rows:
+        - {id: t1, status: pending, merchant_id: m1, merchant_name: Blue Bottle Coffee, _landing_date: "2026-01-04", valid_from: "2026-01-01 08:00:00", valid_to: "2026-01-03 09:00:00", is_current: false}
+        - {id: t1, status: cleared, merchant_id: m1, merchant_name: Blue Bottle Coffee, _landing_date: "2026-01-03", valid_from: "2026-01-03 09:00:00", valid_to: null, is_current: true}
+
+  - name: transactions_versions_late_version_and_later_fill
+    description: >
+      Incremental run. t2 has versions on Jan 1 and Jan 5 in silver; a version from Jan 3 lands
+      late: its predecessor's valid_to moves to Jan 3 and it gets valid_to Jan 5. t3's only
+      version in silver has a null merchant_id; its update lands with one: the earlier version is
+      filled too. A copy of t2's Jan 5 version re-arrives and is dropped (silver's row wins).
+    model: transactions_versions
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      - input: this
+        rows:
+          - {id: t2, merchant_id: m1, merchant_name: Blue Bottle Coffee, status: pending, updated_at: "2026-01-01 08:00:00", _landing_date: "2026-01-01", valid_from: "2026-01-01 08:00:00", valid_to: "2026-01-05 10:00:00", is_current: false}
+          - {id: t2, merchant_id: m1, merchant_name: Blue Bottle Coffee, status: canceled, updated_at: "2026-01-05 10:00:00", _landing_date: "2026-01-05", valid_from: "2026-01-05 10:00:00", valid_to: null, is_current: true}
+          - {id: t3, merchant_id: null, merchant_name: null, status: pending, updated_at: "2026-01-04 08:00:00", _landing_date: "2026-01-04", valid_from: "2026-01-04 08:00:00", valid_to: null, is_current: true}
+      - input: ref('stg_transactions')
+        rows:
+          - {id: t2, merchant_id: m1, status: pending, updated_at: "2026-01-03 12:00:00 UTC", _landing_date: "2026-01-06", _source_file: a}
+          - {id: t2, merchant_id: m1, status: canceled, updated_at: "2026-01-05 10:00:00 UTC", _landing_date: "2026-01-06", _source_file: a}
+          - {id: t3, merchant_id: m1, status: cleared, updated_at: "2026-01-06 09:00:00 UTC", _landing_date: "2026-01-06", _source_file: a}
+      - input: ref('merchants_versions')
+        rows:
+          - {id: m1, name: Blue Bottle Coffee}
+    expect:
+      rows:
+        - {id: t2, status: pending, merchant_id: m1, merchant_name: Blue Bottle Coffee, _landing_date: "2026-01-01", valid_from: "2026-01-01 08:00:00", valid_to: "2026-01-03 12:00:00", is_current: false}
+        - {id: t2, status: pending, merchant_id: m1, merchant_name: Blue Bottle Coffee, _landing_date: "2026-01-06", valid_from: "2026-01-03 12:00:00", valid_to: "2026-01-05 10:00:00", is_current: false}
+        - {id: t2, status: canceled, merchant_id: m1, merchant_name: Blue Bottle Coffee, _landing_date: "2026-01-05", valid_from: "2026-01-05 10:00:00", valid_to: null, is_current: true}
+        - {id: t3, status: pending, merchant_id: m1, merchant_name: Blue Bottle Coffee, _landing_date: "2026-01-04", valid_from: "2026-01-04 08:00:00", valid_to: "2026-01-06 09:00:00", is_current: false}
+        - {id: t3, status: cleared, merchant_id: m1, merchant_name: Blue Bottle Coffee, _landing_date: "2026-01-06", valid_from: "2026-01-06 09:00:00", valid_to: null, is_current: true}
+
+  - name: users_versions_email_filled_across_versions
+    description: >
+      The shared versions macro on another table: email (immutable) is filled from the other
+      version; is_active (mutable) stays each version's own.
+    model: users_versions
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('stg_users')
+        rows:
+          - {id: u1, email: null, is_active: true, updated_at: "2026-01-01 08:00:00 UTC", _landing_date: "2026-01-01", _source_file: a}
+          - {id: u1, email: ana.diaz@acme.com, is_active: false, updated_at: "2026-02-01 08:00:00 UTC", _landing_date: "2026-02-01", _source_file: a}
+    expect:
+      rows:
+        - {id: u1, email: ana.diaz@acme.com, is_active: true, is_current: false}
+        - {id: u1, email: ana.diaz@acme.com, is_active: false, is_current: true}
+
+  - name: stg_merchants_whitespace_undone_case_kept
+    description: >
+      merchants.name noise (ADR 0008): leading, trailing and doubled spaces are undone; upper and
+      lower case can't be recovered from the row and are kept (D4).
+    model: stg_merchants
+    given:
+      - input: source('bronze', 'merchants')
+        rows:
+          - {id: m1, name: " Blue Bottle Coffee"}
+          - {id: m2, name: "Blue Bottle Coffee "}
+          - {id: m3, name: "Blue  Bottle Coffee"}
+          - {id: m4, name: "BLUE BOTTLE COFFEE"}
+          - {id: m5, name: "Blue Bottle Coffee"}
+    expect:
+      rows:
+        - {id: m1, name: Blue Bottle Coffee}
+        - {id: m2, name: Blue Bottle Coffee}
+        - {id: m3, name: Blue Bottle Coffee}
+        - {id: m4, name: BLUE BOTTLE COFFEE}
+        - {id: m5, name: Blue Bottle Coffee}

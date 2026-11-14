@@ -1,6 +1,6 @@
 # Silver and gold design (dbt → Iceberg)
 
-Status: design complete; slices 1 and 2 built (see "As built"). All decisions made (owner,
+Status: design complete; slices 1 to 3 built (see "As built"). All decisions made (owner,
 2026-11-14; listed at the end).
 Depends on: [bronze design](bronze-design.md) (complete), ADR 0008 (corruption at arrival),
 ADR 0010 (truth readable only by tests), ADR 0012 (disposable infrastructure), ADRs 0013-0014
@@ -684,6 +684,84 @@ Against the stack from slice 1 (applied, scale 0.1 landing to 2026-11-01): the
     from the spec.
 - **Timing:** a full build of the 2 staging views, 2 versions models and 8 tests takes about 45 s;
   an incremental day about 35 s for the two models.
+
+## As built: slice 3 (2026-11-14)
+
+Against the same stack (scale 0.1 landing and bronze to 2026-11-01), `dev` target.
+
+- **One versions implementation** (`macros/versions.sql`): `version_ctes` (D3's three steps:
+  new versions deduplicated first-arrival, touched ids read back, immutable `fill` columns and
+  `valid_to` recomputed) and `changing_versions` on top for the five plain changing tables;
+  `transactions_versions` uses `version_ctes` plus its merchant-name join and extra touched ids;
+  `insert_only_versions` for `merchants` and `business_entities`. Column lists come from the
+  staging view (which pytest ties to the spec), so no model hand-copies them. Slice 2's two
+  models were moved onto the macros; a full refresh to 2026-11-01 gave the same checksums as
+  slice 2 (`transactions_versions` 4310910373080998372248, `merchants_versions`
+  -230524628340260439790), so the refactor changed nothing.
+- **Filled columns:** `transactions.merchant_id` and `users.email`, the spec's null-injection
+  columns (D4: immutable, filled across versions). No other column has injected nulls.
+- **Current tables:** `current_from()` selects `is_current` rows (every row for the insert-only
+  two) with every column but `valid_to` and `is_current`; `valid_from` stays (when the state
+  began). `transactions` is partitioned by `month(transaction_date)` (D6).
+- **Generated properties (D5), wider than D5 said:** dbt accepts one properties entry per model,
+  so generated accepted values can't sit beside hand-written tests of the same model.
+  `scripts/gen_silver_yml.py` therefore generates all of `models/silver/_silver.yml` from
+  `platforms.yml`: version keys (`unique_combination(id, updated_at)` or `unique` on `id`),
+  `not_null` on keys, `valid_history`, accepted values (categorical columns and `_op`),
+  and per null-injected column `filled_across_versions` plus `null_share_at_most` the spec's
+  rate. pytest regenerates it and fails on any difference. Accepted values sit on the versions
+  tables only (current rows are a subset).
+- **Spec change:** two columns emit values their distribution doesn't list: `transactions.status`
+  (`pending` before clearing) and `merchants.country` (the catch-all `other` is drawn from a
+  pool in the simulator's code). Both now carry `values:` (the field `_op` already had); the
+  simulator checks that `values` covers the distribution (`other` is exempt only where `values`
+  lists a pool beyond the distribution, since `merchants.category` has a real `other`), and a
+  test pins the country list to `pools.OTHER_COUNTRIES`. `terraform plan` now shows the bronze job's spec copy
+  (`aws_s3_object.bronze_spec`) to update: harmless (bronze reads types only), synced by the
+  next apply.
+- **New generic tests:** `valid_history` (each `valid_to` is the next `valid_from`, the last is
+  null, only it is current: no gaps, overlaps or second current row); `filled_across_versions`
+  (no key mixes a value and a null, or two different values, in an immutable column: the fill
+  takes any version's value, so this checks the column really never changes; exact, so the
+  share threshold can stay at the spec's rate); `null_share_at_most`. `copies_identical` now covers all 8 staging
+  models.
+- **dbt unit tests** (`models/silver/_unit_tests.yml`, run by `dbt build`): an update landing
+  before its insert plus a copy of it two days later, with the insert's null `merchant_id`
+  filled from the update (full build); a version landing between two known ones, moving its
+  predecessor's `valid_to`, and a later version filling an earlier one's null `merchant_id`
+  (incremental, `this` fixture); `email` filled while `is_active` stays per version; the
+  `merchants.name` whitespace variants, with upper case kept. A deliberately wrong expectation
+  fails. Three adaptations were needed on Athena:
+  - in a unit test `ref()` renders as a fixture CTE the catalog can't describe, `this` is a
+    string, and `graph` is empty, so column introspection resolves the fixture to its built
+    relation by the project's layout (`built_relation`), and `landing_bounds()` reads every
+    fixture row;
+  - dbt's `unit` materialization learns the output's types from an empty temp table, which
+    dbt-athena makes a Hive table, and Hive has no `timestamp(6)`. `macros/unit_test_materialization.sql`
+    is dbt-core 1.11.9's materialization with that one step changed: an Iceberg table, always in
+    the silver database (so a staging model's unit test needs no S3 grant on staging, D7), named
+    per unit test so tests of one model run in parallel, dropped after (Athena's `DROP TABLE`
+    removes an Iceberg table's files). It has to be re-copied when dbt-core is upgraded;
+  - unit tests need the upstream models built (the column types come from them), so they run
+    after a first build, as `dbt build`'s order gives.
+- **Done-when, checked 2026-11-14:**
+  - `dbt build --vars '{to_date: "2026-11-01"}'`: 105 nodes pass (24 models, 77 data tests,
+    4 unit tests), so current tables have one row per key, `not_null` and `unique` hold on every
+    key, every validity history is gap-free with one current version, and accepted values hold;
+  - versions counts equal bronze's distinct version keys: `accounts` 1,757, `users` 2,513,
+    `account_user_memberships` 2,315, `budgets` 2,981, `cards` 4,702, `business_entities`
+    1,005 (plus slice 2's two);
+  - a full refresh equals the incremental chain (full refresh to 2026-10-30, then 10-31, then
+    11-01) on all 16 tables (row counts and checksums); a second run with no new landing day
+    merges 0 rows into every versions table and leaves all 16 checksums unchanged;
+  - residuals: 1 null `email` in bronze, 0 after filling; 13 `transactions_versions` rows (9
+    current transactions) keep a null `merchant_id`; 1,017 current transactions are `pending`;
+  - pytest: the generated `_silver.yml` matches the spec.
+- **Timing:** a full build with all tests about 3.5 minutes; the data tests are ~3 s each,
+  4 at a time.
+- **Not in this slice:** `relationships` tests with the 5-day orphan window (D4, D5) are not
+  built yet; they fit the generator (`references` in the spec) and belong with gold's unknown
+  members in slice 5.
 
 ## ADRs to write
 

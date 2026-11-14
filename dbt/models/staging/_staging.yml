@@ -1,9 +1,29 @@
 version: 2
 
+# Silver keeps one row per version key (D4), which is only safe because upstream's copies are
+# exact (ADR 0008): copies_identical fails if two different rows share a key.
 models:
   - name: stg_merchants
     data_tests:
       - copies_identical: {arguments: {key: [id]}}
+  - name: stg_business_entities
+    data_tests:
+      - copies_identical: {arguments: {key: [id]}}
+  - name: stg_accounts
+    data_tests:
+      - copies_identical: {arguments: {key: [id, updated_at]}}
+  - name: stg_users
+    data_tests:
+      - copies_identical: {arguments: {key: [id, updated_at]}}
+  - name: stg_account_user_memberships
+    data_tests:
+      - copies_identical: {arguments: {key: [id, updated_at]}}
+  - name: stg_budgets
+    data_tests:
+      - copies_identical: {arguments: {key: [id, updated_at]}}
+  - name: stg_cards
+    data_tests:
+      - copies_identical: {arguments: {key: [id, updated_at]}}
   - name: stg_transactions
     data_tests:
       - copies_identical: {arguments: {key: [id, updated_at]}}

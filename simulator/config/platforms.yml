@@ -128,7 +128,13 @@ platforms:
             data_type: string
             format: "^[0-9]{4}$"
             notes: "real ISO 18245 merchant category code consistent with category"
-          - {name: country, data_type: string, distribution: {US: 0.92, CA: 0.02, GB: 0.02, DE: 0.01, MX: 0.01, JP: 0.01, other: 0.01}}
+          - name: country
+            data_type: string
+            distribution: {US: 0.92, CA: 0.02, GB: 0.02, DE: 0.01, MX: 0.01, JP: 0.01, other: 0.01}
+            # Every value the column can take: the catch-all "other" is drawn from a pool
+            # (pools.OTHER_COUNTRIES, checked against this list in the tests). Silver's
+            # accepted-values tests are generated from it.
+            values: [US, CA, GB, DE, MX, JP, FR, AU, IN, BR, NL, SG, IE, KR]
           - {name: created_at, data_type: timestamp_utc}
         rules:
           - "Popularity follows a power law (Zipf, transactions.params.merchant_zipf_s): the top 1% of merchants receive ~40% of purchases. Popularity is generator state, not a column."
@@ -513,6 +519,7 @@ platforms:
           - name: status
             data_type: string
             distribution: {cleared: 0.96, canceled: 0.04}
+            values: [pending, cleared, canceled]   # every value, including the transient one
             notes: "final status; 'pending' exists only until clearing or cancel. An outcome of limit enforcement (rules), not a draw: approximate target, calibrated in slice 4"
           - {name: updated_at, data_type: timestamp_utc}
         lifecycle:

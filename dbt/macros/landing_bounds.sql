@@ -6,7 +6,8 @@
 {% macro landing_bounds() -%}
     {%- set to_date = var('to_date', none) -%}
     {%- set watermark = none -%}
-    {%- if execute and is_incremental() -%}
+    {#- In a unit test `this` is a fixture CTE: read every fixture row. -#}
+    {%- if execute and is_incremental() and not is_fixture(this) -%}
         {%- set result = run_query('select cast(max(_landing_date) as varchar) from ' ~ this) -%}
         {%- set watermark = result.columns[0].values()[0] -%}
     {%- endif -%}
