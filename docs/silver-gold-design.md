@@ -546,14 +546,17 @@ upload and the bronze backfill.
 
 ## ADRs to write
 
-- 0015: dbt runs on Athena with dbt-athena (D1), and why not dbt-glue or dbt-spark in a Glue
-  job.
-- 0016: Silver is a deduplicated version log plus current state, incremental on the
-  `_landing_date` watermark (D2, D3, D4's two general rules, D9's bounds for a day).
-- 0017: Reconciliation reads truth through a test-only role and dbt target (D7); could instead
-  be an amendment to ADR 0010.
-- Possibly 0018: each Iceberg layer is maintained by the engine that writes it (D6): Spark for
-  bronze, Athena for silver and gold.
+- [0015](adr/0015-dbt-runs-on-athena-with-dbt-athena.md): dbt runs on Athena with dbt-athena
+  (D1), and why not dbt-glue or dbt-spark in a Glue job. Written.
+- [0016](adr/0016-silver-is-a-version-log-plus-current-state-on-a-landing-date-watermark.md):
+  Silver is a deduplicated version log plus current state, incremental on the `_landing_date`
+  watermark (D2, D3, D4's two general rules, D9's bounds for a day). Written.
+- [0017](adr/0017-reconciliation-reads-truth-through-a-test-only-role-and-dbt-target.md):
+  Reconciliation reads truth through a test-only role and dbt target (D7); a new ADR that
+  extends ADR 0010 rather than an amendment to it. Written.
+- [0018](adr/0018-each-iceberg-layer-is-maintained-by-the-engine-that-writes-it.md): Each
+  Iceberg layer is maintained by the engine that writes it (D6): Spark for bronze, Athena for
+  silver and gold. Written.
 
 ## Out of scope for this phase
 
