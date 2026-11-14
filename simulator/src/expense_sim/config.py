@@ -133,6 +133,16 @@ class Column(_Strict):
             raise ValueError(f"{self.name}: primary key cannot be nullable")
         if isinstance(self.distribution, dict):
             _check_categorical(self.distribution, f"column {self.name}")
+            # `values` lists every value the column can take (silver's accepted values), so it
+            # must cover every drawn value. "other" may be a catch-all filled from a pool
+            # (merchants.country), whose members `values` then lists instead of "other"; where
+            # `values` adds nothing beyond the distribution, "other" is a real value
+            # (merchants.category) and must be listed like any other.
+            if self.values is not None:
+                pool = set(self.values) - set(self.distribution)
+                missing = set(self.distribution) - ({"other"} if pool else set()) - set(self.values)
+                if missing:
+                    raise ValueError(f"{self.name}: values miss drawn values {sorted(missing)}")
         return self
 
 

@@ -1,5 +1,6 @@
 # Credentials come from the caller (D9): AWS_PROFILE=lhs-dbt for dev and prod, lhs-reconcile for
-# the truth tests. LHS_ACCOUNT_ID names the buckets, e.g.
+# the truth tests: reconcile checks the prod databases, reconcile_dev the _dev ones.
+# LHS_ACCOUNT_ID names the buckets, e.g.
 #   export LHS_ACCOUNT_ID=$(aws sts get-caller-identity --profile lhs-dbt --query Account --output text)
 lhs:
   target: dev
@@ -21,6 +22,10 @@ lhs:
     prod:
       <<: *athena
     reconcile:
+      <<: *athena
+      work_group: lhs-reconcile
+      s3_staging_dir: "s3://lhs-{{ env_var('LHS_ACCOUNT_ID') }}-ops/athena/lhs-reconcile/"
+    reconcile_dev:
       <<: *athena
       work_group: lhs-reconcile
       s3_staging_dir: "s3://lhs-{{ env_var('LHS_ACCOUNT_ID') }}-ops/athena/lhs-reconcile/"

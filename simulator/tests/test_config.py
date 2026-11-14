@@ -174,6 +174,30 @@ def test_every_merchant_country_has_a_currency():
     assert set(OTHER_COUNTRIES) <= set(params.country_currency)
 
 
+def test_merchant_country_values_are_the_drawn_countries():
+    """`values` (silver's accepted values) is exactly what the generator can emit."""
+    country = load_spec().platforms[PLATFORM].table("merchants").column("country")
+    drawn = set(country.distribution) - {"other"} | set(OTHER_COUNTRIES)
+    assert set(country.values) == drawn
+
+
+def test_values_must_cover_the_distribution(raw_spec):
+    raw = copy.deepcopy(raw_spec)
+    status = next(c for c in _table(raw, "transactions")["columns"] if c["name"] == "status")
+    status["values"] = ["pending", "cleared"]
+    with pytest.raises(ValidationError, match="values miss drawn values"):
+        Spec.model_validate(raw)
+
+
+def test_other_is_a_real_value_without_a_pool(raw_spec):
+    """merchants.category's "other" is a category, not a pool: `values` must list it."""
+    raw = copy.deepcopy(raw_spec)
+    category = next(c for c in _table(raw, "merchants")["columns"] if c["name"] == "category")
+    category["values"] = [k for k in category["distribution"] if k != "other"]
+    with pytest.raises(ValidationError, match=r"values miss drawn values \['other'\]"):
+        Spec.model_validate(raw)
+
+
 def _descriptor(corruption: dict) -> dict:
     return corruption["descriptor_noise"][0]
 

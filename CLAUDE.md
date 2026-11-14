@@ -32,8 +32,10 @@ spark/            PySpark bronze job (uv project)
   src/lhs_bronze/        package: day and backfill jobs, `bronze check`
   glue/bronze_entry.py   Glue entry point, the only Glue-aware file (ADR 0013)
   tests/                 local Spark and Iceberg, no network
-dbt/              dbt project on Athena (uv): staging views, silver versions; gold, truth tests later
+dbt/              dbt project on Athena (uv): staging views, silver, truth tests; gold later
   data_tests/            dbt generic tests;  tests/ is pytest (no AWS)
+  models/truth/           truth sources + reconciliation tests, enabled only under reconcile targets
+  scripts/gen_silver_yml.py   generates silver/_silver.yml and truth/_truth.yml from platforms.yml
 (later) airflow/
 ```
 
@@ -172,6 +174,9 @@ uv run dbt build                          # dev target: lhs_staging_dev, lhs_sil
 uv run dbt build --vars '{to_date: "2026-11-01"}'    # read landing days up to D (D9)
 uv run dbt build --full-refresh           # backfill
 uv run dbt run-operation fingerprint --args '{table: lhs_silver_dev.transactions_versions}'
+uv run python scripts/gen_silver_yml.py   # after a spec change: regenerate silver and truth tests
+# reconciliation (D7): truth tests under lhs-reconcile; reconcile_dev checks the _dev databases
+AWS_PROFILE=lhs-reconcile uv run dbt test --target reconcile_dev --select tag:truth --no-populate-cache
 uv run pytest                             # spec checks, no AWS
 uv run ruff check . && uv run ruff format .
 ```

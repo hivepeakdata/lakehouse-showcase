@@ -8,25 +8,4 @@
     on_schema_change='fail',
 ) }}
 
-{%- set columns = [
-    'id', 'name', 'category', 'mcc', 'country', 'created_at',
-    '_op', '_extracted_at', '_batch_id', '_landing_date', '_source_file', '_ingested_at', '_run_id',
-] %}
-
-with arrived as (
-    select {{ utc_select(ref('stg_merchants'), columns) }}
-    from {{ ref('stg_merchants') }}
-    where {{ landing_bounds() }}
-),
-
--- Among copies, the first arrival, so lineage points at it (D4).
-ranked as (
-    select
-        *,
-        row_number() over (partition by id order by _landing_date, _source_file) as copy_rank
-    from arrived
-)
-
-select {{ columns | join(', ') }}
-from ranked
-where copy_rank = 1
+{{ insert_only_versions(ref('stg_merchants')) }}

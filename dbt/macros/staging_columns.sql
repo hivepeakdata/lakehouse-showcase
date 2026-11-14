@@ -17,7 +17,7 @@
 {% macro utc_select(relation, columns) -%}
     {%- set types = {} -%}
     {%- if execute -%}
-        {%- for col in adapter.get_columns_in_relation(relation) -%}
+        {%- for col in adapter.get_columns_in_relation(built_relation(relation)) -%}
             {%- do types.update({col.name | lower: col.data_type | lower}) -%}
         {%- endfor -%}
     {%- endif -%}

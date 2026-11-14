@@ -1,6 +1,6 @@
 # Silver and gold design (dbt → Iceberg)
 
-Status: design complete; slices 1 and 2 built (see "As built"). All decisions made (owner,
+Status: design complete; slices 1 to 3 built (see "As built"). All decisions made (owner,
 2026-11-14; listed at the end).
 Depends on: [bronze design](bronze-design.md) (complete), ADR 0008 (corruption at arrival),
 ADR 0010 (truth readable only by tests), ADR 0012 (disposable infrastructure), ADRs 0013-0014
@@ -468,7 +468,7 @@ shellcheck, dbt run through `uv run --project dbt`), with four subcommands:
 |---|---|---|
 | `day D` | `dbt build` of the pipeline models and their tests (truth tests excluded) for landing day D | `lhs-dbt` |
 | `backfill` | `dbt build --full-refresh` | `lhs-dbt` |
-| `reconcile` | `dbt test --select tag:truth --target reconcile` | `lhs-reconcile` |
+| `reconcile` | `dbt test --select tag:truth --target reconcile --no-populate-cache` (slice 4) | `lhs-reconcile` |
 | `maintain` | `dbt run-operation maintain` (D6) | `lhs-dbt` |
 
 - **Bounds for `day D`:** each model reads landing days from **min(W+1, D) to D**, where W is
@@ -491,7 +491,8 @@ shellcheck, dbt run through `uv run --project dbt`), with four subcommands:
   `s3://lhs-<acct>-ops/dbt/<date>/<run id>/`; any failed model or test exits non-zero.
 - **Credentials come from the caller:** the script assumes no role. Locally,
   `AWS_PROFILE=lhs-dbt` (or `lhs-reconcile`); in Airflow, the task's role. `profiles.yml` has
-  three targets: `prod`, `dev` (the `_dev` databases, D7) and `reconcile`. The script is the same
+  three targets: `prod`, `dev` (the `_dev` databases, D7) and `reconcile` (slice 4 added
+  `reconcile_dev`, which checks the `_dev` databases). The script is the same
   everywhere, and the choice of role stays in infrastructure, where IAM reviews it.
 - **Deferred to the Airflow phase:** how Airflow runs the script (a `BashOperator`, a container on
   ECS, or astronomer-cosmos with one task per model). dbt's Python dependencies often clash with
@@ -684,6 +685,167 @@ Against the stack from slice 1 (applied, scale 0.1 landing to 2026-11-01): the
     from the spec.
 - **Timing:** a full build of the 2 staging views, 2 versions models and 8 tests takes about 45 s;
   an incremental day about 35 s for the two models.
+
+## As built: slice 3 (2026-11-14)
+
+Against the same stack (scale 0.1 landing and bronze to 2026-11-01), `dev` target.
+
+- **One versions implementation** (`macros/versions.sql`): `version_ctes` (D3's three steps:
+  new versions deduplicated first-arrival, touched ids read back, immutable `fill` columns and
+  `valid_to` recomputed) and `changing_versions` on top for the five plain changing tables;
+  `transactions_versions` uses `version_ctes` plus its merchant-name join and extra touched ids;
+  `insert_only_versions` for `merchants` and `business_entities`. Column lists come from the
+  staging view (which pytest ties to the spec), so no model hand-copies them. Slice 2's two
+  models were moved onto the macros; a full refresh to 2026-11-01 gave the same checksums as
+  slice 2 (`transactions_versions` 4310910373080998372248, `merchants_versions`
+  -230524628340260439790), so the refactor changed nothing.
+- **Filled columns:** `transactions.merchant_id` and `users.email`, the spec's null-injection
+  columns (D4: immutable, filled across versions). No other column has injected nulls.
+- **Current tables:** `current_from()` selects `is_current` rows (every row for the insert-only
+  two) with every column but `valid_to` and `is_current`; `valid_from` stays (when the state
+  began). `transactions` is partitioned by `month(transaction_date)` (D6).
+- **Generated properties (D5), wider than D5 said:** dbt accepts one properties entry per model,
+  so generated accepted values can't sit beside hand-written tests of the same model.
+  `scripts/gen_silver_yml.py` therefore generates all of `models/silver/_silver.yml` from
+  `platforms.yml`: version keys (`unique_combination(id, updated_at)` or `unique` on `id`),
+  `not_null` on keys, `valid_history`, accepted values (categorical columns and `_op`),
+  and per null-injected column `filled_across_versions` plus `null_share_at_most` the spec's
+  rate. pytest regenerates it and fails on any difference. Accepted values sit on the versions
+  tables only (current rows are a subset).
+- **Spec change:** two columns emit values their distribution doesn't list: `transactions.status`
+  (`pending` before clearing) and `merchants.country` (the catch-all `other` is drawn from a
+  pool in the simulator's code). Both now carry `values:` (the field `_op` already had); the
+  simulator checks that `values` covers the distribution (`other` is exempt only where `values`
+  lists a pool beyond the distribution, since `merchants.category` has a real `other`), and a
+  test pins the country list to `pools.OTHER_COUNTRIES`. `terraform plan` now shows the bronze job's spec copy
+  (`aws_s3_object.bronze_spec`) to update: harmless (bronze reads types only), synced by the
+  next apply.
+- **New generic tests:** `valid_history` (each `valid_to` is the next `valid_from`, the last is
+  null, only it is current: no gaps, overlaps or second current row); `filled_across_versions`
+  (no key mixes a value and a null, or two different values, in an immutable column: the fill
+  takes any version's value, so this checks the column really never changes; exact, so the
+  share threshold can stay at the spec's rate); `null_share_at_most`. `copies_identical` now covers all 8 staging
+  models.
+- **dbt unit tests** (`models/silver/_unit_tests.yml`, run by `dbt build`): an update landing
+  before its insert plus a copy of it two days later, with the insert's null `merchant_id`
+  filled from the update (full build); a version landing between two known ones, moving its
+  predecessor's `valid_to`, and a later version filling an earlier one's null `merchant_id`
+  (incremental, `this` fixture); `email` filled while `is_active` stays per version; the
+  `merchants.name` whitespace variants, with upper case kept. A deliberately wrong expectation
+  fails. Three adaptations were needed on Athena:
+  - in a unit test `ref()` renders as a fixture CTE the catalog can't describe, `this` is a
+    string, and `graph` is empty, so column introspection resolves the fixture to its built
+    relation by the project's layout (`built_relation`), and `landing_bounds()` reads every
+    fixture row;
+  - dbt's `unit` materialization learns the output's types from an empty temp table, which
+    dbt-athena makes a Hive table, and Hive has no `timestamp(6)`. `macros/unit_test_materialization.sql`
+    is dbt-core 1.11.9's materialization with that one step changed: an Iceberg table, always in
+    the silver database (so a staging model's unit test needs no S3 grant on staging, D7), named
+    per unit test so tests of one model run in parallel, dropped after (Athena's `DROP TABLE`
+    removes an Iceberg table's files). It has to be re-copied when dbt-core is upgraded;
+  - unit tests need the upstream models built (the column types come from them), so they run
+    after a first build, as `dbt build`'s order gives.
+- **Done-when, checked 2026-11-14:**
+  - `dbt build --vars '{to_date: "2026-11-01"}'`: 105 nodes pass (24 models, 77 data tests,
+    4 unit tests), so current tables have one row per key, `not_null` and `unique` hold on every
+    key, every validity history is gap-free with one current version, and accepted values hold;
+  - versions counts equal bronze's distinct version keys: `accounts` 1,757, `users` 2,513,
+    `account_user_memberships` 2,315, `budgets` 2,981, `cards` 4,702, `business_entities`
+    1,005 (plus slice 2's two);
+  - a full refresh equals the incremental chain (full refresh to 2026-10-30, then 10-31, then
+    11-01) on all 16 tables (row counts and checksums); a second run with no new landing day
+    merges 0 rows into every versions table and leaves all 16 checksums unchanged;
+  - residuals: 1 null `email` in bronze, 0 after filling; 13 `transactions_versions` rows (9
+    current transactions) keep a null `merchant_id`; 1,017 current transactions are `pending`;
+  - pytest: the generated `_silver.yml` matches the spec.
+- **Timing:** a full build with all tests about 3.5 minutes; the data tests are ~3 s each,
+  4 at a time.
+- **Not in this slice:** `relationships` tests with the 5-day orphan window (D4, D5) are not
+  built yet; they fit the generator (`references` in the spec) and belong with gold's unknown
+  members in slice 5.
+
+## As built: slice 4 (2026-11-14)
+
+Against the same stack (scale 0.1 landing, bronze and `dev` silver to 2026-11-01), the
+`reconcile_dev` target under `lhs-reconcile`.
+
+- **Two generic tests, attached to the truth sources** (`models/truth/_truth.yml`, generated by
+  `scripts/gen_silver_yml.py` from `platforms.yml` with the silver file, and pinned by pytest):
+  - `matches_truth` (assertions 1-4 per table): full outer join of a silver table and its truth
+    table on truth's data columns (not `_*`, not `dt`), returning `extra` (silver key not in
+    truth), `missing` (truth row from at least 5 days before the last landing day not in
+    silver), `differs` (a column differs other than by an allowed residual class; `differing`
+    names the columns) and `duplicate` (a silver key held twice). Run twice per table: on the
+    versions table keyed on the version key, and on the current table keyed on `id` against
+    truth's latest version per id, skipping ids whose latest truth version is still inside the
+    window. 16 tests.
+  - `truth_residuals_at_most` (assertion 4's counts): the share of matched rows keeping one
+    residual class in one column is at most a threshold from the spec. 4 tests.
+- **Residual classes, from the spec's corruption section:** null injection gives `null`
+  (silver null, truth not), at most the injection rate (`transactions.merchant_id` 0.003,
+  `users.email` 0.001); whitespace-and-case noise gives `case` (equal ignoring case), at most
+  the rate x the share of case variants (2 of 5) x 1.5 (`merchants.name` 0.012; expected 0.008,
+  1.5 leaves room for sampling noise at ~5,000 merchants while a broken whitespace fix, 2.5x,
+  still fails); descriptor noise (`transactions.merchant_name`, rebuilt from `merchants.name`
+  via `merchant_id`) inherits both: `null` with `merchant_id`'s threshold, and `case` without a
+  threshold of its own, since its count follows how often each case-noisy merchant is used.
+  The generator takes a descriptor's source from the spec (the `_id` column that `references`
+  the named table) and fails if it isn't there, so a spec change can't quietly widen what's
+  allowed. Every other column must match exactly.
+- **The `null` limit is a ceiling, not the expected count:** filling leaves far fewer nulls than
+  were injected (13 of about 4,900 `merchant_id` nulls at scale 0.1), so a broken fill would
+  sit near the limit and might pass. The exact check on the fill is silver's
+  `filled_across_versions` (slice 3), which fails on any key that mixes a value and a null;
+  reconciliation only bounds what reaches truth. A tighter limit would need the share of keys
+  with a single version, which the spec doesn't give.
+- **Choices made here:**
+  - *The last landing day* is `max(_landing_date)` of `transactions_versions` (transactions land
+    every day). Truth is read up to that day only, so truth uploaded ahead of silver isn't
+    counted missing. One day for all tables: a sparse table like `merchants` is held to the
+    same day, which is stronger than its own stale watermark.
+  - *Timestamps compared at milliseconds* (slice 1's finding): silver's are truncated with
+    `date_trunc('millisecond', ...)`, which matches how Athena reads truth's (it truncates:
+    `.956815` reads as `.956`), on the join key too.
+  - *Truth exists only under the reconcile targets:* `dbt_project.yml` enables the `truth`
+    source and the tests under `models/truth/` only when the target name starts with
+    `reconcile`, and tags the tests `truth`. Under `dev` and `prod` no node reads truth, so no
+    selector (`dbt build -s transactions_versions+` included, which would otherwise pick up a
+    test attached to the model) can reach it. IAM remains the guarantee; this keeps it from
+    being exercised by accident. Rejected: a default selector excluding `tag:truth` (any
+    explicit `--select` bypasses it).
+  - *A `reconcile_dev` target* (checks `_dev`; `reconcile` checks prod, as D9's daily chain
+    needs): `generate_schema_name` treats `reconcile` like `prod`. D9 listed three targets;
+    this is the fourth, for the same reason `dev` exists.
+  - *`--no-populate-cache`:* before running, dbt lists every database in the graph to fill
+    its relation cache, including `lhs_staging*`, which `lhs-reconcile` can't read (and
+    `--cache-selected-only` still lists it). The tests introspect only the tables they
+    compare, so the reconcile command skips the cache rather than widening the role.
+  - *The case tolerance (1.5) lives in the generator, not the spec:* the spec describes the
+    data the simulator emits (rates, variants); the tolerance is the test's allowance for
+    sampling noise around the expected count, so it belongs with the test. The threshold
+    itself is still computed from the spec's rate and variants, never copied.
+  - *An empty selection must fail:* `dbt test --select tag:truth` selecting nothing only warns
+    and exits 0 (for example if `models/truth/_truth.yml` were missing, as a too-broad
+    `truth/` rule in `.gitignore` briefly made it). `dbt_run.sh reconcile` (slice 6) must fail
+    when no truth test ran.
+- **Done-when, checked 2026-11-14:**
+  - `dbt test --target reconcile_dev --select tag:truth --no-populate-cache` under
+    `lhs-reconcile`: 20 of 20 pass (about 1 minute, 4 threads), so all four assertions hold for
+    every table at scale 0.1. The 48 truth `transactions` versions silver doesn't have are all
+    from 2026-10-28 to 11-01 (inside the window); with the window set to 0 the same query
+    returns exactly those 48 as `missing`;
+  - residuals: `merchants.name` case 39 of 5,000 (0.78%, limit 1.2%); `transactions`
+    `merchant_id` and `merchant_name` null 13 of 1,628,944 versions; `users.email` 0; 7,639
+    `transactions_versions` rows (3,820 current) differ from truth only in `merchant_name` case;
+  - a deliberately broken model (the version dedupe's `copy_rank = 1` filter removed, full
+    refresh of `transactions_versions` and `transactions`): `truth_transactions_versions`
+    fails with 3,213 `duplicate` keys, and `truth_transactions_current` still passes (only the
+    latest copy is current), so a dedupe bug and a latest-per-key bug fail different tests
+    (D2). Restored and rebuilt: checksum 4310910373080998372248 again;
+  - under `lhs-dbt` (same command, `AWS_PROFILE=lhs-dbt`), every truth test errors on
+    `glue:GetTable` on `lhs_truth`, so it is stopped at the catalog; under the `dev` target
+    `tag:truth` selects nothing;
+  - pytest: the generated `_truth.yml` matches the spec; every silver table is reconciled.
 
 ## ADRs to write
 
