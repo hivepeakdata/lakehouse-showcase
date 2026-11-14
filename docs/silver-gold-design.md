@@ -1,6 +1,6 @@
 # Silver and gold design (dbt → Iceberg)
 
-Status: draft. D1-D3 decided (owner, 2026-11-14); every other decision below has
+Status: draft. D1-D3 and D6 decided (owner, 2026-11-14); every other decision below has
 options and a recommendation for the owner and is still open. Nothing is built.
 Depends on: [bronze design](bronze-design.md) (complete), ADR 0008 (corruption at arrival),
 ADR 0010 (truth readable only by tests), ADR 0012 (disposable infrastructure), ADRs 0013-0014
@@ -271,10 +271,10 @@ one copy. Whether that is generated YAML checked in or a macro is a slice 3 deta
 
 Bronze is partitioned for replaying landing days; silver and gold are partitioned for queries.
 
-| Table | Recommended partitioning | Why |
+| Table | Partitioning | Why |
 |---|---|---|
 | `transactions_versions` | `month(updated_at)` | Each run's merge touches the last month or two (late rows are at most 5 days late); 83 partitions from 2020 |
-| `transactions` (current), `fct_transactions` | `month(transaction_date)` | Queries filter by business date; the merge of new versions touches recent months |
+| `transactions` (current), `fct_transactions` | `month(transaction_date)` | Queries filter by business date; rebuilt each run (D3), so the partitions are written whole |
 | Other silver and gold tables | Unpartitioned | Small (thousands to tens of thousands of rows at scale 0.1); partitions would only add files |
 
 Alternatives: **daily partitions** (match bronze, but ~2,500 partitions break Athena's 100 per
@@ -295,10 +295,44 @@ as delete files. Options:
 | C. `OPTIMIZE` as a post-hook on every incremental model | Never fragmented | Rewrites on every run; costs more than it saves at this size |
 | D. Glue managed optimizers | AWS runs them | Same objection as in bronze D6: tables are created by dbt, not Terraform, and timing is AWS's |
 
-**Recommendation: A**, run after the backfill and then weekly, with
-`write.target-file-size-bytes` left at the default and Iceberg format version 2 set on every
-table through `table_properties` (as bronze, until every query engine reads v3). Slice 6 measures
-files before and after.
+**Decided (owner, 2026-11-14): the partitioning above, and option B: Athena maintains silver
+and gold from a dbt macro.** Bronze keeps its own Spark job, `lhs-bronze-maintenance`,
+unchanged.
+
+- **The rule: each layer is maintained by the engine that writes it.** Spark writes bronze and
+  maintains it; Athena writes silver and gold (through dbt) and maintains them. No table has two
+  engines committing to it, Spark never has to compact the delete files Athena's merges leave,
+  `lhs-bronze` keeps its bronze-only role, and dbt covers its own lifecycle (build, test,
+  maintain).
+- **What gets maintained:** compaction targets the versions tables, where every merge adds small
+  files and delete files. Tables rebuilt each run (the current tables, gold) are rewritten whole,
+  so they only need snapshot expiry and orphan removal; how dbt-athena swaps a rebuilt Iceberg
+  table, and what it leaves behind, is checked in slice 2.
+- **How:** `dbt run-operation maintain`, a macro that runs per table
+  `OPTIMIZE ... REWRITE DATA USING BIN_PACK` (versions tables) and `VACUUM` (every table:
+  snapshot expiry and orphan removal in one statement), with retention set through the table
+  properties `vacuum_min_snapshots_to_keep` and `vacuum_max_snapshot_age_seconds` (7 days of
+  snapshots, as bronze). Run after the backfill and then weekly, through D9's script.
+- **The bronze guards, ported to SQL** (CLAUDE.md: maintenance must never change a table's
+  data): every table's row count is unchanged; on a table that `OPTIMIZE` rewrote, a checksum
+  over the data columns (a sum of Athena's `xxhash64` over each row) is unchanged. Any
+  difference fails the run. The SQL version of bronze's "no referenced file deleted": after
+  `VACUUM`, the checksum query runs on every table and reads every live data file, so a file the
+  current snapshot still needs but `VACUUM` removed fails the run (a full scan per table, weekly:
+  fractions of a cent at this scale).
+- **Format:** Iceberg format version 2 on every table through `table_properties` (as bronze,
+  until every query engine reads v3); `write.target-file-size-bytes` left at the default.
+- **What this costs:** two maintenance implementations (Spark for bronze, SQL for silver and
+  gold), so the guard logic exists twice. Accepted: the alternative was two engines writing one
+  table and widening a bronze role to the other layers.
+- **Rejected:** A, generalising the bronze job (one tool, guards already built, but Spark
+  maintaining Athena-written tables and a wider `lhs-bronze`); C, `OPTIMIZE` as a post-hook on
+  every run (rewrites more than it saves at this size); D, Glue managed optimizers (tables
+  created by dbt, not Terraform, and timing is AWS's, as in bronze D6). Athena maintaining
+  bronze too was not considered worth it: the bronze job is built and measured, and compaction
+  has nothing to do there.
+- **Measured in slice 6:** data files of `transactions_versions` before and after; here the
+  file count really does drop.
 
 ### D7. Glue databases, IAM and where truth is read
 
@@ -402,7 +436,6 @@ All in `terraform/lakehouse` (disposable, ADR 0012), each change with the owner'
 - Roles `lhs-dbt` and `lhs-reconcile` with `aws_iam_policy_document` policies naming their
   buckets, prefixes, databases and workgroups (no `*` on data actions); trust for the account's
   Identity Center roles, as `lhs-simulator-writer` has.
-- If D6 A: the maintenance job and its role extended to `lhs_silver` and `lhs_gold`.
 - dbt creates every silver and gold table; Terraform never manages them (as for bronze).
   `destroy` drops them with the databases. A rebuild is `apply`, upload, bronze backfill,
   `dbt_run.sh backfill`.
@@ -442,8 +475,8 @@ upload and the bronze backfill.
   `_landing_date` watermark (D2, D3, D4's two general rules).
 - 0017: Reconciliation reads truth through a test-only role and dbt target (D7); could instead
   be an amendment to ADR 0010.
-- Possibly 0018: one maintenance job for every Iceberg layer (D6), or an amendment to
-  ADR 0014's maintenance notes.
+- Possibly 0018: each Iceberg layer is maintained by the engine that writes it (D6): Spark for
+  bronze, Athena for silver and gold.
 
 ## Out of scope for this phase
 
@@ -468,6 +501,10 @@ Decided:
   `max(_landing_date)` (no lookback; `from_date` override for reruns of older days); validity
   stored and recomputed for every touched key; all eight current tables rebuilt each run;
   `--full-refresh` as the backfill and after any change to past days; no microbatch.
+- D6 (2026-11-14): `month(updated_at)` for `transactions_versions`, `month(transaction_date)`
+  for current `transactions` and `fct_transactions`, everything else unpartitioned; silver and
+  gold maintained by Athena (`OPTIMIZE`, `VACUUM`) from a dbt macro, weekly, with bronze's guards
+  ported to SQL; bronze keeps its Spark maintenance job; format version 2.
 
 Open, recommendations in brackets:
 
@@ -477,9 +514,6 @@ Open, recommendations in brackets:
   case-insensitively; recovering case from transactions as an optional stretch].
 - D5: data quality [dbt tests with severities, accepted values from `platforms.yml`, no
   quarantine tables].
-- D6: partitioning and compaction [monthly partitions on the business timestamp for the
-  transaction tables, others unpartitioned; generalise the bronze maintenance job to silver and
-  gold, weekly; format version 2].
 - D7: databases, roles and truth [`lhs_silver`, `lhs_gold`, `_dev` twins, `lhs_truth` external
   tables; `lhs-dbt` and test-only `lhs-reconcile`; reconciliation as dbt tests under a separate
   target, with a 5-day held-row window].
