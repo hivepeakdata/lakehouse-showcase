@@ -53,6 +53,23 @@ aws glue start-job-run --profile lhs-showcase-admin --region us-west-2 --job-nam
 buckets, and pushes the simulator's state to the ops bucket last, so a failed run can simply be
 rerun ([ADR 0011](docs/adr/0011-upload-replaces-each-days-folder-and-pushes-state-last.md)).
 
+**dbt profiles** (silver and gold; the roles exist once `terraform/lakehouse` is applied). dbt
+runs with whichever role the caller's credentials are: `lhs-dbt` for the pipeline, `lhs-reconcile`
+only for the truth tests ([ADR 0017](docs/adr/0017-reconciliation-reads-truth-through-a-test-only-role-and-dbt-target.md)).
+Add to `~/.aws/config`, like `lhs-simulator` in the runbook (step 10):
+
+```ini
+[profile lhs-dbt]
+role_arn = arn:aws:iam::<showcase_account_id>:role/lhs-dbt
+source_profile = lhs-showcase-admin
+region = us-west-2
+
+[profile lhs-reconcile]
+role_arn = arn:aws:iam::<showcase_account_id>:role/lhs-reconcile
+source_profile = lhs-showcase-admin
+region = us-west-2
+```
+
 **Down** (removes the buckets with their contents and the writer role; the account, sign-in,
 guardrails and Terraform state stay):
 

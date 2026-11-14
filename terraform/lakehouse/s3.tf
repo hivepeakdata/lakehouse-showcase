@@ -7,8 +7,14 @@ locals {
   zones = {
     landing   = "Corrupted daily batches - bronze reads this"
     truth     = "Clean batches - only tests may read this"
-    ops       = "Simulator state under state/ and Glue job code under jobs/"
-    lakehouse = "Iceberg warehouse - bronze tables under warehouse/lhs_bronze.db/"
+    ops       = "Simulator state under state/ - Glue job code under jobs/ - Athena results under athena/"
+    lakehouse = "Iceberg warehouse - bronze silver and gold tables under warehouse/"
+  }
+
+  # Prefixes whose objects expire, per zone: Athena query results are only needed while dbt reads
+  # them back, and would otherwise pile up with every run (silver design, Terraform).
+  expiring_prefixes = {
+    ops = { "athena/" = 7 }
   }
 
   bucket_names = { for zone in keys(local.zones) : zone => "lhs-${var.showcase_account_id}-${zone}" }
@@ -76,6 +82,22 @@ resource "aws_s3_bucket_lifecycle_configuration" "zone" {
 
     abort_incomplete_multipart_upload {
       days_after_initiation = 7
+    }
+  }
+
+  dynamic "rule" {
+    for_each = lookup(local.expiring_prefixes, each.key, {})
+    content {
+      id     = "expire-${trimsuffix(rule.key, "/")}"
+      status = "Enabled"
+
+      filter {
+        prefix = rule.key
+      }
+
+      expiration {
+        days = rule.value
+      }
     }
   }
 }

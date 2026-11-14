@@ -1,13 +1,10 @@
-# Workload roles (ADR 0009, item 4). Later phases add test and engine roles here.
+# Workload roles (ADR 0009, item 4). Later phases add engine roles here.
 
-# --- lhs-simulator-writer (ADR 0011) --------------------------------------------------------
-# Used by scripts/sim_run.sh, locally through the lhs-simulator CLI profile and later by Airflow,
-# so the permissions are exercised before the scheduler exists.
-
-# Who may assume it: the account's Identity Center administrator role. SSO role names carry a
+# Who may assume the roles people run from the CLI (lhs-simulator-writer, lhs-dbt,
+# lhs-reconcile): the account's Identity Center administrator role. SSO role names carry a
 # generated suffix, so the trust matches the principal ARN by pattern instead of naming the role.
 # Airflow's role is added when Airflow exists.
-data "aws_iam_policy_document" "simulator_writer_trust" {
+data "aws_iam_policy_document" "sso_admin_trust" {
   statement {
     effect  = "Allow"
     actions = ["sts:AssumeRole"]
@@ -27,10 +24,14 @@ data "aws_iam_policy_document" "simulator_writer_trust" {
   }
 }
 
+# --- lhs-simulator-writer (ADR 0011) --------------------------------------------------------
+# Used by scripts/sim_run.sh, locally through the lhs-simulator CLI profile and later by Airflow,
+# so the permissions are exercised before the scheduler exists.
+
 resource "aws_iam_role" "simulator_writer" {
   name               = "lhs-simulator-writer"
   description        = "Uploads simulator output to landing, truth and ops/state (ADR 0011)"
-  assume_role_policy = data.aws_iam_policy_document.simulator_writer_trust.json
+  assume_role_policy = data.aws_iam_policy_document.sso_admin_trust.json
 }
 
 # Landing and truth: whole buckets. Ops: only state/. No bucket-level actions (policy, ACL,
@@ -204,4 +205,313 @@ resource "aws_iam_role_policy" "bronze" {
   name   = "bronze"
   role   = aws_iam_role.bronze.id
   policy = data.aws_iam_policy_document.bronze.json
+}
+
+# --- Shared by lhs-dbt and lhs-reconcile (silver design D7) -------------------------------------
+# Athena runs queries with the caller's credentials, so each role needs the S3 and Glue
+# permissions of what it queries, plus its own workgroup and results prefix.
+
+locals {
+  glue_catalog_arn = "arn:aws:glue:${var.region}:${var.showcase_account_id}:catalog"
+  glue_db_arn      = "arn:aws:glue:${var.region}:${var.showcase_account_id}:database"
+  glue_table_arn   = "arn:aws:glue:${var.region}:${var.showcase_account_id}:table"
+  athena_catalog   = "arn:aws:athena:${var.region}:${var.showcase_account_id}:datacatalog/AwsDataCatalog"
+
+  # Running queries in one workgroup (Athena docs, "running queries in a specified workgroup").
+  athena_query_actions = [
+    "athena:GetWorkGroup",
+    "athena:StartQueryExecution",
+    "athena:StopQueryExecution",
+    "athena:GetQueryExecution",
+    "athena:BatchGetQueryExecution",
+    "athena:ListQueryExecutions",
+    "athena:GetQueryResults",
+    "athena:GetQueryResultsStream",
+  ]
+
+  # Catalog metadata through Athena's API (dbt-athena reads the catalog this way too).
+  athena_catalog_actions = [
+    "athena:GetDataCatalog",
+    "athena:ListDatabases",
+    "athena:GetDatabase",
+    "athena:ListTableMetadata",
+    "athena:GetTableMetadata",
+  ]
+
+  # Reading a table's definition. GetPartitions: Athena asks for it on CREATE TABLE and on
+  # Hive-style tables; Iceberg and partition-projected tables have no Glue partitions.
+  glue_read_actions = ["glue:GetDatabase", "glue:GetTable", "glue:GetTables", "glue:GetPartitions"]
+
+  # Workgroup results: Athena writes the result files and reads them back for GetQueryResults.
+  athena_results_object_actions = [
+    "s3:GetObject",
+    "s3:PutObject",
+    "s3:AbortMultipartUpload",
+    "s3:ListMultipartUploadParts",
+  ]
+
+  dbt_db_arns = [for db in aws_glue_catalog_database.dbt : db.arn]
+  dbt_table_arns = [
+    for db in keys(local.dbt_databases) : "${local.glue_table_arn}/${db}/*"
+  ]
+
+  # Silver and gold databases (no staging), prod and dev: what reconciliation may read.
+  reconcile_dbs = [for db in keys(local.dbt_databases) : db if !startswith(db, "lhs_staging")]
+}
+
+# --- lhs-dbt (silver design D7) ----------------------------------------------------------------
+# The pipeline role: dbt build, run and maintain, locally through the lhs-dbt CLI profile and
+# later from Airflow. Reads bronze, writes staging, silver and gold. Nothing on truth (ADR 0010,
+# ADR 0017) and no write on bronze.
+
+resource "aws_iam_role" "dbt" {
+  name               = "lhs-dbt"
+  description        = "dbt on Athena: bronze to staging, silver and gold (ADRs 0015-0016)"
+  assume_role_policy = data.aws_iam_policy_document.sso_admin_trust.json
+}
+
+data "aws_iam_policy_document" "dbt" {
+  statement {
+    sid       = "RunQueriesInOwnWorkgroup"
+    effect    = "Allow"
+    actions   = local.athena_query_actions
+    resources = [aws_athena_workgroup.lhs["dbt"].arn]
+  }
+
+  statement {
+    sid       = "ReadCatalogThroughAthena"
+    effect    = "Allow"
+    actions   = local.athena_catalog_actions
+    resources = [local.athena_catalog]
+  }
+
+  # Listing database names (dbt checks its schemas exist). Names only: tables are per database.
+  statement {
+    sid       = "ListDatabases"
+    effect    = "Allow"
+    actions   = ["glue:GetDatabases"]
+    resources = [local.glue_catalog_arn, "${local.glue_db_arn}/*"]
+  }
+
+  statement {
+    sid     = "ReadBronzeCatalog"
+    effect  = "Allow"
+    actions = local.glue_read_actions
+    resources = [
+      local.glue_catalog_arn,
+      aws_glue_catalog_database.bronze.arn,
+      "${local.glue_table_arn}/${local.bronze_db}/*",
+    ]
+  }
+
+  # Create, commit and drop tables and views in its own databases. dbt-athena replaces a table
+  # by building a temporary one and swapping it in through the Glue API (UpdateTable,
+  # DeleteTable), and expires the old Glue table versions it leaves (versions_to_keep). No
+  # CreateDatabase or DeleteDatabase: the databases are Terraform's.
+  statement {
+    sid    = "WriteDbtCatalog"
+    effect = "Allow"
+    actions = concat(local.glue_read_actions, [
+      "glue:CreateTable",
+      "glue:UpdateTable",
+      "glue:DeleteTable",
+      "glue:GetTableVersion",
+      "glue:GetTableVersions",
+      "glue:DeleteTableVersion",
+      "glue:BatchDeleteTableVersion",
+    ])
+    resources = concat([local.glue_catalog_arn], local.dbt_db_arns, local.dbt_table_arns)
+  }
+
+  # Athena looks up the region of every bucket a query touches.
+  statement {
+    sid       = "BucketLocations"
+    effect    = "Allow"
+    actions   = ["s3:GetBucketLocation"]
+    resources = [aws_s3_bucket.zone["lakehouse"].arn, aws_s3_bucket.zone["ops"].arn]
+  }
+
+  statement {
+    sid       = "ListWarehouse"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.zone["lakehouse"].arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values = concat(
+        [local.bronze_prefix, "${local.bronze_prefix}/*"],
+        [for p in local.dbt_write_prefixes : "${p}*"],
+      )
+    }
+  }
+
+  statement {
+    sid       = "ReadBronzeData"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.zone["lakehouse"].arn}/${local.bronze_prefix}/*"]
+  }
+
+  # Delete: merges, table swaps and VACUUM (snapshot expiry, orphan removal; ADR 0018).
+  statement {
+    sid    = "ReadWriteSilverGoldData"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:DeleteObject",
+      "s3:AbortMultipartUpload",
+      "s3:ListMultipartUploadParts",
+    ]
+    resources = [for p in local.dbt_write_prefixes : "${aws_s3_bucket.zone["lakehouse"].arn}/${p}*"]
+  }
+
+  statement {
+    sid       = "ListOwnAthenaResults"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket", "s3:ListBucketMultipartUploads"]
+    resources = [aws_s3_bucket.zone["ops"].arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["${local.athena_results_prefix}/dbt", "${local.athena_results_prefix}/dbt/*"]
+    }
+  }
+
+  statement {
+    sid       = "ReadWriteOwnAthenaResults"
+    effect    = "Allow"
+    actions   = local.athena_results_object_actions
+    resources = ["${aws_s3_bucket.zone["ops"].arn}/${local.athena_results_prefix}/dbt/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "dbt" {
+  name   = "dbt"
+  role   = aws_iam_role.dbt.id
+  policy = data.aws_iam_policy_document.dbt.json
+}
+
+# --- lhs-reconcile (ADR 0017) ------------------------------------------------------------------
+# Test-only: reads truth, silver and gold, writes nothing but its own Athena results. Never used
+# by a pipeline step.
+
+resource "aws_iam_role" "reconcile" {
+  name               = "lhs-reconcile"
+  description        = "Reconciliation tests: read truth, silver and gold; write nothing (ADR 0017)"
+  assume_role_policy = data.aws_iam_policy_document.sso_admin_trust.json
+}
+
+data "aws_iam_policy_document" "reconcile" {
+  statement {
+    sid       = "RunQueriesInOwnWorkgroup"
+    effect    = "Allow"
+    actions   = local.athena_query_actions
+    resources = [aws_athena_workgroup.lhs["reconcile"].arn]
+  }
+
+  statement {
+    sid       = "ReadCatalogThroughAthena"
+    effect    = "Allow"
+    actions   = local.athena_catalog_actions
+    resources = [local.athena_catalog]
+  }
+
+  statement {
+    sid       = "ListDatabases"
+    effect    = "Allow"
+    actions   = ["glue:GetDatabases"]
+    resources = [local.glue_catalog_arn, "${local.glue_db_arn}/*"]
+  }
+
+  # Table definitions only; no create, update or delete anywhere.
+  statement {
+    sid     = "ReadTruthSilverGoldCatalog"
+    effect  = "Allow"
+    actions = local.glue_read_actions
+    resources = concat(
+      [local.glue_catalog_arn, aws_glue_catalog_database.truth.arn],
+      ["${local.glue_table_arn}/${local.truth_db}/*"],
+      [for db in local.reconcile_dbs : aws_glue_catalog_database.dbt[db].arn],
+      [for db in local.reconcile_dbs : "${local.glue_table_arn}/${db}/*"],
+    )
+  }
+
+  statement {
+    sid     = "BucketLocations"
+    effect  = "Allow"
+    actions = ["s3:GetBucketLocation"]
+    resources = [
+      aws_s3_bucket.zone["truth"].arn,
+      aws_s3_bucket.zone["lakehouse"].arn,
+      aws_s3_bucket.zone["ops"].arn,
+    ]
+  }
+
+  # Truth is read whole, as the simulator writer writes it whole: it holds nothing else.
+  statement {
+    sid       = "ListTruth"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.zone["truth"].arn]
+  }
+
+  statement {
+    sid       = "ReadTruth"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.zone["truth"].arn}/*"]
+  }
+
+  statement {
+    sid       = "ListSilverGold"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.zone["lakehouse"].arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = [for p in local.dbt_write_prefixes : "${p}*"]
+    }
+  }
+
+  statement {
+    sid       = "ReadSilverGold"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = [for p in local.dbt_write_prefixes : "${aws_s3_bucket.zone["lakehouse"].arn}/${p}*"]
+  }
+
+  statement {
+    sid       = "ListOwnAthenaResults"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket", "s3:ListBucketMultipartUploads"]
+    resources = [aws_s3_bucket.zone["ops"].arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values = [
+        "${local.athena_results_prefix}/reconcile",
+        "${local.athena_results_prefix}/reconcile/*",
+      ]
+    }
+  }
+
+  statement {
+    sid       = "ReadWriteOwnAthenaResults"
+    effect    = "Allow"
+    actions   = local.athena_results_object_actions
+    resources = ["${aws_s3_bucket.zone["ops"].arn}/${local.athena_results_prefix}/reconcile/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "reconcile" {
+  name   = "reconcile"
+  role   = aws_iam_role.reconcile.id
+  policy = data.aws_iam_policy_document.reconcile.json
 }
