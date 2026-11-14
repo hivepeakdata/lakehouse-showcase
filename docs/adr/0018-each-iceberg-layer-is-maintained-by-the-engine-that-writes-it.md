@@ -34,8 +34,9 @@ whether to extend the bronze job to silver and gold or maintain them with Athena
    unchanged; after `VACUUM`, the checksum query runs on every table and so reads every live
    data file, which fails the run if a file the current snapshot needs was removed. Any
    difference fails the run.
-5. **Format version 2 everywhere** (set in `table_properties`), as bronze, until every query
-   engine reads v3.
+5. **Format version 2 everywhere**, as bronze, until every query engine reads v3. Nothing needs
+   setting: Athena creates only v2 tables (checked in slice 2; first written here as "set in
+   `table_properties`").
 
 ## Alternatives considered
 

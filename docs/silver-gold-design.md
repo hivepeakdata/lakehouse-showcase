@@ -628,7 +628,8 @@ Against the stack from slice 1 (applied, scale 0.1 landing to 2026-11-01): the
   an Athena view's columns are stored as Hive types, which have no `timestamp(6)` (creating the
   view fails; a plain `timestamp` would cut microseconds). So staging passes bronze's timestamps
   through unchanged and **silver converts them when it reads staging**, to UTC
-  `timestamp(6)`, chosen by column type (`utc_select` macro), not a hand-kept list. Silver keeps
+  `timestamp(6)`, chosen by column type (`utc_select` macro), not a hand-kept list
+  ([ADR 0019](adr/0019-silver-timestamps-are-zone-less-utc-at-microseconds.md)). Silver keeps
   bronze's microseconds; reconciliation still compares at milliseconds (slice 1 finding).
 - **`merchants_versions`:** `merge` on `id` with `update_condition='false'`, so it only inserts;
   among copies, the earliest `_landing_date`, then `_source_file`.
@@ -697,6 +698,9 @@ Against the stack from slice 1 (applied, scale 0.1 landing to 2026-11-01): the
 - [0018](adr/0018-each-iceberg-layer-is-maintained-by-the-engine-that-writes-it.md): Each
   Iceberg layer is maintained by the engine that writes it (D6): Spark for bronze, Athena for
   silver and gold. Written.
+- [0019](adr/0019-silver-timestamps-are-zone-less-utc-at-microseconds.md): Silver and gold
+  timestamps are zone-less UTC at microseconds, converted in silver, because of Athena's limits
+  on Iceberg and view timestamp types (found in slice 2). Written.
 
 ## Out of scope for this phase
 

@@ -80,7 +80,7 @@ phase needs something, and then follow the matching "Working on ..." section bel
 
 ## Working on silver and gold (dbt/)
 
-- Read `docs/silver-gold-design.md` and ADRs 0015-0018 first. One build slice at a time;
+- Read `docs/silver-gold-design.md` and ADRs 0015-0019 first. One build slice at a time;
   decisions recorded there are settled; if one looks wrong, say so instead of working around it.
 - dbt-athena on Athena engine v3; every silver and gold table is Iceberg (format version 2) in
   the Glue catalog, created by dbt, never by Terraform. Staging models are views in
