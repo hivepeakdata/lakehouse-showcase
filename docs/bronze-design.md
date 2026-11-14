@@ -1,7 +1,7 @@
 # Bronze design (PySpark → Iceberg)
 
-Status: all decisions made (owner, 2026-11-13; listed at the end); slices 1-3 built (see "As
-built").
+Status: complete. All decisions made (owner, 2026-11-13; listed at the end; D6 corrected in
+slice 4); slices 1-4 built (see "As built").
 Depends on: [S3 landing design](s3-landing-design.md) (complete), ADR 0008 (corruption at
 arrival), ADRs 0010-0012 (buckets, upload order, disposable infrastructure)
 
@@ -221,6 +221,26 @@ and tests stay local and network-free. ADR 0013.
   - `remove_orphan_files` older than 3 days, so it never deletes a file a running job is still
     writing.
   It runs after the backfill and then monthly (from Airflow later).
+- **Corrected in slice 4 (owner, 2026-11-13): compaction has nothing to do in bronze** (recorded
+  as an amendment to [ADR 0014](adr/0014-bronze-is-raw-partitioned-by-landing-day-and-replaced-per-day.md)). Measured
+  on the real tables: every partition holds exactly one data file (`transactions`: 2,482
+  partitions, 2,482 files of ~67 KiB), because each run writes one file per landing day (the
+  hash distribution in slice 1) and a rerun replaces it. Iceberg compaction only merges files
+  within a partition, so `rewrite_data_files` finds nothing, and "the file count drops" could
+  never be met with daily partitions. Bronze's small-file cost is the partition count, the
+  price D4 accepted for one-commit daily replaces; silver, partitioned differently, is where
+  compaction will matter. The job keeps `rewrite_data_files` (with `min-input-files` 2) for a
+  day that does arrive in several files, and adds `rewrite_manifests`, since every commit adds
+  manifests. Monthly partitions were rejected again: replacing one day inside a month partition
+  is no longer a whole-file overwrite in one commit (ADR 0014).
+- **Retention is measured from the wall clock, so it can be overridden per run**
+  (`--snapshot-days`, `--orphan-days`, `--compact-after-days`; defaults 7, 3 and 7). Everything
+  in a fresh table is new, so a run with the defaults deletes nothing; slice 4's demonstration
+  run uses `--snapshot-days 0` (the newest snapshot is always kept). Orphan removal can't go
+  under a day, so it never deletes a file a running job has just written.
+- **The job fails if maintenance changed the data:** it takes each table's row count and a
+  checksum over the data columns (everything but `_ingested_at` and `_run_id`) before and
+  after.
 - **Why not Glue's managed table optimizers** (the same three operations, run by AWS): they are
   configured per table, and the tables exist only after the first job run, so the set-up would
   sit outside Terraform (or catalog-wide through `UpdateCatalog`). Their timing is AWS's, which
@@ -274,7 +294,7 @@ All in `terraform/lakehouse` (disposable, ADR 0012):
   three `aws_glue_job`s: `lhs-bronze-day`, `lhs-bronze-backfill` and `lhs-bronze-maintenance`
   (same code, different arguments, worker counts and timeouts).
 - `destroy` takes the Glue tables with the database. A rebuild is `apply`, the simulator upload,
-  then the bronze backfill.
+  then the bronze backfill (and maintenance; checked in the slice 4 drill).
 
 ## Cost
 
@@ -291,7 +311,7 @@ The budget alarm (`lhs-monthly-cost`, $25) stays the backstop; jobs get a timeou
 | 1 | `spark/` project: the bronze job (day and backfill) running under local PySpark against a local landing tree and a local Iceberg catalog; tests | For a scale 0.01 landing tree: row counts per table and day equal landing's; `day D` run twice gives the same rows (ignoring `_ingested_at` and `_run_id`); rerunning `day D` after its landing folder for a table is removed leaves no rows for that table and day; duplicates and late rows are kept; `transactions` has both merchant columns with the right nulls; an unexpected, missing or retyped column fails the run, and a `transactions` file with the wrong merchant column for its landing day fails it too; null keys are kept; tests pass with no network |
 | 2 | Terraform: lakehouse bucket, `lhs_bronze`, `lhs-bronze` role, log group, job objects (code zip, entry point, spec), the day and backfill Glue jobs (maintenance arrives in slice 4) | `plan` empty after apply; a trivial job run logs to `/lhs/glue/bronze` and imports PyYAML (confirming both slice 2 checks in D7); the role can read landing and write only under `lhs_bronze.db/`, and can't read truth; the IAM policy names its buckets and catalog resources (no `*` on data actions) |
 | 3 | Run in AWS: upload scale 0.1 landing, bronze backfill, then `day` for the next two days (simulator upload, then bronze) | Row counts per table and `_landing_date` in bronze equal the landing files'; rerunning a day's job leaves the counts unchanged; the tables show in the Glue catalog |
-| 4 | The maintenance job (code, local test, run in AWS) and the teardown drill | After compaction, row counts and a checksum over the data columns are unchanged and the file count drops; `destroy`, `apply`, upload and backfill give the same bronze rows (data columns) as before |
+| 4 | The maintenance job (code, local test, run in AWS) and the teardown drill | After maintenance, row counts and a checksum over the data columns are unchanged, files only old snapshots used are deleted and manifests don't increase (corrected from "the file count drops after compaction"; see D6); locally, a day split into several files is compacted to one; `destroy`, `apply`, upload and backfill give the same bronze rows (data columns) as before |
 
 ## As built: slice 1 (2026-11-13)
 
@@ -436,6 +456,73 @@ Scale 0.1 in AWS: `sim_run.sh backfill --scale 0.1 --as-of 2026-11-01`, the
   session for the old role had to be deleted before the upload (as in the landing slice 4
   drill; the README describes it).
 
+## As built: slice 4 (2026-11-13)
+
+- **Maintenance job:** `lhs_bronze/maintenance.py` and a `maintenance` run mode in the entry
+  point; `lhs-bronze-maintenance` (2 G.1X workers, 30-minute timeout) in `glue.tf`. Per table:
+  `rewrite_data_files` (days older than 7, `min-input-files` 2), `rewrite_manifests`,
+  `expire_snapshots` (keeps the newest), `remove_orphan_files` (at least a day). Each table's
+  row count and data-column checksum (`check.fingerprint`) are taken before and after, and the
+  run fails if they differ. No new IAM: the role already lists, reads, writes and deletes under
+  `lhs_bronze.db/`. The procedures get the catalog-qualified table name; without the catalog,
+  Iceberg first tries `lhs_bronze` as a catalog and logs a `CATALOG_NOT_FOUND` per call.
+- **The checksum:** per row, `xxhash64` of the row as JSON (so moving a value to another
+  column changes it), summed as `decimal(38,0)` (a 64-bit sum would overflow and, with ANSI
+  mode on, fail). Order and file layout don't matter; duplicate rows count every time.
+- **Local tests** (5): a day split into five files is compacted to one and old snapshots'
+  files are deleted, checksum unchanged; recent days and snapshots are left alone; an orphan
+  older than three days is removed and a younger one kept; the checksum ignores the run
+  columns but sees a changed value; an orphan window under a day is refused.
+- **The finding that corrected D6:** before writing the job, the real tables showed one data
+  file per partition everywhere, so compaction can't reduce the file count (see D6).
+- **Maintenance in AWS** (`--snapshot-days 0`, after slice 3's runs), 543 s, 1,087
+  DPU-seconds. For every table: data files unchanged (compaction found nothing), files
+  referenced by any snapshot down by 2 (the files the two reruns of 2026-11-03 replaced),
+  manifests 4 to 1 (`merchants` already 1), snapshots 7 to 1, no orphans, checksum unchanged.
+  Most of the time is probably the two checksum passes, each reading every data file (~9.4k
+  small files); not measured. A cheaper option, if it matters: skip the checksum for a table
+  whose compaction rewrote nothing.
+- **Teardown drill**, from slice 4's state (all 8 checksums recorded from the maintenance run):
+
+  | Step | Result |
+  |---|---|
+  | `destroy` | 37 resources in 29 s; afterwards no buckets, Glue database or jobs, log groups or `lhs-*` roles in the account |
+  | `apply` | 37 resources in 63 s; `plan` empty afterwards |
+  | upload | `sim_run.sh backfill --scale 0.1 --as-of 2026-11-01`, `day 2026-11-02`, `day 2026-11-03`: 399 s |
+  | `lhs-bronze-backfill` | 547 s, 2,190 DPU-seconds |
+  | `lhs-bronze-maintenance` (defaults) | 447 s, 895 DPU-seconds; nothing to do (all new), checksums taken |
+
+  All 8 tables came back with the same row counts and data-column checksums as before
+  (`transactions`: 1,636,005 rows), and `bronze check` matched landing on every landing day.
+  The rebuild needed the cached `lhs-simulator-writer` CLI session deleted first, as before.
+- **Maintenance runtime cut by 59% (after the drill, owner's request).** The job now times each
+  step per table (Glue writes stdout to the log only when the job ends, so log timestamps
+  couldn't show it). A baseline run with the slice 4 behaviour (`--verify full --parallel 1`)
+  on the rebuilt tables: 483 s, 967 DPU-seconds; of its 433 s of maintenance, checksums took
+  244 s (56%), orphan removal 118 s (27%), the before/after measurements 58 s (22 s of it
+  Spark warming up on the first table), and compaction, manifests and expiry under 10 s
+  together. Changes:
+  - **Checksum only where data was rewritten** (`--verify changed`, the default). Only
+    compaction rewrites data files, so only a table it rewrote is checksummed, comparing the
+    snapshot before compaction (read with `VERSION AS OF`, before expiry can remove it) with
+    the one after. Every table still gets two guards that read no data: the row count from the
+    current data files' metadata must be unchanged, and no file orphan removal deleted may be
+    one the table references (the known failure when listing and metadata spell paths with
+    different schemes). `--verify full` keeps the old end-to-end checksum.
+  - **Skip steps with nothing to do:** `rewrite_manifests` when a table has one manifest,
+    `expire_snapshots` when no snapshot is old enough.
+  - **Four tables at a time** (`--parallel`, default 4): each step is a few small Spark jobs.
+
+  | Run | Job time | DPU-seconds | Maintenance |
+  |---|---|---|---|
+  | baseline (`--verify full --parallel 1`) | 483 s | 967 | 433 s |
+  | default (`--verify changed --parallel 4`) | 197 s | 395 | 145 s |
+
+  What's left is mostly Glue start-up (about 50 s) and orphan removal, which lists each table's
+  prefix and compares it with every file the snapshots reference; with four tables at once each
+  table's orphan step takes 30-57 s. Orphan files only come from failed or killed runs, so
+  running that step less often than monthly would be the next cut, if needed.
+
 ## ADRs to write
 
 - [0013](adr/0013-bronze-runs-as-glue-jobs-with-engine-neutral-pyspark.md): Bronze runs as
@@ -466,5 +553,7 @@ All decided on 2026-11-13:
 - D6 (2026-11-13): one bulk backfill; Iceberg format version 2; our own maintenance job after
   the backfill and monthly (7 days of snapshots, orphans older than 3 days, compaction of
   partitions older than 7 days); Glue's managed optimizers noted as the production alternative.
+  Corrected in slice 4 (2026-11-13): compaction finds one file per partition, so the done-when
+  measures deleted old files and manifests instead; retention days can be overridden per run.
 - D7 (2026-11-13): one `lhs-bronze` role (no truth); a Terraform-owned log group with 14-day
   retention; code shipped as a Terraform-built zip, not a wheel.

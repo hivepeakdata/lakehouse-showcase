@@ -1,7 +1,7 @@
 # ADR 0014: Bronze is raw, partitioned by landing day and replaced per day
 
-- Status: Accepted (amended 2026-11-13 after slice 3: decision 8 and the concurrency
-  consequence)
+- Status: Accepted (amended 2026-11-13: after slice 3, decision 8 and the concurrency
+  consequence; after slice 4, the small-files consequence, see "Amendment: compaction")
 - Date: 2026-11-13
 
 ## Context
@@ -63,8 +63,8 @@ has nothing for day D" is common, including after a rerun.
   late rows and both merchant columns.
 - Overwrite commits are not appends, so Iceberg incremental reads (between snapshot ids) can't
   be used downstream; silver keeps a `_landing_date` watermark, which also picks up late rows.
-- Daily partitions on sparse tables mean many small files; the maintenance job (D6) compacts
-  them.
+- Daily partitions on sparse tables mean many small files, and compaction can't merge them
+  (corrected in slice 4; see "Amendment: compaction" below).
 - Orchestration runs one at a time (`max_active_runs=1`). If two runs overlap anyway (a day
   run and a backfill are separate Glue jobs, so Glue doesn't stop it), the later commit fails
   rather than erasing the other's rows. Without decision 8 Iceberg would retry the losing
@@ -72,3 +72,30 @@ has nothing for day D" is common, including after a rerun.
   reject one, which is wrong for overwrites without an isolation level.
 - Slice 1 tests the empty-day rerun explicitly: remove a table's landing folder for day D,
   rerun D, expect no rows for that table and day.
+
+## Amendment: compaction (2026-11-13, after slice 4)
+
+The first version said the maintenance job would compact the small files that daily partitions
+create. Measured on the real tables before the job was written, that can't happen:
+
+- **Every partition holds exactly one data file.** At scale 0.1, `transactions` has 2,482
+  partitions and 2,482 files of about 67 KiB; the other tables 6 to 1,671 files of 5-35 KiB.
+  Each run writes one file per landing day (hash distribution by partition with a local sort,
+  slice 1), and a rerun replaces that file rather than adding one.
+- **Iceberg compaction (`rewrite_data_files`) only merges files within a partition**, so it
+  finds nothing to do. The planned "file count drops after compaction" check could never pass.
+
+So the cost of decisions 4 and 5 is the number of partitions, not fragmentation inside them,
+and maintenance can't reduce it. That cost is accepted: daily partitions are what make a day's
+replace a whole-file overwrite in one commit. What maintenance does reduce, and what slice 4
+measured instead: manifests (one or more per commit; `rewrite_manifests` merged 4 into 1), and
+files only old snapshots still reference (`expire_snapshots` deleted the files each rerun had
+replaced). Compaction stays in the job, with `min-input-files` 2, for a day that does arrive in
+several files (larger scales, or the streaming phase); a local test covers that case.
+
+**Alternative reconsidered: monthly partitions** (`months(_landing_date)`), which compaction
+could reduce to about one file a month. Rejected again: replacing one day inside a month
+partition is no longer a whole-file overwrite (Iceberg would need a row-level delete and an
+append, or a rewrite of the month's files), which gives up decision 5's single commit and makes
+every daily rerun rewrite the month. Silver, partitioned for queries rather than for replaying
+landing days, is where compaction will matter.

@@ -41,6 +41,12 @@ terraform apply
 cd ../..
 scripts/sim_run.sh backfill --scale 0.1 --as-of 2026-11-01
 scripts/sim_run.sh day 2026-11-02            # then one call per further day
+# bronze: one backfill over all of landing (~9 min at scale 0.1), then a day run per further day
+aws glue start-job-run --profile lhs-showcase-admin --region us-west-2 --job-name lhs-bronze-backfill
+aws glue start-job-run --profile lhs-showcase-admin --region us-west-2 --job-name lhs-bronze-day \
+    --arguments '{"--landing-date":"2026-11-04"}'
+# maintenance after the backfill, then monthly (D6); retention can be overridden per run
+aws glue start-job-run --profile lhs-showcase-admin --region us-west-2 --job-name lhs-bronze-maintenance
 ```
 
 `sim_run.sh` runs the simulator locally, replaces each day's folder in the landing and truth
@@ -56,7 +62,9 @@ terraform destroy
 ```
 
 Bringing it back up with the same commands gives the same bucket names and, because the
-simulator is deterministic, the same files (same keys and sizes; checked in the slice 4 drill).
+simulator is deterministic, the same files (same keys and sizes; checked in the landing slice 4
+drill), and the bronze backfill gives the same rows (same row counts and data-column checksums
+in all 8 tables; checked in the bronze slice 4 drill).
 
 If the first `sim_run.sh` after a rebuild fails with `InvalidClientTokenId`, the CLI is reusing
 a cached session for the old writer role (a recreated role gets a new internal id). Delete the

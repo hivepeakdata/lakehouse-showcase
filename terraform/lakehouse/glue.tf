@@ -22,8 +22,7 @@ locals {
   ])
 
   # Same code, different arguments, sizes and timeouts. G.1X is 4 vCPU and 16 GB per worker; two
-  # workers (a driver and one executor) are the minimum. The maintenance job arrives with its
-  # code in slice 4.
+  # workers (a driver and one executor) are the minimum.
   bronze_jobs = {
     day = {
       description = "Replace one landing day in every bronze table (pass --landing-date)"
@@ -34,6 +33,13 @@ locals {
       description = "Replace every bronze table from all of landing"
       workers     = 4
       timeout     = 60
+    }
+    # Retention defaults (7 days of snapshots, orphans older than 3 days, compaction of days older
+    # than 7) live in the code (D6); a run can override them with --snapshot-days etc.
+    maintenance = {
+      description = "Compact, rewrite manifests, expire snapshots and remove orphan files in every bronze table"
+      workers     = 2
+      timeout     = 30
     }
   }
 }

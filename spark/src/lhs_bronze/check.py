@@ -1,8 +1,10 @@
-"""Compare bronze with landing: rows per table and landing day (slice 3; slice 4 reuses the
-counts, and adds a checksum over the data columns).
+"""Compare bronze with landing, and fingerprint bronze tables.
 
-Landing rows come from parquet footers (no data read); bronze rows from the Iceberg tables. Used
-by `bronze check` against the real tables in Glue, and by the tests against a local catalog.
+- `compare`: rows per table and landing day, bronze against landing (slice 3). Landing rows come
+  from parquet footers and bronze rows from Iceberg metadata, so no data is read. Used by
+  `bronze check` against the real tables in Glue, and by the tests against a local catalog.
+- `fingerprint`: a table's row count and a checksum over its data columns (slice 4), which reads
+  the data. Maintenance must leave it unchanged, and the teardown drill must reproduce it.
 """
 
 from __future__ import annotations
@@ -14,10 +16,11 @@ from datetime import date
 
 import pyarrow.parquet as pq
 from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
 
 from lhs_bronze.bronze import table_ident
 from lhs_bronze.landing import Landing
-from lhs_bronze.spec import Spec
+from lhs_bronze.spec import RUN_COLUMNS, Spec
 
 _WORKERS = 32
 
@@ -90,3 +93,27 @@ def compare(spark: SparkSession, catalog: str, landing: Landing, spec: Spec) -> 
         except Uncountable as e:
             results.append(TableCheck(name, landed, Counter(), problem=str(e)))
     return results
+
+
+@dataclass(frozen=True)
+class Fingerprint:
+    rows: int
+    checksum: int  # sum of a 64-bit hash per row: independent of row order and file layout
+
+
+def fingerprint(spark: SparkSession, ident: str, snapshot_id: int | None = None) -> Fingerprint:
+    """Row count and checksum over every column except the two describing the run
+    (`_ingested_at`, `_run_id`), so two runs over the same landing files give the same value.
+    Each row is hashed from its JSON form, which names every non-null field, so swapping values
+    between columns changes the hash. The sum is a decimal, as 64-bit sums would overflow (and
+    fail, with ANSI mode on). Duplicate rows count every time, as bronze keeps them. With
+    `snapshot_id`, of that snapshot (Iceberg time travel) instead of the current one."""
+    df = (
+        spark.table(ident)
+        if snapshot_id is None
+        else spark.sql(f"SELECT * FROM {ident} VERSION AS OF {int(snapshot_id)}")
+    )
+    data = [c for c in df.columns if c not in RUN_COLUMNS]
+    row_hash = F.xxhash64(F.to_json(F.struct(*data))).cast("decimal(38,0)")
+    r = df.agg(F.count(F.lit(1)).alias("rows"), F.sum(row_hash).alias("checksum")).first()
+    return Fingerprint(rows=r["rows"], checksum=int(r["checksum"] or 0))

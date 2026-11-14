@@ -24,7 +24,7 @@ scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011)
 docs/
   simulator-design.md    design and build slices for the simulator
   s3-landing-design.md   design and build slices for S3 landing and Terraform (complete)
-  bronze-design.md       design and build slices for PySpark bronze on Iceberg  ← current focus
+  bronze-design.md       design and build slices for PySpark bronze on Iceberg (complete)
   runbooks/              manual steps Terraform can't do (AWS account set-up)
   adr/                   architecture decision records
 spark/            PySpark bronze job (uv project)
@@ -34,9 +34,9 @@ spark/            PySpark bronze job (uv project)
 (later) dbt/, airflow/
 ```
 
-The simulator and S3 landing are complete; the current phase is bronze (`docs/bronze-design.md`).
-Change the simulator only to fix a bug or when a later phase needs something, and
-then follow "Working on the simulator" below.
+The simulator, S3 landing and bronze are complete; the next phase (silver and gold with dbt) has
+no design yet. Change the simulator or bronze only to fix a bug or when a later phase needs
+something, and then follow the matching "Working on ..." section below.
 
 ## Working on the simulator
 
@@ -67,6 +67,10 @@ then follow "Working on the simulator" below.
 - Reruns replace a day with `overwrite(col("_landing_date") == D)` for every table, even one with
   no landing folder for D; never `append` or `overwritePartitions()` (ADR 0014). Every
   overwrite goes through `_commit_guard`, so overlapping runs fail instead of overwriting.
+- Maintenance (`maintenance.py`) must never change a table's data. Every table: the row count
+  from metadata is unchanged, and orphan removal deleted no referenced file. A table compaction
+  rewrote (every table with `--verify full`): the data-column checksum is unchanged. Any
+  difference fails the run.
 - Tests: pytest, local Iceberg catalog in a temp directory, scale 0.01 landing, no network (the
   Iceberg jar is cached by a setup step, never downloaded during tests).
 - Infrastructure for bronze lives in `terraform/lakehouse` and follows the Terraform rules below.
