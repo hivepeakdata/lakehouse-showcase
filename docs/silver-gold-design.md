@@ -1,0 +1,409 @@
+# Silver and gold design (dbt → Iceberg)
+
+Status: draft. **Nothing here is decided yet**: every decision below has options and a
+recommendation for the owner. Nothing is built.
+Depends on: [bronze design](bronze-design.md) (complete), ADR 0008 (corruption at arrival),
+ADR 0010 (truth readable only by tests), ADR 0012 (disposable infrastructure), ADRs 0013-0014
+(bronze on Glue, raw, replaced per landing day)
+
+## Purpose
+
+Turn bronze's raw, append-everything tables into:
+
+- **silver:** one clean row per row version and one current row per entity, with ADR 0008's
+  corruption undone where the information exists to undo it, and counted where it doesn't;
+- **gold:** a small set of business tables (facts, dimensions, marts) that the query engines
+  (Snowflake, Databricks, MotherDuck) will read in a later phase.
+
+Silver is where the pipeline proves its work: the simulator's truth is the answer key, and
+silver is checked against it by a role the pipeline itself can't use (ADR 0010).
+
+This phase adds the dbt project, the silver and gold Glue databases, the role dbt runs as and a
+test-only role for truth. It does not build Airflow (only the command it will call), engine
+access, Lake Formation or streaming.
+
+## What exists today
+
+- **Bronze**, 8 Iceberg tables in Glue database `lhs_bronze`
+  (`s3://lhs-<acct>-lakehouse/warehouse/lhs_bronze.db/<table>/`), format version 2, partitioned
+  by `_landing_date`, one data file per partition (ADR 0014, amendment). At scale 0.1 to
+  2026-11-03: `transactions` 1,636,005 rows over 2,482 landing days.
+- **Every bronze row** has the landing columns with landing types, `_op` (`insert`/`update`),
+  `_extracted_at`, `_batch_id`, and the lineage columns `_landing_date`, `_source_file`,
+  `_ingested_at`, `_run_id`. Every column is nullable. `transactions` has both `merchant_name`
+  (files before 2024-07-01) and `merchant_descriptor` (from then on), each null where the file
+  lacked it.
+- **Row versions.** A row is emitted on its creation day (`insert`) and on every day a column
+  changes (`update`, the full row). Six tables carry `updated_at` and change over time
+  (`accounts`, `users`, `account_user_memberships`, `budgets`, `cards`, `transactions`);
+  `merchants` and `business_entities` are insert-only and have no `updated_at`
+  (`business_entities` has no timestamp at all). Within a key, each update's `updated_at` is
+  later than the previous version's (simulator invariant 11). Nothing is ever hard-deleted:
+  closing, cancelling and archiving are status updates.
+- **What silver has to undo** (ADR 0008, rates from `platforms.yml`):
+
+  | Corruption | Where | Rate | Recoverable? |
+  |---|---|---|---|
+  | Exact duplicates, half in the same batch, half 1-5 days later | every table | 0.2% of rows | Yes: exact copies |
+  | Late rows, under the arrival day's `dt=` | every table | 1%, 1-5 days late | Yes: event time is in the row |
+  | Updates before their inserts, children before parents | follows from late rows | | Yes for versions; orphans are temporary |
+  | `merchant_id` set to null | `transactions` | 0.3% of rows | Often: other versions of the same transaction carry it |
+  | `email` set to null | `users` | 0.1% | Often: other versions of the same user carry it |
+  | Whitespace and case noise | `merchants.name` | 2% | Whitespace yes; `upper`/`lower` not from the row alone |
+  | Raw statement descriptors instead of the merchant's name | `transactions.merchant_name` | 30% of rows before 2024-07-01, all after | Yes via `merchant_id` → `merchants.name` (truth's `merchant_name` is exactly that) |
+  | `merchant_name` renamed `merchant_descriptor` | `transactions` files from 2024-07-01 | | Yes: coalesce |
+
+- **Truth**: `s3://lhs-<acct>-truth/expense_product/<table>/dt=YYYY-MM-DD/`, the clean batches
+  with the same metadata columns, always `merchant_name`, each version under its event day.
+  Rows still held at the end of a run (late rows and cross-batch copies not yet released) are in
+  truth but not yet in landing. No pipeline role can read it (ADR 0010).
+- **Infrastructure:** `terraform/lakehouse` is currently destroyed (ADR 0012). Every AWS slice
+  below starts with an `apply`, the simulator upload and the bronze backfill, each with the
+  owner's OK.
+
+## Proposed architecture
+
+```
+ lhs_bronze (Iceberg)          dbt (D1)                                     lhs_gold (Iceberg)
+ 8 raw tables       ──► staging (views)  ──► lhs_silver (Iceberg)       ──► dim_*, fct_transactions,
+ by _landing_date       cast, trim,          <table>_versions: one row       mart_* (D8)
+                        coalesce rename      per row version (D3, D4)
+                                             <table>: current row per key
+                                                       │
+ lhs-<acct>-truth ──► lhs_truth (external tables) ─────┴──► reconciliation tests, test role only (D7)
+```
+
+- **Staging** (views, not stored): one per bronze table. Casts, trims, the merchant column
+  coalesce, column renames to silver names. No dedupe, no joins.
+- **Silver versions**, `<table>_versions`: one row per distinct row version, incremental by
+  landing day. The history every other model is built from.
+- **Silver current**, `<table>`: the latest version of each key, rebuilt or merged from the
+  versions table, plus fills of immutable attributes from other versions (D4).
+- **Gold**: built from silver current (and versions where history matters).
+- **Reconciliation**: dbt tests (or pytest, D7) that compare silver with truth, run under a
+  role that can read truth and can't write anything.
+
+## Decisions
+
+### D1. dbt engine and adapter
+
+Checked on 2026-11-13 against the dbt docs (Athena configs, Glue setup, incremental strategies,
+microbatch), the dbt-glue releases page and the AWS docs (Athena, Glue interactive sessions).
+
+| Option | For | Against |
+|---|---|---|
+| **A. dbt-athena** (Athena engine v3, Trino SQL) | Serverless SQL: nothing to start, pay per data scanned ($5/TB, 10 MB minimum per query), so a daily run costs fractions of a cent. Iceberg tables in the Glue catalog are first-class: `table_type='iceberg'`, incremental `append`, `merge` (needs `unique_key`; engine v3 only) and `microbatch` (Iceberg only). Athena runs `OPTIMIZE ... REWRITE DATA USING BIN_PACK` and `VACUUM` for maintenance. The most common dbt pairing on AWS (who maintains the adapter today is checked in slice 2) | **Can't run locally:** every `dbt build`, including unit tests, needs AWS (CLAUDE.md's "no network" rule is for pytest, but it would no longer cover the SQL). **No `insert_overwrite` for Iceberg**, so no "replace this landing day" like bronze. **100 partitions per `CTAS`/`INSERT`** (`HIVE_TOO_MANY_OPEN_PARTITIONS`); `force_batch` works around it for table creation. Trino SQL, not Spark SQL: a second dialect beside bronze. Row-level changes (`MERGE`) are written as merge-on-read delete files (to confirm in slice 2), so compaction matters (D6) |
+| B. dbt-glue (Glue interactive sessions, Spark SQL) | Same engine and dialect as bronze (Spark, Iceberg via `datalake_formats: iceberg`, catalog `glue_catalog`); `merge`, `insert_overwrite` and `append` for Iceberg | **Community-maintained** (aws-samples; dbt Labs lists it as "not supported"); the dbt setup page still says Glue 2.0/3.0, and no release note mentions Glue 5.x or 6.0 (latest release 1.12.4). Interactive sessions: 2 DPU minimum, 1-minute minimum billing per session, a minute or so of start-up per run. Can't run locally either. Needs `iam:PassRole` and session permissions on top of the data permissions |
+| C. dbt-spark with `method: session`, run inside a Glue 6.0 job (and under local PySpark for tests) | One engine for bronze and silver; the **same adapter runs locally**, so dbt builds and unit tests run network-free against a local Iceberg catalog, exactly like bronze's tests (ADR 0013's pattern). `merge`, `insert_overwrite`, `append` for Iceberg; Spark `insert_overwrite` would allow "replace landing day D" | **Unusual:** dbt in-process inside a Glue job is not a documented pattern. dbt-core and dbt-spark installed with `--additional-python-modules` on every run, `target/` artifacts copied to S3 by hand, and logs mixed with Spark's. Glue job start-up (~50 s in bronze) on every run. Interactive development means a local Spark against S3 with exported credentials |
+| D. dbt-duckdb writing Iceberg | Fast and local | Writing Iceberg into the Glue catalog from DuckDB is not mature enough to rely on; DuckDB is a query engine in this project (MotherDuck), not the writer |
+
+**Recommendation: A, dbt-athena,** with C as the close second.
+
+- It is the option with the least to run, the same argument that chose Glue jobs for bronze
+  (ADR 0013): no sessions, no clusters, no packaging, and the cost is negligible.
+- The two real costs are named and handled: the lost local loop (dbt runs against a dev
+  database in AWS, D7, and dbt unit tests cover the SQL logic with fixtures, still in Athena);
+  and the 100-partition limit, which D6's monthly partitioning fits under (83 months from
+  2020-01 to 2026-11; the limit is reached in 2028-05, so D6 notes the escape).
+- Two dialects (Spark for bronze, Trino for silver and gold) is normal in a lakehouse and a good
+  interview point: Iceberg is what makes them share tables.
+- **Pick C instead if** network-free local tests for the SQL are non-negotiable; it is the
+  option most consistent with bronze, at the price of an unusual run set-up.
+- B loses to both: the same Spark as C without local runs, on an adapter whose support for
+  Glue 6.0 isn't documented.
+- dbt Core, version pinned in slice 2 (dbt-athena tracks dbt-core minor versions). The dbt
+  Fusion engine is not evaluated: its Athena support is unconfirmed.
+
+### D2. Silver's shape: versions, current, or both
+
+| Option | For | Against |
+|---|---|---|
+| **A. Two tables per source table: `<table>_versions` (every distinct row version) and `<table>` (current row per key)** | The versions table is the deduplicated history: one place where dedupe and late rows are handled, and point-in-time questions ("card status when the transaction was authorized") stay answerable. Current is a simple function of it. Reconciliation checks both against truth separately | Two tables per source; 16 silver tables |
+| B. Current state only, merged from bronze | Half the tables; what most dashboards need | Dedupe, ordering and late-row logic all inside one merge; history gone, and with it the "versions equal truth's versions" test |
+| C. dbt snapshots (SCD2) on top of current | dbt's built-in history | Snapshots record changes they see between runs of a current-state source; here the source is already a log of versions, so snapshots would rebuild worse history from it |
+
+**Recommendation: A.** Current tables for the six tables that change; for `merchants` and
+`business_entities` (insert-only) the versions table and current table hold the same rows, so
+current can be a view of versions. SCD2 validity columns (`valid_from`, `valid_to`) are cheap to
+add to the versions table with a window function if gold needs them (D8).
+
+### D3. Incremental strategy: the `_landing_date` watermark, late rows and reruns
+
+Bronze tells silver what to read by landing day, not by snapshot (ADR 0014, decision 7):
+overwrite commits can't be read incrementally between snapshot ids.
+
+| Option | For | Against |
+|---|---|---|
+| **A. `merge` on the version key, reading bronze where `_landing_date` > the target's max `_landing_date`** (optionally a lookback of N days), full refresh for the backfill | One query per model per run. **Late rows need no special handling:** the watermark is on arrival, so a late row is simply a row of the day it arrived; ordering comes from `updated_at` (D4). Rerunning day D reproduces the same rows (the simulator is deterministic), and a merge on the version key makes that a no-op | A rerun that *removes* rows (only possible after a spec or code change) can't delete what silver already merged: that case needs `--full-refresh`. A rerun of a day before the watermark needs a variable (`--vars '{from_date: D}'`) to lower the bound |
+| B. `microbatch` with `event_time = _landing_date`, `batch_size = day` | dbt-native: each landing day is a batch, `dbt run --event-time-start D --event-time-end D+1` reruns exactly one day, `dbt retry` redoes failed batches. Batch = bronze's unit of replacement | On Athena each batch is a `merge`, so it has the same no-delete limit as A. **The backfill is ~2,500 daily batches**, each its own Athena query (a full refresh still batches from `begin`), roughly an hour or more even with `concurrent_batches`; a monthly batch size for the backfill means two configurations |
+| C. Full rebuild of silver on every run | Simplest; always exactly a function of bronze; reruns and removals are free. At scale 0.1 bronze is ~265 MB, so a rebuild scans about that per model: cents | Not incremental, which is half of what this phase is meant to show; cost grows linearly with history (scale 1 is ~3 GB per pass) |
+
+**Recommendation: A**, and keep C available as `dbt build --full-refresh`, which is also the
+backfill.
+
+- **The watermark lives in the target table** (`max(_landing_date)` of the versions table), so
+  there is no state outside the data, and a failed run that committed nothing reruns from the
+  same point. Each model's `merge` is one Iceberg commit.
+- **Version key:** primary key plus `updated_at` for the six changing tables; primary key alone
+  for `merchants` and `business_entities` (D4).
+- **Late rows and the current table:** the current table must never let an older version
+  overwrite a newer one. Built from the versions table with `row_number()` over `updated_at`
+  (or merged with `when matched and src.updated_at > tgt.updated_at`), an update that arrives
+  before its insert, or an old version arriving late, can't win.
+- **Reruns of day D:** bronze replaces `_landing_date = D` and silver re-reads it; the merge
+  finds the same version keys and changes nothing. A rerun older than the watermark runs with
+  `from_date`. If upstream ever changed a past day's content, the rule is: full refresh, as for
+  a changed model.
+- **Microbatch** is the better fit if D1 picks C (Spark's microbatch uses `insert_overwrite`,
+  which *can* drop removed rows); with A, the backfill cost decides against it.
+
+### D4. Deduplication and the corruption, rule by rule
+
+| Problem | Silver rule (recommended) | Alternative |
+|---|---|---|
+| Exact duplicates within and across days | Keep one row per version key (D3); among copies, the earliest `_landing_date`, then `_source_file`, so the choice is deterministic and the lineage points to the first arrival | A hash of all data columns as the key: catches the same copies, but two genuinely different versions with the same `updated_at` would both survive and break uniqueness silently; the version key fails a `unique` test instead |
+| Updates before inserts | Order versions by `updated_at`; `_op` is kept but never used for ordering. Tie on `updated_at` (should not happen, invariant 11): `update` after `insert`, then `_landing_date` | Trust `_op`: wrong exactly when the update lands first |
+| Late rows | Nothing special (D3): arrival-based watermark, event-time ordering | |
+| Children before parents (orphans) | Silver doesn't enforce foreign keys. `relationships` tests on silver are warnings that exclude children whose `_landing_date` is in the last 5 days (the maximum delay); gold joins with left joins and an "unknown" member | Drop or hold orphans until the parent lands: makes silver depend on processing order, which the versions design avoids |
+| `merchant_name` / `merchant_descriptor` rename | Staging coalesces them into `merchant_descriptor_raw` (the string upstream sent) | Keep both columns in silver: bronze already answers "what did upstream send, when" |
+| Descriptors instead of names | Silver `transactions.merchant_name` = `merchants.name` via `merchant_id` (truth defines it as exactly that); the raw string stays in `merchant_descriptor_raw` | Parse descriptors back to names: lossy (prefixes, truncation at 22 characters) and unnecessary while `merchant_id` is there |
+| Null `merchant_id` (0.3%) | Fill from another version of the same transaction (most transactions have an `insert` and a clearing `update`, and nulls hit versions independently); the rest stay null and are counted | Fuzzy-match the descriptor to a merchant name: guesswork; or drop the rows: loses spend |
+| Null `users.email` (0.1%) | Same rule: email doesn't change, so take it from any version of the user | Leave null |
+| `merchants.name` noise | Trim and collapse repeated spaces (undoes `leading_space`, `trailing_space`, `double_space`). Case can't be recovered from the row (`upper`/`lower` are 2 of the 5 variants, so ~0.8% of merchants): keep it as received, and reconcile names case-insensitively | Recover case from `transactions`: before 2024-07-01, 70% of transaction rows carry the clean name, so the most common mixed-case name per `merchant_id` is very likely the original. Clever and testable, but silver would then infer one table from another; a stretch goal for the owner to choose |
+
+Two general rules follow, recommended for the ADR:
+
+- **Fill immutable attributes across versions, never mutable ones.** `merchant_id`, `email`,
+  `created_at` and similar don't change in the spec, so any non-null version is the value; a
+  status or limit is only ever taken from its own version.
+- **Silver never drops a row silently.** A row without a primary key (none is expected: no
+  primary key has null injection) would fail a `not_null` test rather than be filtered out.
+  Residual unrecoverable values (nulls left after filling, wrong-case names) are counted by
+  tests with thresholds from the spec's rates, so a change in the rate shows up as a failure.
+
+### D5. Data quality: what fails the build
+
+| Option | For | Against |
+|---|---|---|
+| **A. dbt tests with severities:** `unique` and `not_null` on silver keys and version keys (error); `accepted_values` on statuses and enums from `platforms.yml` (error); `relationships` (warn, with the 5-day orphan window); residual counts with `warn_if`/`error_if` thresholds | Uses dbt's own mechanism; a broken rule stops gold being built (`dbt build` runs tests between models) | Thresholds to choose |
+| B. A quarantine table per model for rows failing rules | Common pattern; failed rows inspectable | No such rows are expected here (D4); a quarantine that is always empty is ceremony |
+| C. dbt-expectations or similar packages | Richer tests | A dependency for what a few generic tests can do |
+
+**Recommendation: A.** Accepted values come from the spec, not a hand-copied list: a small
+script or macro reads `platforms.yml` (as bronze does for schemas, D5 there) so the contract has
+one copy. Whether that is generated YAML checked in or a macro is a slice 3 detail.
+
+### D6. Partitioning, file layout and compaction
+
+Bronze is partitioned for replaying landing days; silver and gold are partitioned for queries.
+
+| Table | Recommended partitioning | Why |
+|---|---|---|
+| `transactions_versions` | `month(updated_at)` | Each run's merge touches the last month or two (late rows are at most 5 days late); 83 partitions from 2020 |
+| `transactions` (current), `fct_transactions` | `month(transaction_date)` | Queries filter by business date; the merge of new versions touches recent months |
+| Other silver and gold tables | Unpartitioned | Small (thousands to tens of thousands of rows at scale 0.1); partitions would only add files |
+
+Alternatives: **daily partitions** (match bronze, but ~2,500 partitions break Athena's 100 per
+write on every full refresh, and each holds a few KB); **`_landing_date` partitions** in silver
+(make the incremental read cheap but the table useless to filter by business date); **year**
+(stays under 100 partitions for ever, but month is the grain the marts aggregate by). The
+monthly limit is reached in 2028-05; the escape then is `force_batch` or year partitions for
+the full refresh.
+
+**Compaction now matters.** Unlike bronze (one file per partition, ADR 0014 amendment), every
+incremental `merge` adds small files to the current month, and Athena writes row-level changes
+as delete files. Options:
+
+| Option | For | Against |
+|---|---|---|
+| **A. Generalise the bronze maintenance job** (`lhs-bronze-maintenance` becomes a lakehouse maintenance job taking a database list) and run it on `lhs_silver` and `lhs_gold` too | One maintenance tool with the guards already built (row count unchanged, no referenced file deleted, checksum on any table compaction rewrote, CLAUDE.md); Spark's `rewrite_data_files` handles delete files; here the "file count drops" check finally means something | The job's role then needs silver and gold prefixes; Spark maintaining tables Athena writes is two engines on one table (fine for Iceberg, but worth stating) |
+| B. Athena `OPTIMIZE ... REWRITE DATA USING BIN_PACK` and `VACUUM` from a dbt macro (`dbt run-operation`) | Stays in dbt and in one engine; table properties `vacuum_min_snapshots_to_keep`, `vacuum_max_snapshot_age_seconds` set retention | A second maintenance implementation without the guards, unless rebuilt in SQL |
+| C. `OPTIMIZE` as a post-hook on every incremental model | Never fragmented | Rewrites on every run; costs more than it saves at this size |
+| D. Glue managed optimizers | AWS runs them | Same objection as in bronze D6: tables are created by dbt, not Terraform, and timing is AWS's |
+
+**Recommendation: A**, run after the backfill and then weekly, with
+`write.target-file-size-bytes` left at the default and Iceberg format version 2 set on every
+table through `table_properties` (as bronze, until every query engine reads v3). Slice 6 measures
+files before and after.
+
+### D7. Glue databases, IAM and where truth is read
+
+**Databases** (Terraform-owned, tables created by dbt): `lhs_silver`, `lhs_gold`, and
+`lhs_truth` for the truth tables (D7's reconciliation). Development runs use the same databases
+with a suffix (`lhs_silver_dev`, `lhs_gold_dev`) through a dbt target, so a half-finished model
+never replaces a demo table. Alternative: one database per developer (`lhs_silver_<name>`):
+unneeded with one owner.
+
+**Roles:**
+
+- **`lhs-dbt`** (the pipeline role), assumed by the owner's Identity Center admin role through
+  a CLI profile `lhs-dbt` (like `lhs-simulator`), and later by Airflow. It can:
+  - Athena: run queries in its own workgroup `lhs-dbt` only (engine v3, result location
+    enforced at `s3://lhs-<acct>-ops/athena/dbt/`, a per-query bytes-scanned limit as a cost
+    guard);
+  - Glue catalog: read `lhs_bronze`; get, create, update and delete tables and table versions
+    in `lhs_silver`, `lhs_gold` and their `_dev` twins (dbt-athena replaces Iceberg tables with
+    a Glue rename swap, which needs delete);
+  - S3: read `warehouse/lhs_bronze.db/`; read, write and delete under `warehouse/lhs_silver*.db/`
+    and `warehouse/lhs_gold*.db/`; read and write its Athena results prefix;
+  - nothing on truth, and no write on bronze.
+- **`lhs-reconcile`** (test-only): read `lhs_truth` and the truth bucket, read silver and gold,
+  run queries in its own workgroup `lhs-reconcile`. No write to any table.
+
+**Truth in the catalog:** Terraform creates one external (Hive-style parquet) table per truth
+table in `lhs_truth`, with partition projection on `dt` so no crawler or `MSCK REPAIR` is
+needed. Truth's schema comes from `platforms.yml` like bronze's.
+
+**How reconciliation reads truth:**
+
+| Option | For | Against |
+|---|---|---|
+| **A. dbt tests tagged `truth`, run with a separate target whose profile uses `lhs-reconcile`** (`dbt test --select tag:truth --target reconcile`) | Same tool as every other test; IAM enforces ADR 0010: a model that `ref`s truth fails under `lhs-dbt`, so silver can't be built from the answer by accident | Two targets to keep straight; truth sources must be excluded from the pipeline's `dbt build` |
+| B. pytest that reads truth parquet (pyarrow) and silver (via Athena or pyiceberg), under `lhs-reconcile` | Outside dbt entirely, like the simulator's invariant tests | A second test runner and SQL-free comparison code |
+| C. Local only: compare local truth with silver exported to the laptop | No truth role at all | Breaks ADR 0010 decision 4 (reconciliation from CI or Airflow) |
+
+**Recommendation: A**, with the truth sources declared in their own dbt package directory so the
+pipeline's selectors never reach them.
+
+**What reconciliation asserts** (all on data columns; `_extracted_at` and `_batch_id` differ by
+design for late rows):
+
+1. **Versions, no extras:** every silver version is a truth version (after D4's cleaning).
+2. **Versions, none missing:** every truth version whose event day is at least 5 days before the
+   last landing day is in silver. Versions from the last 5 days may still be held (ADR 0008), so
+   they are allowed to be missing; this avoids reading the simulator's saved held-row queue.
+3. **Current state:** silver's current row per key equals truth's latest version per key, under
+   the same 5-day rule.
+4. **Expected residuals:** the rows that differ do so only in the unrecoverable classes of D4
+   (null `merchant_id` or `email` with no other version, `merchants.name` case), and their
+   counts are within tolerance of the spec's rates.
+
+### D8. Gold: which marts, and how they are built
+
+Recommended first set (small, each answering a question the product has):
+
+- **Dimensions** (type 1, current): `dim_account` (with its business entity), `dim_user`,
+  `dim_card`, `dim_budget`, `dim_merchant`; a bridge `bridge_account_user` for memberships.
+- **`fct_transactions`:** one row per transaction, current status, keys to every dimension,
+  refunds linked to their purchase, `merchant_name` from `dim_merchant`.
+- **`mart_budget_period_spend`:** approved spend per budget and calendar period against the
+  budget amount (the simulator's limit rules, ADR 0005).
+- **`mart_account_monthly_spend`:** spend per account and month against its credit limit, by
+  merchant category.
+
+The simulator's rules become **business tests on gold**: approved period spend never exceeds the
+budget amount or a card's spend limit; every canceled purchase broke a limit; no transaction is
+authorized while its account is suspended or after it closed. A pass means the whole chain,
+landing to gold, kept the meaning of the data, not just its rows.
+
+| Choice | Recommended | Alternative |
+|---|---|---|
+| Dimension history | Type 1 (current) first | Type 2 for `dim_card` and `dim_account` from silver versions (status history), added when a mart needs it |
+| Materialization | `table`, rebuilt each run (at scale 0.1 `fct_transactions` scans ~100 MB: a fraction of a cent) | Incremental `merge` for `fct_transactions`, when a measured run time or scan size asks for it |
+| Modelling style | Kimball star (facts and conformed dimensions) | One wide table per question (OBT): simpler for BI, but repeats dimensions in every mart |
+
+### D9. How Airflow will call dbt (interface only)
+
+| Option | For | Against |
+|---|---|---|
+| **A. A script, `scripts/dbt_run.sh day D | backfill`**, which runs `dbt build` for the pipeline selection (then the `truth` tests with the reconcile target, optionally), uploads `target/run_results.json` and `manifest.json` to `s3://lhs-<acct>-ops/dbt/<run date>/`, and exits non-zero on any failure | Mirrors `sim_run.sh` (ADR 0011): the sequence is tested before Airflow exists, and Airflow calls one command per landing day after bronze's job. Keeps the Airflow choice (BashOperator, a container on ECS, or Cosmos) open | One task in Airflow for the whole dbt graph, so a failure shows at that grain |
+| B. Decide on astronomer-cosmos now (one Airflow task per model) | Model-level retries and visibility in Airflow | Commits to Airflow's design in this phase |
+
+**Recommendation: A.** The contract for the Airflow phase: input is a landing date (or
+`backfill`) and a target; dbt keeps no state outside the tables (D3's watermark); a run is
+idempotent; runs are serial (`max_active_runs=1`, as bronze), after bronze's day job for the
+same date succeeds.
+
+## Terraform
+
+All in `terraform/lakehouse` (disposable, ADR 0012), each change with the owner's OK:
+
+- `aws_glue_catalog_database`: `lhs_silver`, `lhs_gold`, their `_dev` twins, and `lhs_truth`,
+  with locations under `warehouse/` (truth's points at the truth bucket).
+- `aws_glue_catalog_table` for each truth table (external parquet, partition projection on
+  `dt`), columns from `platforms.yml` via `yamldecode`.
+- Athena workgroups `lhs-dbt` and `lhs-reconcile` (engine v3, enforced result locations under
+  `ops/athena/`, bytes-scanned cutoff, `force_destroy`), and an S3 lifecycle rule expiring
+  Athena results after 7 days (the ops bucket's first lifecycle rule).
+- Roles `lhs-dbt` and `lhs-reconcile` with `aws_iam_policy_document` policies naming their
+  buckets, prefixes, databases and workgroups (no `*` on data actions); trust for the account's
+  Identity Center roles, as `lhs-simulator-writer` has.
+- If D6 A: the maintenance job and its role extended to `lhs_silver` and `lhs_gold`.
+- dbt creates every silver and gold table; Terraform never manages them (as for bronze).
+  `destroy` drops them with the databases. A rebuild is `apply`, upload, bronze backfill,
+  `dbt_run.sh backfill`.
+
+If D1 picks C instead, the workgroups become a Glue job (`lhs-dbt`) running dbt in-process, and
+`lhs-dbt` is a Glue service role like `lhs-bronze`.
+
+## Cost
+
+- **Athena (D1 A):** $5 per TB scanned, 10 MB minimum per query. A daily run of ~30 models is
+  ~30 queries, most at the minimum: well under a cent. A full refresh at scale 0.1 reads bronze
+  (~265 MB) a few times: about a cent. Tests add a query each, also at the minimum.
+- **Storage:** silver and gold at scale 0.1 are smaller than bronze (deduplicated, compressed):
+  pennies a month while the stack is up.
+- **Glue (D1 B or C, for comparison):** interactive sessions bill per DPU-second with 2 DPUs and
+  one minute minimum; a Glue job run like bronze's day job is ~200 DPU-seconds. Either is cents
+  per day.
+- The `lhs-monthly-cost` budget ($25) stays the backstop; the workgroups' bytes-scanned cutoff
+  stops a runaway query.
+
+## Build slices
+
+Every AWS slice starts from a destroyed stack: `apply` (with the owner's OK), the scale 0.1
+upload and the bronze backfill.
+
+| Slice | Scope | Done when |
+|---|---|---|
+| 1 | Terraform: silver, gold, dev and truth databases; truth external tables; Athena workgroups; `lhs-dbt` and `lhs-reconcile` roles; CLI profiles in the README | `plan` empty after apply; IAM simulation: `lhs-dbt` can read bronze, write under silver and gold, and can't read truth or write bronze; `lhs-reconcile` can read truth and silver and write nothing but its Athena results; an Athena query on `lhs_truth.transactions` under `lhs-reconcile` returns truth's row count, and the same query under `lhs-dbt` is denied |
+| 2 | `dbt/` project (uv, dbt-core and the D1 adapter pinned), bronze sources, staging views, and `transactions_versions` and `merchants_versions` (the hardest cases) | Version keys unique; no exact duplicates left; row count equals bronze's count of distinct version keys; a second run with no new landing day changes nothing (same row count and a data-column checksum, as in bronze); rerunning bronze `day D` then dbt leaves silver unchanged; a full refresh equals the incremental chain (backfill to D−2, then D−1, then D); the merge's write mode (delete files or rewritten files) recorded |
+| 3 | The other six versions tables and all eight current tables; accepted values from the spec; dbt unit tests for each D4 rule | Unit tests with fixtures: an update landing before its insert, an old version landing after a newer one, a duplicate across days, a null `merchant_id` filled from the other version, `merchants.name` whitespace variants; current tables have one row per key; `not_null` and `unique` pass on every key |
+| 4 | Reconciliation: truth sources, `tag:truth` tests run under `lhs-reconcile` | D7's four assertions pass at scale 0.1; residual counts are within tolerance of the spec's rates; a deliberately broken model (dedupe removed) makes them fail; under the `lhs-dbt` target the truth tests can't run (access denied) |
+| 5 | Gold: dimensions, `fct_transactions`, the two marts, the business-rule tests | Every business test passes; `fct_transactions` row count equals silver current `transactions`; every fact row has a dimension key (unknown members counted, zero outside the orphan window) |
+| 6 | Maintenance for silver and gold (D6), `scripts/dbt_run.sh` (D9), two daily runs in AWS, teardown drill | After the simulator, bronze and `dbt_run.sh day` for two days, reconciliation passes; maintenance lowers the data-file count of `transactions_versions` and leaves row counts and checksums unchanged; `destroy`, `apply`, upload, bronze backfill and `dbt_run.sh backfill` give the same silver and gold checksums as before |
+
+## ADRs to write
+
+- 0015: dbt runs on [the D1 choice], and why not the other two.
+- 0016: Silver is a deduplicated version log plus current state, incremental on the
+  `_landing_date` watermark (D2, D3, D4's two general rules).
+- 0017: Reconciliation reads truth through a test-only role and dbt target (D7); could instead
+  be an amendment to ADR 0010.
+- Possibly 0018: one maintenance job for every Iceberg layer (D6), or an amendment to
+  ADR 0014's maintenance notes.
+
+## Out of scope for this phase
+
+- Airflow itself (only D9's script and contract), and CI.
+- Read access for Snowflake, Databricks and MotherDuck; Lake Formation.
+- A semantic layer or metrics definitions; BI dashboards.
+- Type 2 dimensions beyond what D8's marts need.
+- Streaming (phase 2) and data contracts beyond reading the spec (phase 3).
+- Scale 1 and above; the AWS slices run at scale 0.1.
+
+## Decisions for the owner
+
+None decided yet. Recommendations in brackets:
+
+- D1: dbt engine and adapter [dbt-athena; dbt-spark in a Glue job if local network-free tests
+  are a must].
+- D2: silver shape [a versions table and a current table per source table].
+- D3: incremental strategy [`merge` on the version key with a `_landing_date` watermark read
+  from the target; full refresh as the backfill and for any change to past days; not
+  microbatch on Athena, because the backfill would be ~2,500 batches].
+- D4: dedupe and corruption rules [version key = primary key + `updated_at`; first arrival
+  wins among copies; order by `updated_at`, never `_op`; merchant name from `merchant_id`; fill
+  immutable attributes across versions; trim and collapse spaces, keep case and reconcile names
+  case-insensitively; recovering case from transactions as an optional stretch].
+- D5: data quality [dbt tests with severities, accepted values from `platforms.yml`, no
+  quarantine tables].
+- D6: partitioning and compaction [monthly partitions on the business timestamp for the
+  transaction tables, others unpartitioned; generalise the bronze maintenance job to silver and
+  gold, weekly; format version 2].
+- D7: databases, roles and truth [`lhs_silver`, `lhs_gold`, `_dev` twins, `lhs_truth` external
+  tables; `lhs-dbt` and test-only `lhs-reconcile`; reconciliation as dbt tests under a separate
+  target, with a 5-day held-row window].
+- D8: gold [type 1 star schema with `fct_transactions`, budget-period and account-month marts,
+  simulator rules as business tests; tables rebuilt each run].
+- D9: Airflow interface [`scripts/dbt_run.sh day D | backfill`, artifacts to the ops bucket].
