@@ -1,7 +1,7 @@
 # Silver and gold design (dbt → Iceberg)
 
-Status: design complete, nothing built. All decisions made (owner, 2026-11-14; listed at the
-end).
+Status: design complete; slice 1 built (see "As built"). All decisions made (owner,
+2026-11-14; listed at the end).
 Depends on: [bronze design](bronze-design.md) (complete), ADR 0008 (corruption at arrival),
 ADR 0010 (truth readable only by tests), ADR 0012 (disposable infrastructure), ADRs 0013-0014
 (bronze on Glue, raw, replaced per landing day)
@@ -543,6 +543,66 @@ upload and the bronze backfill.
 | 4 | Reconciliation: truth sources, `tag:truth` tests run under `lhs-reconcile` | D7's four assertions pass at scale 0.1; residual counts are within tolerance of the spec's rates; a deliberately broken model (dedupe removed) makes them fail; under the `lhs-dbt` target the truth tests can't run (access denied) |
 | 5 | Gold: dimensions, `fct_transactions`, the two marts, the business-rule tests | Every business test passes; `fct_transactions` row count equals silver current `transactions`; every fact row has a dimension key (unknown members counted, zero outside the orphan window) |
 | 6 | Maintenance for silver and gold (D6), `scripts/dbt_run.sh` (D9), daily runs in AWS, teardown drill | After the simulator, bronze and `dbt_run.sh day` for two days, `dbt_run.sh reconcile` passes; skipping a day and running the next reads both (catch-up); rerunning an earlier day changes no row; artifacts are in `ops/dbt/`; shellcheck passes; maintenance lowers the data-file count of `transactions_versions` and leaves row counts and checksums unchanged; `destroy`, `apply`, upload, bronze backfill and `dbt_run.sh backfill` give the same silver and gold checksums as before |
+
+## As built: slice 1 (2026-11-14)
+
+Terraform in `terraform/lakehouse` (`silver_gold.tf`, `iam.tf`, `s3.tf`), applied with the owner's
+OK from a destroyed stack: 58 resources added (the whole root), then a scale 0.1 simulator upload
+to 2026-11-01.
+
+- **Databases:** `lhs_staging`, `lhs_silver`, `lhs_gold`, their `_dev` twins (locations
+  `warehouse/<db>.db`), and `lhs_truth` (location the truth bucket's `expense_product/`).
+- **Truth tables:** one external parquet table per spec table, columns from `platforms.yml`
+  through `yamldecode` (spec types mapped to Hive types the way the simulator writes them: `uuid`
+  as `string`, `integer` as `bigint`, `timestamp_utc` as `timestamp`; an unknown type fails the
+  plan), then the metadata columns. `dt` is a **string** partition key with a `date` projection
+  (`yyyy-MM-dd`, range from the spec's `start_date` to `NOW`), the pattern AWS documents: the
+  projection type only says how to build paths, so queries filter with strings
+  (`dt >= '2026-11-01'`), not DATE literals.
+- **Workgroups** `lhs-dbt` and `lhs-reconcile`: engine v3, configuration enforced, results under
+  `ops/athena/<name>/` with SSE-S3, a 1 GiB bytes-scanned cutoff per query (about four times all
+  of bronze at scale 0.1), `force_destroy`. Results expire after 7 days (the ops bucket's first
+  expiry rule).
+- **Roles** (as D7, with what the docs and the build added):
+  - both are trusted by the Identity Center admin role through one trust document, now shared
+    with `lhs-simulator-writer`;
+  - `lhs-dbt` gets create, update and delete on tables and Glue table versions in its six
+    databases (dbt-athena's swap and `versions_to_keep`), and S3 read, write and delete under
+    `warehouse/lhs_silver*` and `warehouse/lhs_gold*`, not `lhs_silver*.db/`: the pattern covers
+    both `<db>.db/` and dbt-athena's `<schema>/` naming, which slice 2 settles. Staging gets no
+    S3 prefix (views). No `CreateDatabase`, no Glue partition writes, no `ops/dbt/` (slice 6);
+    slice 2 adds whatever dbt-athena turns out to need;
+  - `lhs-reconcile` reads silver and gold in prod and `_dev`, so truth tests can run against dev
+    while slice 4 is written;
+  - `s3:ListBucketMultipartUploads` (Athena lists in-progress uploads in every bucket it writes
+    to) is a statement of its own without the `s3:prefix` condition: on the lakehouse and ops
+    buckets for `lhs-dbt`, on ops for `lhs-reconcile`.
+- **Checked against AWS docs** (aws-mcp): Athena `MERGE` always writes merge-on-read positional
+  deletes, whatever the table properties say, so D6's compaction of the versions tables is
+  needed (D1's "to confirm in slice 2" is answered). Neither AWS nor dbt documents the Glue
+  permissions dbt-athena needs; the grants above come from the adapter's code, and slice 2 is
+  their real test.
+- **Done-when, checked 2026-11-14:**
+  - `terraform plan` after the apply: no changes;
+  - IAM simulation (`simulate-principal-policy`, 39 cases, all as expected): `lhs-dbt` can read
+    bronze objects and catalog, write and delete under silver and gold (prod and dev), write its
+    own Athena results and query only in `lhs-dbt`; it can't read truth (objects, listing,
+    catalog), write or delete bronze, update a bronze table, delete a database, read
+    `lhs-reconcile`'s results or the simulator's state, or use another workgroup.
+    `lhs-reconcile` can read truth and silver/gold objects and catalog, write its own results and
+    query only in `lhs-reconcile`; it can't read bronze, write or delete any table data, create,
+    update or delete any table, or write anywhere else in ops. The simulation needs
+    `aws:RequestedRegion=us-west-2` as context: without it the org's region SCP denies every
+    action (`AllowedByOrganizations: false`), allows included;
+  - `select count(*) from lhs_truth.transactions` under `lhs-reconcile`: 1,628,992, equal to the
+    local truth files (1,336 for `dt = '2026-11-01'`, days 2020-01-18 to 2026-11-01). The same
+    query under `lhs-dbt` fails: not authorized to perform `glue:GetDatabase` on `lhs_truth`, so
+    it is stopped at the catalog before any S3 read;
+  - also: all 8 truth tables' counts equal local truth, and `sum(amount)` (211,904,602.93),
+    `max(updated_at)` and the null count of `merchant_name` (0) match the local files.
+- **Found for slice 4:** Athena reads truth's microsecond timestamps at millisecond precision
+  (`23:59:01.956815` comes back as `23:59:01.956`) in these Hive tables. Reconciliation has to
+  compare timestamps at milliseconds, or truncate silver's to match.
 
 ## ADRs to write
 
