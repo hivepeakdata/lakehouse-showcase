@@ -1,6 +1,6 @@
 # Silver and gold design (dbt → Iceberg)
 
-Status: draft. D1 decided (owner, 2026-11-14: dbt-athena); every other decision below has
+Status: draft. D1 and D2 decided (owner, 2026-11-14); every other decision below has
 options and a recommendation for the owner and is still open. Nothing is built.
 Depends on: [bronze design](bronze-design.md) (complete), ADR 0008 (corruption at arrival),
 ADR 0010 (truth readable only by tests), ADR 0012 (disposable infrastructure), ADRs 0013-0014
@@ -130,10 +130,35 @@ microbatch), the dbt-glue releases page and the AWS docs (Athena, Glue interacti
 | B. Current state only, merged from bronze | Half the tables; what most dashboards need | Dedupe, ordering and late-row logic all inside one merge; history gone, and with it the "versions equal truth's versions" test |
 | C. dbt snapshots (SCD2) on top of current | dbt's built-in history | Snapshots record changes they see between runs of a current-state source; here the source is already a log of versions, so snapshots would rebuild worse history from it |
 
-**Recommendation: A.** Current tables for the six tables that change; for `merchants` and
-`business_entities` (insert-only) the versions table and current table hold the same rows, so
-current can be a view of versions. SCD2 validity columns (`valid_from`, `valid_to`) are cheap to
-add to the versions table with a window function if gold needs them (D8).
+**Decided (owner, 2026-11-14): A, with views for the insert-only tables and validity columns
+from the start.**
+
+- **Why A:** dedupe and late-row ordering happen once, when bronze rows become versions, and
+  current state is then a plain "latest per key". Gold needs history: D8's "no transaction while
+  the account was suspended" asks for the account's status at the transaction's time, which only
+  versions have. Reconciliation gets two independent checks (versions against truth's versions,
+  current against truth's latest), so a dedupe bug and a "latest per key" bug fail different
+  tests. It is the change-data-capture pattern: keep the change log, derive state from it.
+- **Why not C:** dbt snapshots build history by comparing a current-state source between runs.
+  The backfill delivers six years of changes in one run, so a snapshot would see only each row's
+  final state and lose every intermediate version (suspensions, freezes, credit increases).
+- **Insert-only tables:** `merchants` and `business_entities` never change, so their current
+  table is a view over `<table>_versions`, not a second stored copy. They get no validity
+  columns (`business_entities` has no timestamp to start one from).
+- **Validity columns** on the six changing tables' versions:
+  - `valid_from` = the version's `updated_at`;
+  - `valid_to` = the next version's `updated_at` for the same key (`lead(updated_at)`), null for
+    the latest version;
+  - `is_current` = `valid_to is null`.
+  So the versions tables are SCD2 tables of the source rows, and point-in-time joins in gold are
+  `valid_from <= t and (valid_to > t or valid_to is null)`.
+- **Consequence for D3:** a new version changes the previous version's `valid_to`, and a late
+  version arriving between two known versions changes its predecessor's. The incremental run
+  therefore can't just insert new versions: for every key with a new version it recomputes
+  validity over all of that key's versions and merges the changed rows back (updates as well as
+  inserts). D3's design and slice 3's tests have to cover this.
+- Cost: 14 stored silver tables plus 2 views, and roughly double `transactions`' storage (most
+  transactions have an insert and a clearing or cancelling update): tens of MB at scale 0.1.
 
 ### D3. Incremental strategy: the `_landing_date` watermark, late rows and reruns
 
@@ -364,7 +389,7 @@ upload and the bronze backfill.
 |---|---|---|
 | 1 | Terraform: silver, gold, dev and truth databases; truth external tables; Athena workgroups; `lhs-dbt` and `lhs-reconcile` roles; CLI profiles in the README | `plan` empty after apply; IAM simulation: `lhs-dbt` can read bronze, write under silver and gold, and can't read truth or write bronze; `lhs-reconcile` can read truth and silver and write nothing but its Athena results; an Athena query on `lhs_truth.transactions` under `lhs-reconcile` returns truth's row count, and the same query under `lhs-dbt` is denied |
 | 2 | `dbt/` project (uv, dbt-core and the D1 adapter pinned), bronze sources, staging views, and `transactions_versions` and `merchants_versions` (the hardest cases) | Version keys unique; no exact duplicates left; row count equals bronze's count of distinct version keys; a second run with no new landing day changes nothing (same row count and a data-column checksum, as in bronze); rerunning bronze `day D` then dbt leaves silver unchanged; a full refresh equals the incremental chain (backfill to D−2, then D−1, then D); the merge's write mode (delete files or rewritten files) recorded |
-| 3 | The other six versions tables and all eight current tables; accepted values from the spec; dbt unit tests for each D4 rule | Unit tests with fixtures: an update landing before its insert, an old version landing after a newer one, a duplicate across days, a null `merchant_id` filled from the other version, `merchants.name` whitespace variants; current tables have one row per key; `not_null` and `unique` pass on every key |
+| 3 | The other six versions tables and all eight current tables; accepted values from the spec; dbt unit tests for each D4 rule | Unit tests with fixtures: an update landing before its insert, an old version landing after a newer one, a duplicate across days, a null `merchant_id` filled from the other version, `merchants.name` whitespace variants; current tables have one row per key; `not_null` and `unique` pass on every key; per key, validity ranges don't overlap or leave gaps and exactly one version has `is_current`; a late version arriving between two known versions updates its predecessor's `valid_to` |
 | 4 | Reconciliation: truth sources, `tag:truth` tests run under `lhs-reconcile` | D7's four assertions pass at scale 0.1; residual counts are within tolerance of the spec's rates; a deliberately broken model (dedupe removed) makes them fail; under the `lhs-dbt` target the truth tests can't run (access denied) |
 | 5 | Gold: dimensions, `fct_transactions`, the two marts, the business-rule tests | Every business test passes; `fct_transactions` row count equals silver current `transactions`; every fact row has a dimension key (unknown members counted, zero outside the orphan window) |
 | 6 | Maintenance for silver and gold (D6), `scripts/dbt_run.sh` (D9), two daily runs in AWS, teardown drill | After the simulator, bronze and `dbt_run.sh day` for two days, reconciliation passes; maintenance lowers the data-file count of `transactions_versions` and leaves row counts and checksums unchanged; `destroy`, `apply`, upload, bronze backfill and `dbt_run.sh backfill` give the same silver and gold checksums as before |
@@ -395,10 +420,12 @@ Decided:
 
 - D1 (2026-11-14): dbt-athena on Athena engine v3; dbt-spark in a Glue job was the close
   second.
+- D2 (2026-11-14): a `<table>_versions` table and a current table per source table; for the
+  insert-only `merchants` and `business_entities`, current is a view over versions; the six
+  changing tables' versions carry `valid_from`, `valid_to` and `is_current` from the start.
 
 Open, recommendations in brackets:
 
-- D2: silver shape [a versions table and a current table per source table].
 - D3: incremental strategy [`merge` on the version key with a `_landing_date` watermark read
   from the target; full refresh as the backfill and for any change to past days; not
   microbatch on Athena, because the backfill would be ~2,500 batches].
