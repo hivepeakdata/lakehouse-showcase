@@ -1,7 +1,7 @@
 # Silver and gold design (dbt → Iceberg)
 
-Status: draft. **Nothing here is decided yet**: every decision below has options and a
-recommendation for the owner. Nothing is built.
+Status: draft. D1 decided (owner, 2026-11-14: dbt-athena); every other decision below has
+options and a recommendation for the owner and is still open. Nothing is built.
 Depends on: [bronze design](bronze-design.md) (complete), ADR 0008 (corruption at arrival),
 ADR 0010 (truth readable only by tests), ADR 0012 (disposable infrastructure), ADRs 0013-0014
 (bronze on Glue, raw, replaced per landing day)
@@ -97,7 +97,7 @@ microbatch), the dbt-glue releases page and the AWS docs (Athena, Glue interacti
 | C. dbt-spark with `method: session`, run inside a Glue 6.0 job (and under local PySpark for tests) | One engine for bronze and silver; the **same adapter runs locally**, so dbt builds and unit tests run network-free against a local Iceberg catalog, exactly like bronze's tests (ADR 0013's pattern). `merge`, `insert_overwrite`, `append` for Iceberg; Spark `insert_overwrite` would allow "replace landing day D" | **Unusual:** dbt in-process inside a Glue job is not a documented pattern. dbt-core and dbt-spark installed with `--additional-python-modules` on every run, `target/` artifacts copied to S3 by hand, and logs mixed with Spark's. Glue job start-up (~50 s in bronze) on every run. Interactive development means a local Spark against S3 with exported credentials |
 | D. dbt-duckdb writing Iceberg | Fast and local | Writing Iceberg into the Glue catalog from DuckDB is not mature enough to rely on; DuckDB is a query engine in this project (MotherDuck), not the writer |
 
-**Recommendation: A, dbt-athena,** with C as the close second.
+**Decided (owner, 2026-11-14): A, dbt-athena.** C was the close second.
 
 - It is the option with the least to run, the same argument that chose Glue jobs for bronze
   (ADR 0013): no sessions, no clusters, no packaging, and the cost is negligible.
@@ -107,8 +107,16 @@ microbatch), the dbt-glue releases page and the AWS docs (Athena, Glue interacti
   2020-01 to 2026-11; the limit is reached in 2028-05, so D6 notes the escape).
 - Two dialects (Spark for bronze, Trino for silver and gold) is normal in a lakehouse and a good
   interview point: Iceberg is what makes them share tables.
-- **Pick C instead if** network-free local tests for the SQL are non-negotiable; it is the
-  option most consistent with bronze, at the price of an unusual run set-up.
+- **The development loop, weighed before deciding:** local Spark (C) would be quicker for
+  working out the SQL logic against fixtures, offline and free, but pays Spark start-up
+  (10-20 s) on every `dbt` command and is slow against the real tables, which it has to read
+  over the network from S3. Athena adds a few seconds per query (parallelised by dbt's
+  `threads`) and needs the stack applied, but runs next to the real data with nothing on the
+  laptop.
+- **Why not C:** dbt-spark is a dbt Labs adapter, but most dbt-on-Spark users are on
+  dbt-databricks, and `method: session` inside a Glue job is not a documented production
+  pattern; dbt-athena is the standard pairing. What C would have kept: one engine and dialect
+  with bronze, network-free dbt tests, and Spark SQL that ports to dbt-databricks.
 - B loses to both: the same Spark as C without local runs, on an adapter whose support for
   Glue 6.0 isn't documented.
 - dbt Core, version pinned in slice 2 (dbt-athena tracks dbt-core minor versions). The dbt
@@ -154,8 +162,9 @@ backfill.
   finds the same version keys and changes nothing. A rerun older than the watermark runs with
   `from_date`. If upstream ever changed a past day's content, the rule is: full refresh, as for
   a changed model.
-- **Microbatch** is the better fit if D1 picks C (Spark's microbatch uses `insert_overwrite`,
-  which *can* drop removed rows); with A, the backfill cost decides against it.
+- **Microbatch** would have been the better fit on Spark (D1 C), whose microbatch uses
+  `insert_overwrite`, which *can* drop removed rows; on Athena the backfill cost decides
+  against it.
 
 ### D4. Deduplication and the corruption, rule by rule
 
@@ -333,9 +342,6 @@ All in `terraform/lakehouse` (disposable, ADR 0012), each change with the owner'
   `destroy` drops them with the databases. A rebuild is `apply`, upload, bronze backfill,
   `dbt_run.sh backfill`.
 
-If D1 picks C instead, the workgroups become a Glue job (`lhs-dbt`) running dbt in-process, and
-`lhs-dbt` is a Glue service role like `lhs-bronze`.
-
 ## Cost
 
 - **Athena (D1 A):** $5 per TB scanned, 10 MB minimum per query. A daily run of ~30 models is
@@ -365,7 +371,8 @@ upload and the bronze backfill.
 
 ## ADRs to write
 
-- 0015: dbt runs on [the D1 choice], and why not the other two.
+- 0015: dbt runs on Athena with dbt-athena (D1), and why not dbt-glue or dbt-spark in a Glue
+  job.
 - 0016: Silver is a deduplicated version log plus current state, incremental on the
   `_landing_date` watermark (D2, D3, D4's two general rules).
 - 0017: Reconciliation reads truth through a test-only role and dbt target (D7); could instead
@@ -384,10 +391,13 @@ upload and the bronze backfill.
 
 ## Decisions for the owner
 
-None decided yet. Recommendations in brackets:
+Decided:
 
-- D1: dbt engine and adapter [dbt-athena; dbt-spark in a Glue job if local network-free tests
-  are a must].
+- D1 (2026-11-14): dbt-athena on Athena engine v3; dbt-spark in a Glue job was the close
+  second.
+
+Open, recommendations in brackets:
+
 - D2: silver shape [a versions table and a current table per source table].
 - D3: incremental strategy [`merge` on the version key with a `_landing_date` watermark read
   from the target; full refresh as the backfill and for any change to past days; not
