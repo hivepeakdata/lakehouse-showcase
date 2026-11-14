@@ -130,8 +130,8 @@ microbatch), the dbt-glue releases page and the AWS docs (Athena, Glue interacti
 | B. Current state only, merged from bronze | Half the tables; what most dashboards need | Dedupe, ordering and late-row logic all inside one merge; history gone, and with it the "versions equal truth's versions" test |
 | C. dbt snapshots (SCD2) on top of current | dbt's built-in history | Snapshots record changes they see between runs of a current-state source; here the source is already a log of versions, so snapshots would rebuild worse history from it |
 
-**Decided (owner, 2026-11-14): A, with views for the insert-only tables and validity columns
-from the start.**
+**Decided (owner, 2026-11-14): A, with validity columns from the start.** (The insert-only
+tables' current tables were first decided as views; changed to tables the same day, below.)
 
 - **Why A:** dedupe and late-row ordering happen once, when bronze rows become versions, and
   current state is then a plain "latest per key". Gold needs history: D8's "no transaction while
@@ -143,8 +143,12 @@ from the start.**
   The backfill delivers six years of changes in one run, so a snapshot would see only each row's
   final state and lose every intermediate version (suspensions, freezes, credit increases).
 - **Insert-only tables:** `merchants` and `business_entities` never change, so their current
-  table is a view over `<table>_versions`, not a second stored copy. They get no validity
-  columns (`business_entities` has no timestamp to start one from).
+  table holds the same rows as `<table>_versions`. It is still a stored table, rebuilt each run
+  like the other current tables (D3), not a view: Athena views are stored in Athena's own
+  dialect, which Snowflake, Databricks and DuckDB can't read, so a view would leave those
+  engines without a current table to query (owner, 2026-11-14, after D3 rejected views for the
+  same reason). The copy costs a few thousand rows. They get no validity columns
+  (`business_entities` has no timestamp to start one from).
 - **Validity columns** on the six changing tables' versions:
   - `valid_from` = the version's `updated_at`;
   - `valid_to` = the next version's `updated_at` for the same key (`lead(updated_at)`), null for
@@ -157,7 +161,7 @@ from the start.**
   therefore can't just insert new versions: for every key with a new version it recomputes
   validity over all of that key's versions and merges the changed rows back (updates as well as
   inserts). D3's design and slice 3's tests have to cover this.
-- Cost: 14 stored silver tables plus 2 views, and roughly double `transactions`' storage (most
+- Cost: 16 stored silver tables, and roughly double `transactions`' storage (most
   transactions have an insert and a clearing or cancelling update): tens of MB at scale 0.1.
 
 ### D3. Incremental strategy: the `_landing_date` watermark, late rows and reruns
@@ -209,8 +213,8 @@ lower bound (with a `from_date` override), current tables rebuilt each run, and
 - **Backfill = `--full-refresh`:** one `CREATE TABLE AS SELECT` per model over all of bronze,
   validity computed with the same window function; D6's monthly partitions keep it under
   Athena's 100-partition limit.
-- **Current tables of the six changing tables are rebuilt each run** as tables (`select ... where is_current` from the
-  versions table), so they can never drift from it, and current `transactions` can be
+- **All eight current tables are rebuilt each run** as tables (`select ... where is_current`
+  from the versions table; all rows for the insert-only two), so they can never drift from it, and current `transactions` can be
   partitioned by `month(transaction_date)` (D6). At scale 0.1 that reads about 100 MB per run,
   a fraction of a cent; revisit (incremental `merge` on `id`) at scale 1.
 - **Alternatives rejected:**
@@ -457,11 +461,12 @@ Decided:
 - D1 (2026-11-14): dbt-athena on Athena engine v3; dbt-spark in a Glue job was the close
   second.
 - D2 (2026-11-14): a `<table>_versions` table and a current table per source table; for the
-  insert-only `merchants` and `business_entities`, current is a view over versions; the six
+  insert-only `merchants` and `business_entities`, current is a stored table too (first decided
+  as a view, changed the same day: views can't be read by the other engines); the six
   changing tables' versions carry `valid_from`, `valid_to` and `is_current` from the start.
 - D3 (2026-11-14): `merge` on the version key, reading bronze after each versions table's own
   `max(_landing_date)` (no lookback; `from_date` override for reruns of older days); validity
-  stored and recomputed for every touched key; current tables rebuilt each run;
+  stored and recomputed for every touched key; all eight current tables rebuilt each run;
   `--full-refresh` as the backfill and after any change to past days; no microbatch.
 
 Open, recommendations in brackets:
