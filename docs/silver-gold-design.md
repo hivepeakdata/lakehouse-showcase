@@ -1,6 +1,6 @@
 # Silver and gold design (dbt → Iceberg)
 
-Status: draft. D1 and D2 decided (owner, 2026-11-14); every other decision below has
+Status: draft. D1-D3 decided (owner, 2026-11-14); every other decision below has
 options and a recommendation for the owner and is still open. Nothing is built.
 Depends on: [bronze design](bronze-design.md) (complete), ADR 0008 (corruption at arrival),
 ADR 0010 (truth readable only by tests), ADR 0012 (disposable infrastructure), ADRs 0013-0014
@@ -171,25 +171,61 @@ overwrite commits can't be read incrementally between snapshot ids.
 | B. `microbatch` with `event_time = _landing_date`, `batch_size = day` | dbt-native: each landing day is a batch, `dbt run --event-time-start D --event-time-end D+1` reruns exactly one day, `dbt retry` redoes failed batches. Batch = bronze's unit of replacement | On Athena each batch is a `merge`, so it has the same no-delete limit as A. **The backfill is ~2,500 daily batches**, each its own Athena query (a full refresh still batches from `begin`), roughly an hour or more even with `concurrent_batches`; a monthly batch size for the backfill means two configurations |
 | C. Full rebuild of silver on every run | Simplest; always exactly a function of bronze; reruns and removals are free. At scale 0.1 bronze is ~265 MB, so a rebuild scans about that per model: cents | Not incremental, which is half of what this phase is meant to show; cost grows linearly with history (scale 1 is ~3 GB per pass) |
 
-**Recommendation: A**, and keep C available as `dbt build --full-refresh`, which is also the
-backfill.
+**Decided (owner, 2026-11-14): A**, with stored validity columns, the target's watermark as the
+lower bound (with a `from_date` override), current tables rebuilt each run, and
+`--full-refresh` as the backfill. Not microbatch.
 
-- **The watermark lives in the target table** (`max(_landing_date)` of the versions table), so
+- **The watermark lives in the target table:** `max(_landing_date)` of each versions table, so
   there is no state outside the data, and a failed run that committed nothing reruns from the
   same point. Each model's `merge` is one Iceberg commit.
+- **No lookback window.** Event-time watermarks need one, because late data can land behind
+  them. This watermark is on arrival: a row five days late belongs to the landing day it
+  arrived on and is never missed. Lateness becomes an ordering problem, solved by `updated_at`,
+  not a completeness problem. Bronze days are final once written (ADR 0011), so nothing behind
+  the watermark changes unless a day is rerun.
 - **Version key:** primary key plus `updated_at` for the six changing tables; primary key alone
   for `merchants` and `business_entities` (D4).
-- **Late rows and the current table:** the current table must never let an older version
-  overwrite a newer one. Built from the versions table with `row_number()` over `updated_at`
-  (or merged with `when matched and src.updated_at > tgt.updated_at`), an update that arrives
-  before its insert, or an old version arriving late, can't win.
-- **Reruns of day D:** bronze replaces `_landing_date = D` and silver re-reads it; the merge
-  finds the same version keys and changes nothing. A rerun older than the watermark runs with
-  `from_date`. If upstream ever changed a past day's content, the rule is: full refresh, as for
-  a changed model.
-- **Microbatch** would have been the better fit on Spark (D1 C), whose microbatch uses
-  `insert_overwrite`, which *can* drop removed rows; on Athena the backfill cost decides
-  against it.
+- **An incremental run on a changing table** (validity columns stored, D2):
+  1. new versions: bronze rows (via staging) with `_landing_date` after the watermark,
+     deduplicated on the version key, earliest `_landing_date` (then `_source_file`) first;
+  2. touched keys: every id with a new version; its existing versions are read from the target
+     and `valid_from`, `valid_to` and `is_current` are recomputed over old and new together
+     (`lead(updated_at)` per id);
+  3. `merge` on the version key: new versions are inserted; an existing version is updated only
+     when its `valid_to` changed (dbt-athena's `update_condition`), so an idempotent rerun
+     writes nothing, and a copy of an already-merged version leaves the first arrival's
+     `_landing_date` and lineage alone.
+  `merchants` and `business_entities` skip step 2: a `merge` on `id` that only inserts.
+- **Late versions can't overwrite newer state.** An insert that lands after its update is
+  merged with `valid_to` = the update's `updated_at`, and the update stays current. Until the
+  late version lands, silver's history is short a version (D7's 5-day window allows for it).
+- **Reruns:** the same content for day D (the normal case: the simulator is deterministic)
+  finds the same version keys and no changed `valid_to`, so nothing is written. A rerun of a day
+  before the watermark runs with `--vars '{from_date: D}'`. A rerun that removes rows (only
+  after a spec or code change) can't be undone by a merge: the rule is `--full-refresh`, as for
+  any change to a model's logic. A sparse table with nothing new (`merchants` landed on 6 days)
+  keeps its old watermark and re-reads empty bronze partitions next time, at almost no cost; a
+  stale watermark is harmless because the merge is idempotent.
+- **Backfill = `--full-refresh`:** one `CREATE TABLE AS SELECT` per model over all of bronze,
+  validity computed with the same window function; D6's monthly partitions keep it under
+  Athena's 100-partition limit.
+- **Current tables of the six changing tables are rebuilt each run** as tables (`select ... where is_current` from the
+  versions table), so they can never drift from it, and current `transactions` can be
+  partitioned by `month(transaction_date)` (D6). At scale 0.1 that reads about 100 MB per run,
+  a fraction of a cent; revisit (incremental `merge` on `id`) at scale 1.
+- **Alternatives rejected:**
+  - *Validity computed in a view* over an append-only base table: much simpler SQL, but Athena
+    views are stored in Athena's own dialect, which Snowflake, Databricks and DuckDB can't read;
+    stored columns keep every silver table plain Iceberg.
+  - *An explicit `run_date` from Airflow* as the only bound: matches bronze's interface, but
+    every missed day needs its own catch-up run; the watermark catches up by itself, and
+    `from_date` still allows a targeted rerun.
+  - *Current tables as views or incremental merges:* views have the same cross-engine problem
+    and can't be partitioned; a merge is more to get wrong for no measurable saving at this
+    scale.
+  - *Microbatch:* ~2,500 daily Athena queries for the backfill, each a `merge` with the same
+    no-delete limit, and the validity recompute would still be custom. It would have been the
+    better fit on Spark (D1 C), where batches use `insert_overwrite`.
 
 ### D4. Deduplication and the corruption, rule by rule
 
@@ -423,12 +459,13 @@ Decided:
 - D2 (2026-11-14): a `<table>_versions` table and a current table per source table; for the
   insert-only `merchants` and `business_entities`, current is a view over versions; the six
   changing tables' versions carry `valid_from`, `valid_to` and `is_current` from the start.
+- D3 (2026-11-14): `merge` on the version key, reading bronze after each versions table's own
+  `max(_landing_date)` (no lookback; `from_date` override for reruns of older days); validity
+  stored and recomputed for every touched key; current tables rebuilt each run;
+  `--full-refresh` as the backfill and after any change to past days; no microbatch.
 
 Open, recommendations in brackets:
 
-- D3: incremental strategy [`merge` on the version key with a `_landing_date` watermark read
-  from the target; full refresh as the backfill and for any change to past days; not
-  microbatch on Athena, because the backfill would be ~2,500 batches].
 - D4: dedupe and corruption rules [version key = primary key + `updated_at`; first arrival
   wins among copies; order by `updated_at`, never `_op`; merchant name from `merchant_id`; fill
   immutable attributes across versions; trim and collapse spaces, keep case and reconcile names
