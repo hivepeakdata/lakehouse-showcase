@@ -20,12 +20,12 @@ terraform/        AWS infrastructure (S3 landing and bronze complete; silver/gol
                          budget. Never destroyed.
   lakehouse/             member account: buckets, workload roles, Glue databases, bronze jobs,
                          Athena workgroups, truth tables. Destroyed after demos.
-scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011); (later) dbt_run.sh
+scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011); dbt_run.sh (D9)
 docs/
   simulator-design.md    design and build slices for the simulator
   s3-landing-design.md   design and build slices for S3 landing and Terraform (complete)
   bronze-design.md       design and build slices for PySpark bronze on Iceberg (complete)
-  silver-gold-design.md  design and build slices for dbt silver and gold on Athena (in progress)
+  silver-gold-design.md  design and build slices for dbt silver and gold on Athena (complete)
   runbooks/              manual steps Terraform can't do (AWS account set-up)
   adr/                   architecture decision records
 spark/            PySpark bronze job (uv project)
@@ -40,9 +40,9 @@ dbt/              dbt project on Athena (uv): staging views, silver, truth tests
 (later) airflow/
 ```
 
-The simulator, S3 landing and bronze are complete; silver and gold (dbt) are being built from
-`docs/silver-gold-design.md`. Change the simulator or bronze only to fix a bug or when a later
-phase needs something, and then follow the matching "Working on ..." section below.
+The simulator, S3 landing, bronze, and silver and gold (dbt) are complete; Airflow is next.
+Change any of them only to fix a bug or when a later phase needs something, and then follow the
+matching "Working on ..." section below.
 
 ## Working on the simulator
 
@@ -175,10 +175,15 @@ uv run dbt build                          # dev target: lhs_staging_dev, lhs_sil
 uv run dbt build --vars '{to_date: "2026-11-01"}'    # read landing days up to D (D9)
 uv run dbt build --full-refresh           # backfill
 uv run dbt run-operation fingerprint --args '{table: lhs_silver_dev.transactions_versions}'
+uv run dbt run-operation fingerprint_all  # every silver and gold table of the target
+uv run dbt run-operation maintain         # OPTIMIZE, VACUUM, data guards (D6)
 uv run python scripts/gen_silver_yml.py   # after a spec change: regenerate silver and truth tests
 # reconciliation (D7): truth tests under lhs-reconcile; reconcile_dev checks the _dev databases
 AWS_PROFILE=lhs-reconcile uv run dbt test --target reconcile_dev --select tag:truth --no-populate-cache
 uv run pytest                             # spec checks, no AWS
+# the pipeline's command (D9): prod by default, DBT_TARGET=dev for the _dev databases
+AWS_PROFILE=lhs-dbt ../scripts/dbt_run.sh day 2026-11-02     # also: backfill [D], maintain
+AWS_PROFILE=lhs-reconcile ../scripts/dbt_run.sh reconcile
 uv run ruff check . && uv run ruff format .
 ```
 

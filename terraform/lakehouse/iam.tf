@@ -397,6 +397,15 @@ data "aws_iam_policy_document" "dbt" {
     actions   = local.athena_results_object_actions
     resources = ["${aws_s3_bucket.zone["ops"].arn}/${local.athena_results_prefix}/dbt/*"]
   }
+
+  # dbt_run.sh uploads run_results.json and manifest.json after every run (D9). Write only: the
+  # artifacts are for people and Airflow to read, not for the pipeline.
+  statement {
+    sid       = "WriteDbtArtifacts"
+    effect    = "Allow"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.zone["ops"].arn}/${local.dbt_artifacts_prefix}/*"]
+  }
 }
 
 resource "aws_iam_role_policy" "dbt" {
@@ -525,6 +534,15 @@ data "aws_iam_policy_document" "reconcile" {
     effect    = "Allow"
     actions   = local.athena_results_object_actions
     resources = ["${aws_s3_bucket.zone["ops"].arn}/${local.athena_results_prefix}/reconcile/*"]
+  }
+
+  # dbt_run.sh reconcile uploads its run_results.json and manifest.json (D9), beside the
+  # pipeline's: write only, no read or delete, and nothing in the lakehouse or truth buckets.
+  statement {
+    sid       = "WriteDbtArtifacts"
+    effect    = "Allow"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.zone["ops"].arn}/${local.dbt_artifacts_prefix}/*"]
   }
 }
 

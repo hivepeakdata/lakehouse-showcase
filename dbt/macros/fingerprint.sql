@@ -7,8 +7,8 @@
 {%- endmacro %}
 
 {#- Row count and an order-independent checksum of every column of a table, for "this run
-    changed nothing" checks (as bronze's check.fingerprint): the row hashes summed as
-    decimal(38,0), so the sum can't overflow.
+    changed nothing" checks (as bronze's check.fingerprint). `exclude` drops columns, e.g. the
+    lineage columns that differ after a rebuild from scratch (_ingested_at, _run_id).
     dbt run-operation fingerprint --args '{table: lhs_silver_dev.transactions_versions}' -#}
 {% macro fingerprint(table, exclude=[]) %}
     {%- set schema, identifier = table.split('.') -%}
@@ -17,15 +17,16 @@
     {%- if relation is none -%}
         {{ exceptions.raise_compiler_error('no such table: ' ~ table) }}
     {%- endif -%}
-    {%- set columns = [] -%}
-    {%- for col in adapter.get_columns_in_relation(relation) -%}
-        {%- if col.name not in exclude -%}{%- do columns.append(col.quoted) -%}{%- endif -%}
+    {%- set result = table_checksum(relation, exclude) -%}
+    {{ print(table ~ ' rows=' ~ result.rows ~ ' checksum=' ~ result.checksum
+             ~ ' columns=' ~ result.columns) }}
+{% endmacro %}
+
+{#- fingerprint for every silver and gold table of the target (maintain's list), for comparing
+    whole runs: a rerun, or a rebuild from scratch with
+    --args '{exclude: [_ingested_at, _run_id]}' (bronze's lineage of the new load differs). -#}
+{% macro fingerprint_all(exclude=[]) %}
+    {%- for t in maintained_tables() -%}
+        {%- do fingerprint(t.schema ~ '.' ~ t.identifier, exclude) -%}
     {%- endfor -%}
-    {%- set sql -%}
-        select count(*),
-               cast(coalesce(sum(cast(from_big_endian_64({{ row_hash(columns) }}) as decimal(38, 0))), 0) as varchar)
-        from {{ relation }}
-    {%- endset -%}
-    {%- set row = run_query(sql).rows[0] -%}
-    {{ print(table ~ ' rows=' ~ row[0] ~ ' checksum=' ~ row[1] ~ ' columns=' ~ columns | length) }}
 {% endmacro %}

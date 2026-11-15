@@ -63,6 +63,7 @@ locals {
     reconcile = "Reconciliation against truth (lhs-reconcile), read-only on every table"
   }
   athena_results_prefix = "athena"
+  dbt_artifacts_prefix  = "dbt" # dbt_run.sh: <date>/<run id>/run_results.json, manifest.json
 
   # Cost guard per query (D7): 1 GiB is about four times all of bronze at scale 0.1 (~265 MB),
   # so a full refresh fits and a runaway query stops at about half a cent. Raise for scale 1.

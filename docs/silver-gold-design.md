@@ -1,6 +1,6 @@
 # Silver and gold design (dbt → Iceberg)
 
-Status: design complete; slices 1 to 5 built (see "As built"). All decisions made (owner,
+Status: complete; slices 1 to 6 built (see "As built"). All decisions made (owner,
 2026-11-14; listed at the end).
 Depends on: [bronze design](bronze-design.md) (complete), ADR 0008 (corruption at arrival),
 ADR 0010 (truth readable only by tests), ADR 0012 (disposable infrastructure), ADRs 0013-0014
@@ -930,6 +930,84 @@ Against the same stack (scale 0.1, `dev` silver to 2026-11-01), `dev` target (`l
 - **Not in this slice:** silver's `relationships` warnings with the orphan window (slice 3's
   note): gold's `dimension_key_resolved` covers the fact's keys; the dimension-to-dimension
   links (a card's budget, a budget's owner) are not tested.
+
+## As built: slice 6 (2026-11-14 to 2026-11-15)
+
+Against the prod databases (`lhs_silver`, `lhs_gold`) for the first time, scale 0.1.
+
+- **`scripts/dbt_run.sh`** (D9): `day D`, `backfill [D]`, `reconcile`, `maintain`; bash,
+  `set -euo pipefail`, shellcheck clean. Credentials come from the caller (`AWS_PROFILE`), the
+  account id from `sts`; `DBT_TARGET` is `prod` (default) or `dev`, and `reconcile` uses
+  `reconcile` or `reconcile_dev` to match. Each run has its own dbt target and log folders;
+  after every run, failed ones included, `run_results.json` and `manifest.json` go to
+  `s3://lhs-<acct>-ops/dbt/<date>/<command>-<UTC time>/` (`<date>` is D for `day`, otherwise
+  today in UTC) and the script exits with dbt's status. `reconcile` fails when no truth test
+  ran (slice 4's empty-selection note). `backfill D` passes `to_date` (D9's bounds); without D
+  it reads every landing day.
+- **Choices made here:**
+  - *Pipeline runs skip dbt unit tests* (`--exclude-resource-type unit_test`, beside
+    `--exclude tag:truth`). Found on the first prod backfill: the incremental unit test of
+    `transactions_versions` (with a `this` fixture) runs before its model, and in empty databases
+    it can't read the model's columns, so the first build failed. Unit tests check model logic
+    against fixtures, which is development's job; they still run in `dbt build` on the dev
+    target. This is dbt's own advice (unit tests in development and CI, not production).
+  - *Artifacts are write-only for both roles:* `lhs-dbt` and `lhs-reconcile` each get
+    `s3:PutObject` on `ops/dbt/*` and nothing else there (Terraform, applied with the owner's OK:
+    0 added, 3 changed, the third the bronze spec copy pending since slice 3). `lhs-reconcile`
+    now writes one more thing than its Athena results, still nothing in a data bucket.
+- **`dbt run-operation maintain`** (`macros/maintain.sql`, D6): for every silver and gold table
+  (models materialized `table` or `incremental` under `models/silver` and `models/gold`, or a
+  `tables` list): set `vacuum_min_snapshots_to_keep` 1 and `vacuum_max_snapshot_age_seconds`
+  604800 (7 days, as bronze), and on versions tables `optimize_rewrite_delete_file_threshold` 1;
+  row count and checksum over every column (fingerprint's row hash, now shared as
+  `table_checksum`); `OPTIMIZE ... REWRITE DATA USING BIN_PACK` on the versions tables (the
+  incremental models); `VACUUM` on every table; row count and checksum again. Any difference
+  fails the run after every table has been checked.
+  - *Delete-file threshold 1:* Athena's default (2) skips a data file with fewer than two delete
+    files, and one daily merge leaves one per data file it touches, so at this size the merges'
+    deletes would rarely be folded in.
+  - *Orphan age:* Athena's `VACUUM` removes orphan files older than
+    `vacuum_max_snapshot_age_seconds`, so the 7-day age also protects a merge in flight (bronze
+    uses 3 days for orphans; Athena has no separate setting).
+  - *File counts come from the current snapshot's summary* (`total-data-files`,
+    `total-delete-files` in `$snapshots`), not `$files`: in Athena `$files` lists data files
+    only, so the first run reported 0 delete files where the snapshots show 5.
+  - *`fingerprint_all`* fingerprints every maintained table in one call, with `exclude` for the
+    rebuild comparison below.
+- **Simulator state:** `sim_run.sh day 2026-11-02` first refused the 2026-11-01 snapshot, saved
+  before slice 3's spec change (`values:` lists), as the simulator should. A new backfill to
+  2026-11-01 (owner's OK) produced byte-identical landing and truth (all 18,680 files' MD5s equal
+  the S3 ETags), so only `ops/state` was replaced and bronze and silver stayed.
+- **Done-when, checked 2026-11-14 and 15:**
+  - `dbt_run.sh backfill 2026-11-01` in prod: 156 of 156 (8 incremental, 17 table and 8 view
+    models, 123 data tests), about 4 minutes; `reconcile`: 20 of 20;
+  - two days through the whole chain: `sim_run.sh day`, `lhs-bronze-day`, `dbt_run.sh day`
+    for 2026-11-02 (156 of 156, about 4.5 minutes), then `reconcile` passes (20 of 20);
+  - catch-up: 2026-11-03 and 11-04 simulated and loaded to bronze, dbt skipped on 11-03;
+    `dbt_run.sh day 2026-11-04` read both days (`transactions_versions` gained 1,930 versions
+    landed on 11-03 and 2,222 on 11-04) and `reconcile` passes;
+  - a rerun of an earlier day: `dbt_run.sh day 2026-11-03` (below the watermark) left all 25
+    silver and gold tables' row counts and checksums unchanged (gold rebuilt to the same data);
+  - artifacts for every run under `ops/dbt/`, including the failed first backfill's;
+  - shellcheck passes (`dbt_run.sh` and `sim_run.sh`);
+  - maintenance in prod: every table's rows and checksum unchanged. `transactions_versions` went
+    from 87 data files and 5 delete files (backfill plus two merges, per its snapshots) to 83
+    and 0: one file per month partition, the floor for this layout; the other versions tables
+    from 4 to 6 files to 1. About 4 minutes for 25 tables. A second run finds nothing to
+    rewrite;
+  - teardown drill (owner's OK): `terraform destroy` (58), `apply` (58, then `plan` empty),
+    `sim_run.sh backfill --scale 0.1 --as-of 2026-11-04`, `lhs-bronze-backfill` (662 s),
+    `dbt_run.sh backfill` (156 of 156, about 3 minutes), `reconcile` (20 of 20). All 25 silver
+    and gold fingerprints, excluding bronze's per-load lineage `_ingested_at` and `_run_id`,
+    equal those of the daily chain before the destroy (`transactions_versions` 1,635,008 rows,
+    checksum 127787079640283057979; `fct_transactions` 818,737 rows). So the daily chain, with
+    catch-up, a rerun and maintenance, gives the same silver and gold as one backfill.
+- **Operational notes:** after the roles are recreated, the CLI's cached assumed-role
+  credentials for `lhs-dbt` and `lhs-reconcile` are invalid (`InvalidClientTokenId`); delete
+  their entries in `~/.aws/cli/cache` (or wait for them to expire). Starting `lhs-bronze-day`
+  right after a run reports `SUCCEEDED` can briefly hit `ConcurrentRunsExceededException`; a
+  retry a few seconds later works (Airflow's retries cover it).
+- **Torn down** after the slice (2026-11-15, owner's OK): `terraform destroy`, 58 resources.
 
 ## ADRs to write
 
