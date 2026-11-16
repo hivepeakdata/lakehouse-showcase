@@ -1,6 +1,7 @@
 # ADR 0007: Daily runs from saved state: snapshots per day, idempotent reruns, no auto catch-up
 
-- Status: Accepted
+- Status: Accepted; decision 4 amended by ADR 0023 (the catch-up rule stays, the mechanism is
+  the chain's own watermark instead of Airflow's settings)
 - Date: 2026-11-11
 
 ## Context

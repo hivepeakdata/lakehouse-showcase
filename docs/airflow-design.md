@@ -1,0 +1,535 @@
+# Airflow design (orchestrating the daily chain)
+
+Status: decided (2026-11-16): the owner accepted every recommendation below, D4's
+sub-decision included (a failed reconciliation stops the line), and bronze maintenance stays
+monthly (D8). Recorded in ADRs 0021-0023. D1 holds only if slice 1's gate passes.
+Depends on: [silver and gold design](silver-gold-design.md) (complete; D9 fixes the interface),
+[bronze design](bronze-design.md) (complete), ADR 0007 (daily runs from saved state, catch-up is
+Airflow's job), ADR 0009 (roles, Identity Center), ADR 0010 and 0017 (truth readable only by the
+test role), ADR 0011 (upload order, one run at a time), ADR 0012 (disposable infrastructure),
+ADR 0018 (each layer maintained by the engine that writes it)
+
+## Purpose
+
+Run the pipeline every day without the owner at a keyboard. Each day it simulates the day,
+loads it to bronze, builds silver and gold, checks silver against truth, and maintains the
+tables. Each step starts only after the previous one succeeded. Missed days are caught up in
+order, transient failures are retried, and real failures are reported.
+
+**The goal that shapes this phase (owner, 2026-11-16):** the stack runs **unattended for about a
+week as a public showcase**: the first project on the owner's company website, with LinkedIn
+posts. Hiccups are documented, and **a low running cost is a selling point**. That cost story
+should work both for clients who will pay for what the owner builds them and for the owner
+running someone else's infrastructure as a service. So the orchestrator is judged on what it
+costs to leave running, not only on a demo day, and the phase ends with a measured week: real
+costs from the bill and a hiccup log.
+
+Every step already exists as a command that has been run by hand in AWS
+([silver-gold slice 6](silver-gold-design.md#as-built-slice-6-2026-11-14-to-2026-11-15)). This
+phase adds only the scheduler, the place the commands run, and the identity each one runs as.
+It changes none of the commands' semantics. It does not add CI, engine access (Snowflake,
+Databricks, MotherDuck), streaming, Lake Formation, or anything publicly reachable: the
+showcase is the write-up, screenshots, the hiccup log and the cost figures, not a public endpoint.
+
+## What exists today
+
+- **The interface (silver-gold D9), fixed:** a daily chain, serial (`max_active_runs=1`), each
+  step only after the previous one succeeded:
+
+  ```
+  sim_run.sh day D  →  Glue lhs-bronze-day --landing-date D  →  dbt_run.sh day D  →  dbt_run.sh reconcile
+     lhs-simulator-writer        lhs-bronze (Glue's own role)        lhs-dbt              lhs-reconcile
+  ```
+
+  plus `dbt_run.sh maintain` (weekly, silver-gold D6) and the Glue job `lhs-bronze-maintenance`
+  (after the backfill and then monthly, bronze D6). For a fresh stack: `sim_run.sh backfill`,
+  `lhs-bronze-backfill`, `dbt_run.sh backfill`, `reconcile`.
+- **Credentials come from the caller.** `dbt_run.sh` assumes no role and reads whatever
+  credentials it is given. `sim_run.sh` is almost the same, with one difference: it defaults
+  `AWS_PROFILE` to `lhs-simulator` when the variable is unset, and no such profile exists in a
+  container (see D3).
+- **What the steps take** (scale 0.1, measured in earlier slices): `sim_run.sh day` a few
+  minutes (not timed separately); `lhs-bronze-day` 94-120 s on 2 G.1X workers, about 50 s of
+  it start-up; `dbt_run.sh day` about 4.5 minutes (156 nodes); `reconcile` about 1 minute
+  (20 tests); `dbt_run.sh maintain` about 4 minutes; `lhs-bronze-maintenance` about 200 s.
+  The backfill: simulator upload a few minutes, `lhs-bronze-backfill` 530-660 s,
+  `dbt_run.sh backfill` 3-4 minutes.
+- **Idempotence, already proven:** rerunning day D leaves landing (ADR 0011), bronze (ADR 0014,
+  with the commit guard) and silver and gold (silver-gold slice 6) unchanged. `dbt_run.sh day D`
+  reads min(W+1, D) to D per model, so skipping dbt on a day and running the next catches up,
+  and the upper bound means a run for D always means the same thing.
+- **Ordering constraints:**
+  - `sim day D` refuses to run without the snapshot for D−1 (ADR 0007) and keeps the last 7
+    snapshots (`state_days_kept`), so days must run in order, and a day more than 7 days old
+    can't be rerun without a fresh backfill;
+  - `sim_run.sh` must never overlap itself: two runs would race on state (ADR 0011);
+  - each Glue job has `max_concurrent_runs = 1`. Starting `lhs-bronze-day` right after a run
+    reports `SUCCEEDED` can briefly fail with `ConcurrentRunsExceededException`; a retry a few
+    seconds later works (silver-gold slice 6);
+  - maintenance must not overlap a write to the same tables (Iceberg commits would conflict;
+    bronze's commit guard fails the run rather than overwrite).
+- **Roles** in `terraform/lakehouse/iam.tf`: `lhs-simulator-writer`, `lhs-dbt` and
+  `lhs-reconcile` are trusted by the Identity Center admin role only (the comment says "Airflow's
+  role is added when Airflow exists"); `lhs-bronze` is trusted by `glue.amazonaws.com`.
+- **Infrastructure:** `terraform/lakehouse` is destroyed (ADR 0012). It holds no VPC: nothing
+  so far has needed one. Whether the member account still has its default VPC in `us-west-2`
+  was not checked (the read-only SSO session had expired); slice 1 checks.
+- **Budget:** `lhs-monthly-cost`, $25 a month, email alerts (management account).
+
+## Proposed architecture
+
+With the recommendations below (D1 B, D2 B, D3 A, D4 B):
+
+```
+              MWAA Serverless (workflows lhs_daily, lhs_backfill), defined in terraform/lakehouse
+              YAML + code package from s3://lhs-<acct>-airflow/   EventBridge Scheduler: every 4 h
+              execution role lhs-airflow: start tasks and jobs, read/write run markers, no data access
+                              │
+ lhs_daily: resolve_day ─► sim ─► bronze ─► dbt_day ─► reconcile ─► mark_done ─► maintenance (if due)
+   picks D = last done day + 1 (if D ≤ yesterday, UTC), else skips the run
+                 │          │        │          │
+                 ▼          ▼        ▼          ▼
+         ECS Fargate     Glue     ECS Fargate  ECS Fargate
+         sim_run.sh day  lhs-     dbt_run.sh   dbt_run.sh
+         D               bronze-  day D        reconcile
+         task role       day      task role    task role
+         lhs-simulator-  (job     lhs-dbt      lhs-reconcile
+         writer          role)
+   one image (ECR): the repo, uv, the simulator and dbt environments, the AWS CLI
+   logs: /lhs/airflow, /lhs/ecs/<step>, /lhs/glue/bronze
+   EventBridge (run or task failed, timed out) and a freshness alarm → SNS → email
+```
+
+- **Airflow only orchestrates.** No pipeline code runs inside Airflow; its tasks start ECS
+  tasks and Glue jobs and wait for them. On MWAA Serverless this is not only tidy but required:
+  its own Python and Bash tasks can reach only S3, ECR and CloudWatch, so they couldn't run the
+  scripts (which call STS, Athena, Glue) even if the dependencies fitted.
+- **Each step runs as its own role,** the same role the owner assumes from the CLI today
+  (ADR 0009, item 4: "Locally the owner assumes the same role the scheduler will use").
+- **The workflow calls the same commands as the laptop.** `sim_run.sh` and `dbt_run.sh` run in
+  a container built from the repo, with the same arguments.
+- **The day to process comes from the chain's own watermark** (D4), because MWAA Serverless
+  ignores Airflow's catch-up settings.
+- **Local Airflow** (Docker) runs the same YAML for development, and for the UI screenshots and
+  live demos MWAA Serverless doesn't have (D1).
+
+## Decisions
+
+### D1. Where Airflow runs
+
+Checked on 2026-11-16 against AWS's public price list for MWAA in `us-west-2` (the bulk JSON at
+`pricing.us-east-1.amazonaws.com`), the MWAA Serverless user guide (parameter support,
+operators, Jinja variables, quotas, monitoring), the EventBridge event reference, the
+CloudFormation reference and AWS's announcements (MWAA supports Airflow 2.11, 3.0.6, 3.2.1 and,
+since 2026-09, 3.3.1).
+
+| Option | For | Against |
+|---|---|---|
+| A. Amazon MWAA, smallest class (`mw1.micro`), in `terraform/lakehouse` | The managed Airflow most teams know: full Airflow (3.x) with the UI, Python DAGs, **all** of Airflow's scheduling (catch-up, `depends_on_past`, callbacks, pools). `mw1.micro` (1 vCPU and 3 GB for the scheduler/worker, 3 concurrent tasks, up to 25 DAGs) fits a serial chain of four tasks | **Bills every hour it exists:** $0.29/hour in `us-west-2`, about $49 for a week and $209 for a month. **Needs a VPC** with private subnets and outbound access (a NAT gateway, about $0.045/hour, so about $8 a week, or VPC endpoints). **For the week-long showcase that is about $56, over 90% of the stack's bill**, and it contradicts the low-overhead story the showcase is meant to tell. Slow to create and delete (typically 20-30 minutes each). Its DAG bucket must have versioning on (an exception to ADR 0012, item 3). MWAA creates its own log groups, which outlive `destroy` |
+| **B. MWAA Serverless** (launched 2025-11) | **Pay per task:** $0.088 per task-hour with a 1-minute minimum, nothing while idle; the daily chain costs a few cents a day (Cost). **No VPC or NAT** for Airflow itself. Airflow 3 on Python 3.12, scheduled by EventBridge Scheduler. Supports the Amazon provider's operators out of the box, `EcsRunTaskOperator` and `GlueJobOperator` included, plus Python and Bash tasks from a code package. `{{ ds }}`, `{{ params }}` and `ti.xcom_pull` templating; `max_active_runs`; `retries`. Logs go to a log group **we** name; run and task state changes (failed, up for retry, timeout) go to EventBridge. A CloudFormation resource type exists (`AWS::MWAAServerless::Workflow`, since 2026-01), so Terraform can manage it (D6) | **Workflows are YAML** (the DAG-factory format), not Python DAG files. **No Airflow UI:** runs are watched in the console and CloudWatch. **Much of Airflow's scheduling is ignored:** `catchup`, `depends_on_past`, `wait_for_downstream`, `dagrun_timeout`, every callback, `pool`, `trigger_rule`, `retry_exponential_backoff`, `deferrable`. `start_date` must be in the future. Retries are capped at 3 with a delay of at most 300 s, and each task runs for at most 60 minutes. So ADR 0007's "catch-up is Airflow's job" can't be delivered as written; D4 replaces it with the chain's own watermark. Young service: behaviour not stated in the docs must be proven (slice 1) |
+| C. Self-hosted Airflow on ECS Fargate (or one EC2 instance) | Full control, any Airflow version, all of Airflow's features | Everything MWAA does becomes ours: a metadata database (RDS or Postgres with a volume), scheduler, API server, triggerer, a way to reach the UI, upgrades. Always-on cost similar to `mw1.micro` once a database is counted, plus the operations work. Not the subject of the project |
+| D. Airflow in Docker on the laptop (Astro CLI, Airflow's `docker compose`), tasks still in AWS | Free, starts in a minute, full UI, and it can load the same YAML through the `dag-factory` library | Not a deployment: the schedule only runs while the laptop is on, and the owner's SSO credentials expire within hours |
+
+**Recommendation: B as the deployed orchestrator; D as the development loop and the source of
+UI screenshots and live demos; A as the fallback** if slice 1 shows B can't deliver what D4 and
+D5 need.
+
+- **Why B:** for a stack that stays up for a week, Airflow's cost is the one item that dwarfs
+  everything else, and B removes it: about $56 a week (A plus NAT) becomes about 25 cents
+  (Cost). The cost story for the showcase follows directly: the whole lakehouse, scheduled and
+  self-checking, runs for well under a few dollars a week, because nothing bills while idle.
+- **What B costs in design:** the scheduling features ADR 0007 relied on don't exist there, so
+  D4 gets "catch up in order, stop on failure" from the pipeline's own watermark instead of from
+  Airflow. That is the same move D9 made for dbt (the watermark lives in the data, not in a
+  scheduler's state), and it would keep working on any scheduler. It is also a good interview
+  point: the orchestrator decides *when*, the data decides *what's next*.
+- **What D adds:** the UI B lacks, for the posts and demos (grid and graph views of the same
+  workflow), and a free loop for writing the YAML. Same file, loaded by `dag-factory`; slice 3
+  checks that the YAML MWAA Serverless accepts also loads there.
+- **The fallback:** if slice 1's gate fails, A. That changes D4 back to Airflow-native catch-up
+  (ADR 0007 as written) and D5 and D7 to their Airflow forms. **A week on A costs about $56 plus
+  the rest of the stack, so a month with the showcase week no longer fits the $25 budget**
+  (about $75 would cover it). Changing the budget is in `terraform/org` and is the owner's call.
+- **Why not C:** it builds an Airflow platform, which isn't what the project is showing, and
+  costs about the same as A when idle.
+
+### D2. How tasks run the scripts
+
+| Option | For | Against |
+|---|---|---|
+| A. `BashOperator` running the scripts inside Airflow | The obvious first answer | **Not possible on MWAA Serverless:** its Bash and Python tasks reach only S3, ECR and CloudWatch, not STS, Glue or Athena. On MWAA (A), `requirements.txt` installs into Airflow's own environment under Airflow's constraints, and dbt-core's pins clash with them (the known MWAA pain point), and every step would run as one role |
+| **B. One ECS Fargate task per step** (`EcsRunTaskOperator`), from one container image holding the repo and its uv environments | **The same command as the laptop**, built from the same lockfiles, isolated from Airflow's Python. **Each task definition has its own task role** (D3). Steps get the CPU and memory they need. The image runs under any orchestrator (MWAA Serverless, MWAA, local Airflow) or by hand with `aws ecs run-task`, so D1's fallback costs no task code. ARM64 Fargate is cheaper and matches the owner's Apple-silicon laptop for builds | An image to build and push (D6), an ECR repository, an ECS cluster, task definitions and a small VPC. Fargate start-up adds about 30-60 s per task |
+| C. astronomer-cosmos: one Airflow task per dbt model and test | Per-model retries and visibility | Bypasses D9's script (bounds, artifacts, the "reconcile must run a test" check); ~160 tasks per day; and Cosmos isn't among MWAA Serverless's operators (it would need packaging and still couldn't reach Athena from a Serverless task) |
+| D. `ExternalPythonOperator` / virtualenv in the worker | Avoids the dependency clash on MWAA | Same network limit as A on Serverless; one role for every step |
+
+**Recommendation: B, ECS Fargate tasks for `sim_run.sh` and `dbt_run.sh`, and
+`GlueJobOperator` for the Glue jobs** (which already run in AWS; Airflow only starts them and
+waits).
+
+- **Task definitions:** `lhs-sim` (role `lhs-simulator-writer`), `lhs-dbt` (role `lhs-dbt`, used
+  for `day`, `backfill` and `maintain`) and `lhs-reconcile` (role `lhs-reconcile`). The command is
+  passed by the workflow (`["scripts/dbt_run.sh", "day", "<D>"]`, D from D4's `resolve_day`).
+  Sizes start at 1 vCPU/4 GB (day runs) with an override for the backfill; slice 2 measures them.
+- **The image:** Debian slim, the AWS CLI v2, uv, the repo at a commit, and
+  `uv sync --frozen` for `simulator/` and `dbt/` at build time, so a run downloads nothing.
+  `spark/` is not needed (bronze runs in Glue). The commit is a label on the image.
+- **Networking:** Fargate tasks run in public subnets with a public IP (outbound only; the
+  security group allows no inbound), so no NAT gateway is needed, and an S3 gateway endpoint
+  keeps S3 traffic off the internet path. The public IPv4 charge applies only while a task runs.
+- **Cosmos stays a later option** if per-model visibility in Airflow becomes the point of a
+  demo; dbt's `run_results.json` in `ops/dbt/` already records per-model results and timings.
+
+### D3. How each task gets its role
+
+MWAA Serverless runs each workflow as **one** IAM execution role, shared by its tasks; there is
+no per-task role. The ECS tasks bring their own roles, so the split survives.
+
+| Option | For | Against |
+|---|---|---|
+| **A. One ECS task role per step, using the existing roles:** add `ecs-tasks.amazonaws.com` (with `aws:SourceAccount`) to the trust of `lhs-simulator-writer`, `lhs-dbt` and `lhs-reconcile`, keep the Identity Center trust; the workflows' execution role (`lhs-airflow`) can start tasks and pass those three roles, and has **no data access** | The roles and policies the owner exercised by hand are the ones the pipeline uses; nothing is widened. `dbt_run.sh day` runs in a process with only `lhs-dbt`'s credentials, so ADR 0017's "the step that builds silver never holds credentials that can read truth" holds per process. The same design works on MWAA (A) and local Airflow | `lhs-airflow` can start a task as `lhs-reconcile` (it must, to run reconciliation), so whoever controls the workflow definitions can run a command with truth access. True of any orchestrator; the boundary is between steps, not between the orchestrator and the roles |
+| B. A separate workflow for reconciliation, with its own execution role that can read truth | Uses Serverless's own isolation unit | Moves the ordering between workflows (the daily workflow would have to start the reconcile workflow and wait for it), and with D2 B the Serverless task doesn't read truth itself anyway: the ECS task does. Two roles to manage for no gain |
+| C. One execution role with the union of all permissions | Simplest | **Breaks ADR 0010 and 0017:** the role that builds silver could read truth |
+
+**Recommendation: A.**
+
+- **`lhs-airflow` (the execution role of both workflows)** gets: what MWAA Serverless documents
+  for execution roles (its log group, the workflow bucket read); `ecs:RunTask` on the three task
+  definitions (by family), `ecs:DescribeTasks` and `ecs:StopTask` on the cluster's tasks;
+  `iam:PassRole` on exactly the three task roles and the task execution role, with
+  `iam:PassedToService = ecs-tasks.amazonaws.com`; `logs:GetLogEvents` on the ECS log groups;
+  `glue:StartJobRun`, `glue:GetJobRun`, `glue:GetJobRuns`, `glue:BatchStopJobRun` on
+  `lhs-bronze-day`, `lhs-bronze-backfill` and `lhs-bronze-maintenance`; read and write under
+  `s3://lhs-<acct>-ops/airflow/` (D4's run markers, nothing else in ops);
+  `cloudwatch:PutMetricData` for the `lhs/pipeline` namespace (D7). Nothing on the data buckets,
+  the Glue catalog or Athena. Whether `GlueJobOperator` also calls `glue:GetJob` (the
+  Serverless operator list describes it as creating a job) is checked in slice 1; the workflow
+  passes only the job name.
+- **A task execution role** (`lhs-ecs-execution`: pull from the ECR repository, write the ECS
+  log groups) separate from the task roles, as ECS intends.
+- **Trust:** each step role's trust becomes two statements: the existing Identity Center admin
+  pattern (CLI profiles keep working) and `ecs-tasks.amazonaws.com` with `aws:SourceAccount`
+  (and `aws:SourceArn` on the account's task definitions if ECS supports it for task roles;
+  checked in slice 2 with the aws-iam guidance).
+- **`sim_run.sh`'s profile default:** in the container there is no `lhs-simulator` profile, and
+  `AWS_PROFILE` can't be unset by a task definition. Slice 2 changes the default to apply only
+  when no other credentials are present (for example, not when ECS's
+  `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` is set), so the script matches D9's rule
+  ("credentials come from the caller") everywhere and stays the same command locally. It is a
+  bug fix needed by this phase, which CLAUDE.md allows; it is recorded in the S3 landing doc's
+  as-built notes when made.
+
+### D4. Which day a run processes: catch-up and backfill
+
+ADR 0007 decision 4 says catch-up is Airflow's job (`catchup=True`, `depends_on_past=True`,
+`max_active_runs=1`, one run per day). MWAA Serverless ignores `catchup`, `depends_on_past`
+and `wait_for_downstream`, and its `start_date` must be in the future, so the schedule can't
+create runs for past days. The day has to come from somewhere else.
+
+| Option | For | Against |
+|---|---|---|
+| A. Airflow-native: logical date D = `{{ ds }}`, `catchup=True`, `depends_on_past` and `wait_for_downstream` on the first task | Exactly ADR 0007; reruns are "clear this run" in the UI | **Only on MWAA (D1 A) or local Airflow.** On Serverless the settings are ignored: missed days are never run, and a failed day doesn't stop the next |
+| **B. The chain's own watermark:** a first task, `resolve_day`, reads the last day the whole chain completed (a marker `s3://lhs-<acct>-ops/airflow/done/<D>` written by the `mark_done` task after `reconcile`) and processes D = that day + 1, if D ≤ yesterday (UTC); otherwise it skips the run. The workflow runs every 4 hours with `max_active_runs: 1` | **Catch-up in order:** after a gap, each run takes the next missing day (up to 6 days a day; see the self-trigger note). **Stop the line:** a failed day leaves no marker, so the next run retries the *same* day, never D+1 (what `depends_on_past` gave). **Idempotent by construction:** a day is redone whole, which every step already supports. The state lives in S3 beside the simulator's own state, not in a scheduler, so it survives `destroy`/`apply` the same way and works under any orchestrator. It is D9's watermark idea applied to the whole chain | The run's identity is the day it resolved, not Airflow's logical date, so Airflow's run history doesn't line up with landing days (the marker and the run's logs say which day). Three small tasks of our own (`resolve_day`, `mark_done`, the maintenance gate) in the code package. A no-op run every 4 hours costs 1 minute of task time each (Cost) |
+| C. Logical date D = `{{ ds }}` of a daily run, no catch-up | Simplest | A missed or failed day is never redone automatically; the simulator then refuses every later day (no D−1 snapshot), so one failure stops the pipeline for good until someone intervenes |
+
+**Recommendation: B, plus a manual backfill workflow.**
+
+- **`resolve_day`** (a Python task in the code package; S3 is reachable from Serverless tasks):
+  lists `ops/airflow/done/`, takes the latest day L, and returns D = L + 1 by XCom if D is at most
+  yesterday in UTC; otherwise it raises Airflow's skip exception, so the rest of the run is
+  skipped (the default `all_success` rule skips downstream tasks of a skipped task). It also
+  skips if a `ops/airflow/backfill-running` marker exists. Every later task reads D with
+  `{{ ti.xcom_pull(task_ids='resolve_day') }}`.
+- **`mark_done`** (Python task) writes `ops/airflow/done/<D>` after `reconcile` succeeded, and
+  publishes D as a CloudWatch metric (D7's freshness alarm).
+- **"Yesterday" caps the pace at one simulated day per real day,** so the showcase week shows
+  the data for each calendar day landing early the next morning. A backfill to the day before
+  launch makes the simulated and real calendars line up.
+- **Sub-decision for the owner: does a failed reconciliation stop the line?** With `mark_done`
+  after `reconcile`, yes: the day is redone every 4 hours until reconciliation passes (each
+  attempt costs about 15 minutes of task time; rerunning sim, bronze and dbt for D changes
+  nothing). Recommendation: yes. A silver bug compounds daily, and reconciliation is the
+  evidence the showcase is built on. The alternative is `mark_done` before `reconcile`, which
+  keeps data flowing while divergence goes unnoticed until someone reads the alert.
+- **Self-trigger, optional:** when a run finishes a day and more days are pending, its last task
+  could start the next run at once (`MwaaServerlessStartWorkflowRunOperator`; with
+  `max_active_runs: 1` it queues), so a long catch-up doesn't wait 4 hours per day. Not needed
+  for the week; noted for a catch-up demo.
+- **`lhs_backfill`** (mode `Manual`, started with override parameters `scale` and `as_of`):
+  writes `backfill-running`, then `sim_run.sh backfill`, `lhs-bronze-backfill`,
+  `dbt_run.sh backfill`, `reconcile`, `lhs-bronze-maintenance`, `dbt_run.sh maintain`, then
+  writes `done/<as_of>` and removes `backfill-running`. The initial history (~2,500 days) is one
+  bulk run per layer (bronze D6, silver-gold D3), never 2,500 workflow runs. `lhs_daily` stays
+  `Disabled` until the first backfill has finished.
+- **The 7-snapshot limit:** a pause longer than 7 days still catches up (each day needs only
+  the D−1 snapshot, which the previous run wrote). What can't be done is rerunning one day older
+  than the 7 kept snapshots: deleting newer markers to force it fails in `sim_run.sh`, and a
+  fresh backfill is the answer.
+- **ADR 0007 is amended, not broken:** its rule ("catching up is the scheduler's job, one run
+  per day, in order, stopping on failure") is kept. Only the mechanism changes, from Airflow's
+  settings to the chain's watermark (ADR 0023).
+
+### D5. Retries, timeouts and concurrency
+
+MWAA Serverless validates `retries` (0-3), `retry_delay` (at most 300 s) and
+`execution_timeout` (at most 3,600 s), and ignores `retry_exponential_backoff`, pools,
+`dagrun_timeout` and `deferrable`.
+
+| Option | For | Against |
+|---|---|---|
+| A. One default for every task | One line | Retries a deterministic dbt test failure for nothing; too slow for Glue's few-second blip |
+| **B. Per task, from each step's failure modes, relying on idempotence** | Each retry is safe because each step is idempotent (ADR 0011, ADR 0014, D9) | A small table to keep up to date |
+| C. Retries inside the scripts | Works without Airflow | Hides failures from the run history; the scripts' contract (exit non-zero) is simpler |
+
+**Recommendation: B, within Serverless's limits.**
+
+| Task | Retries | Delay | `execution_timeout` | Why |
+|---|---|---|---|---|
+| `resolve_day`, `mark_done` | 2 | 60 s | 5 min | S3 errors |
+| `sim` (`sim_run.sh day`) | 1 | 120 s | 20 min | Network or S3 errors; rerun is byte-identical (ADR 0011) |
+| `bronze` (`lhs-bronze-day`) | 3 | 30 s | 25 min (job timeout is 20) | `ConcurrentRunsExceededException` right after a previous run (slice 6), Glue capacity; the commit guard makes reruns safe |
+| `dbt_day` | 1 | 120 s | 30 min | Transient Athena errors; each model resumes from its own watermark |
+| `reconcile` | 1 | 120 s | 15 min | Transient Athena errors only; a real divergence fails twice (cheap) |
+| `dbt_maintain`, `bronze_maintenance` | 1 | 300 s | 30 min | As above; their guards fail the run if data would change |
+
+- **Beyond the task retries, D4 is the outer retry:** a day that fails all its attempts is tried
+  again by the next scheduled run, 4 hours later. So a transient AWS problem lasting hours heals
+  without anyone acting, and the hiccup log records it.
+- **No duplicate ECS tasks on retry:** `EcsRunTaskOperator`'s `reattach=True` finds a still
+  running task instead of starting a second one, which matters for `sim_run.sh` (never two at
+  once, ADR 0011). Whether Serverless passes that parameter through is checked in slice 1; if it
+  doesn't, the 20-minute timeout with one retry is the bound, and `sim_run.sh` is idempotent
+  even when a timed-out task was still uploading (the retry rewrites the same bytes).
+- **Concurrency:** `max_active_runs: 1` on both workflows. Pools are ignored, so the backfill and
+  the daily workflow are kept apart by the `backfill-running` marker (D4) and by `lhs_daily`
+  being `Disabled` during the first backfill; bronze's commit guard and `sim_run.sh`'s state
+  order are the safety net.
+- **No run-level timeout** (`dagrun_timeout` is ignored); the per-task timeouts bound a run to
+  about 2.5 hours, and D7's freshness alarm catches a run that never finishes.
+
+### D6. Shipping workflow code and the task image
+
+**Workflow code.** `airflow/` becomes a uv project like the others:
+
+- `airflow/workflows/lhs_daily.yaml` and `lhs_backfill.yaml`: the YAML MWAA Serverless runs
+  (at most 50 KB each, the quota);
+- `airflow/src/lhs_airflow/`: the code package: `resolve_day`, `mark_done`, the maintenance
+  gate, using boto3 only (pre-installed on Serverless);
+- `airflow/tests/` (pytest, no network): the YAML parses and loads as a DAG through
+  `dag-factory`, the task graph is the chain, every task's retries and timeout are within
+  Serverless's limits and match D5, each ECS task uses its own task definition, and
+  `resolve_day`'s rules (next day, the yesterday cap, the backfill marker) with a stubbed S3.
+
+| Option for deploying workflows | For | Against |
+|---|---|---|
+| **A. Terraform:** the YAML files and the zipped code package as `aws_s3_object`s in a bucket `lhs-<acct>-airflow`, and the workflow resource itself in Terraform | `apply` alone ships the workflows, as it ships bronze's zip (bronze D7, ADR 0012); a change shows in `plan` | A workflow change is an `apply`, so each needs the owner's OK (CLAUDE.md). **The `hashicorp/aws` provider version pinned here (6.73) may not have a native MWAA Serverless resource;** if not, the `hashicorp/awscc` provider (Cloud Control API, generated from CloudFormation's `AWS::MWAAServerless::Workflow`) manages it, still Terraform, and one more provider pinned in `versions.tf`. Checked in slice 1 |
+| B. A script calling `aws mwaa-serverless create-workflow` / `update-workflow` after `apply` | Workflow edits without `plan` | The workflow exists outside Terraform, so `destroy` misses it (a `StopWorkflow` and delete step in the teardown) and its definition can drift from git |
+
+Recommendation: A. Whether MWAA Serverless needs versioning on its source bucket (provisioned
+MWAA does) is checked in slice 1; if it does, the bucket is the one exception to ADR 0012's
+no-versioning rule, justified because it holds code from git, not data.
+
+**The task image.**
+
+| Option | For | Against |
+|---|---|---|
+| **A. `scripts/image_push.sh`**: `docker buildx build --platform linux/arm64`, tag with the git commit and `main`, push to an ECR repository Terraform creates (`force_delete`, keep the last 5 images) | Simple, shellcheck-able, builds natively on the owner's laptop | A step after `apply` (`apply`, image push, then runs); the README and teardown drill say so |
+| B. Terraform builds and pushes (`terraform_data` with `local-exec`) | `apply` alone again | Terraform shelling out to Docker: not plan-able, needs Docker wherever Terraform runs |
+| C. CodeBuild (or GitHub Actions) builds on push | The production answer | A CI system, out of scope for this phase |
+
+Recommendation: A, with C named as the production path. For the showcase week the task
+definitions pin the image **by digest** (passed to Terraform after the push), so a week's runs
+provably used one build.
+
+### D7. Logs, artifacts and alerting
+
+**Logs.** Every log group is Terraform-owned with 14-day retention (as bronze's
+`/lhs/glue/bronze`), so `destroy` takes them all:
+
+- the workflows: `/lhs/airflow` (MWAA Serverless writes to a log group we name; if none is
+  given it creates its own, which would outlive `destroy`);
+- ECS tasks: `/lhs/ecs/sim`, `/lhs/ecs/dbt`, `/lhs/ecs/reconcile`;
+- Glue: `/lhs/glue/bronze` (unchanged);
+- dbt: `run_results.json` and `manifest.json` in `s3://lhs-<acct>-ops/dbt/` (D9, unchanged).
+
+**Alerting.** Airflow's callbacks are ignored on Serverless, and `trigger_rule` too, so no
+"on failure" task can run inside the workflow. Alerts come from outside it:
+
+| Option | For | Against |
+|---|---|---|
+| **A. EventBridge rule → SNS email** on `MWAA Serverless Workflow Run Failed`, `Workflow Run Timeout`, `Task Failed` and `Task Up For Retry` (source `aws.airflow-serverless`), **plus a freshness alarm:** `mark_done` publishes the completed day as a metric, and a CloudWatch alarm fires when no new day has completed for 30 hours (missing data treated as breaching) | Events are pushed by the service itself and delivered durably; the freshness alarm catches what events can't (a schedule that stopped firing, a run stuck in a loop of no-op skips, a run that never ends). Each failure is one email naming the workflow, run and task; the retry events are the raw material of the hiccup log | Two mechanisms; the owner confirms the SNS subscription email once, and the address goes in `terraform.tfvars`, never in git |
+| B. CloudWatch metric filter on the workflow log group for task failures → alarm | One mechanism | Depends on log text; coarser |
+| C. Slack webhook | Nicer to read | A secret and an external service |
+
+Recommendation: A. The same SNS topic receives both. The emails are kept: they and the
+EventBridge events (an archive on the default bus, 30-day retention, optional) are the source
+for the week's hiccup log (slice 5).
+
+### D8. Where maintenance runs in the schedule
+
+Maintenance writes to the same tables as the daily chain, so it must never overlap it.
+
+| Option | For | Against |
+|---|---|---|
+| **A. Inside `lhs_daily`, after `mark_done`, gated by D:** a gate task (code package) passes when D is a Sunday (`dbt_run.sh maintain`) or the first of the month (`lhs-bronze-maintenance`) and skips otherwise | Serial by construction (`max_active_runs: 1`), so no lock is needed; it runs for the day just completed, so catch-up covers missed Sundays | A failed maintenance doesn't stop the next day (it comes after `mark_done`), it only alerts |
+| B. Maintenance before `mark_done` | A failed guard stops the line | With `trigger_rule` ignored, a skipped gate would skip `mark_done` on every non-maintenance day, so the gate can't sit on the main path; it would need to be folded into the commands |
+| C. A separate weekly workflow | Separate history | Only `max_active_runs` per workflow, no pools: nothing stops it running between `bronze` and `dbt_day` of a daily run |
+
+**Recommendation: A.**
+
+- **Why after `mark_done` is acceptable:** maintenance never changes data (its guards check row
+  counts and checksums), so the day's data is final before it runs, and reconciliation doesn't
+  depend on it. A tripped guard is alerted and investigated, and the next day's data still
+  flows. (The first draft of this doc had maintenance blocking the next day; Serverless's
+  missing `trigger_rule` makes that layout impractical.)
+- **Cadence:** `dbt_run.sh maintain` weekly (silver-gold D6). **`lhs-bronze-maintenance`
+  monthly, as bronze D6 decided** (that decision is settled; the brief for this doc said weekly
+  for both). Weekly would also be harmless: compaction has nothing to do in bronze, and a run
+  costs about 400 DPU-seconds. Changing it means amending bronze D6, which is the owner's call.
+  The showcase week contains one Sunday, and contains a first of the month only if it is
+  scheduled across one; a bronze maintenance run can be started by hand during the week to show
+  it.
+
+## Terraform
+
+All in `terraform/lakehouse` (disposable, ADR 0012), each change with the owner's OK. With the
+recommendations:
+
+- **Network** (new `network.tf`): a VPC with two public subnets in two availability zones, an
+  internet gateway, a route table, an S3 gateway endpoint (free), and a security group for the
+  ECS tasks (egress only). **No NAT gateway and no private subnets** (D1 B and D2 B need none).
+  If the account's default VPC still exists it could be used instead, but a Terraform-owned VPC
+  keeps the stack self-contained and goes with `destroy`.
+- **ECR and ECS:** `aws_ecr_repository` `lhs-pipeline` (`force_delete`, lifecycle policy keeping
+  the last 5 images), `aws_ecs_cluster` `lhs`, three `aws_ecs_task_definition`s (Fargate,
+  ARM64, task roles per D3, image by digest), the execution role, three log groups.
+- **Roles:** `lhs-airflow` (execution role of both workflows, D3) and `lhs-ecs-execution`; trust
+  statements added to `lhs-simulator-writer`, `lhs-dbt`, `lhs-reconcile` for
+  `ecs-tasks.amazonaws.com`. Policies written with `aws_iam_policy_document`, naming the task
+  definitions, roles, jobs, log groups, topic and the `ops/airflow/` prefix; no `*` on data
+  actions.
+- **MWAA Serverless:** `lhs-<acct>-airflow` bucket from the same `local.zones` map
+  (versioning only if slice 1 finds it required); `aws_s3_object`s for the YAML and the code
+  zip (`archive_file`, as bronze); the `/lhs/airflow` log group; the two workflows
+  (`lhs_daily` scheduled every 4 hours, `lhs_backfill` manual), as native resources or through
+  the `awscc` provider (D6).
+- **Alerting:** `aws_sns_topic` `lhs-pipeline-alerts` with an email subscription (address a
+  variable; `example.tfvars` gets a placeholder); an `aws_cloudwatch_event_rule` and target for
+  the failure events; the freshness `aws_cloudwatch_metric_alarm`.
+- **Outputs:** the ECR repository URL, the cluster and task definition names, the workflow ARNs.
+- A rebuild becomes: `apply`, `scripts/image_push.sh`, `apply` again with the image digest,
+  start `lhs_backfill` (`aws mwaa-serverless start-workflow-run` with `scale` and `as_of`), then
+  set `lhs_daily` to `Scheduled`.
+- **Fallback (D1 A):** private subnets, a NAT gateway, the `aws_mwaa_environment`, its
+  pre-created log groups and a versioned DAG bucket replace the workflows; the S3 gateway
+  endpoint stays.
+
+## Cost
+
+Prices for `us-west-2`. MWAA and MWAA Serverless are from AWS's public price list, read
+2026-11-16. Fargate (ARM64 about $0.0324 per vCPU-hour and $0.0036 per GB-hour), Glue (taken
+as $0.44 per DPU-hour, an upper bound), Athena ($5/TB, 10 MB minimum per query), S3 and
+CloudWatch figures are from AWS's published rates as remembered and are checked in slice 1.
+Everything is an estimate until slice 5 replaces it with the bill.
+
+**The showcase week, D1 B (recommended):**
+
+| Item | Basis | Per day | Left up for a week |
+|---|---|---|---|
+| MWAA Serverless, the day's chain | ~16 task-minutes (Airflow tasks bill while they wait on ECS and Glue) at $0.088/hour | $0.024 | $0.17 |
+| MWAA Serverless, no-op runs | 5 skipped runs a day × 1-minute minimum | $0.007 | $0.05 |
+| ECS Fargate | ~11 task-minutes at 1 vCPU/4 GB ARM64 (~$0.047/hour) | $0.009 | $0.06 |
+| Glue `lhs-bronze-day` | ~240 DPU-seconds | $0.03 | $0.21 |
+| Athena (dbt day, reconcile) | ~180 queries, most at the 10 MB minimum, plus gold rebuilds and truth reads, ~3-4 GB | $0.02 | $0.14 |
+| Weekly maintenance | `dbt_run.sh maintain` (Athena, ~4 min) | | $0.02 |
+| S3 storage and requests | ~1.5 GB across buckets, small daily request counts | $0.005 | $0.04 |
+| CloudWatch Logs, metric, alarm | a few MB a day; one custom metric, one alarm | $0.01 | $0.10 |
+| ECR | ~1 GB image at $0.10/GB-month | | $0.03 |
+| EventBridge, SNS, ECS cluster, VPC, S3 gateway endpoint | free at these volumes | $0 | $0 |
+| **Running total** | | **about $0.11** | **about $0.80** |
+| One-time start-up | scale 0.1 backfill: Glue ~2,100 DPU-seconds (~$0.26), Athena full refresh (~$0.05), ~19k S3 PUTs (~$0.10), Fargate | | **about $0.50** |
+| **The week, start-up included** | | | **about $1.30** |
+
+**The same week on D1 A (fallback), for comparison:**
+
+| Item | Price | Left up for a week |
+|---|---|---|
+| MWAA `mw1.micro` | $0.29/hour | $48.70 |
+| NAT gateway (one) | about $0.045/hour + data | about $7.60 |
+| Everything else (as above, minus Serverless) | | about $1.10 |
+| **The week** | | **about $57** |
+
+- **What the owner can quote:** "the whole lakehouse (simulated source, Spark ingestion to
+  Iceberg, dbt silver and gold on Athena, reconciliation against an answer key, and a managed
+  Airflow scheduler) ran unattended for a week for about a dollar and a half, because nothing in
+  it bills while idle. The same stack on an always-on managed Airflow costs about $57 a week, and
+  over 90% of that is the scheduler." Slice 5 replaces these estimates with the bill's figures
+  before anything is published.
+- **The budget:** with D1 B the week is a few percent of the $25 budget, and the stack could stay
+  up all month for a few dollars. With D1 A the week alone is over twice the budget: about $75 for
+  that month would be needed (a `terraform/org` change, the owner's call).
+- **Cost Explorer lags about a day**, and daily granularity is enough here. The member account
+  holds only this project, so filtering by linked account isolates it without activating cost
+  allocation tags (that would be a management-account change).
+
+## Build slices
+
+Every AWS slice starts from a destroyed stack: `apply` (with the owner's OK), the scale 0.1
+upload and the bronze and dbt backfills, as before.
+
+| Slice | Scope | Done when |
+|---|---|---|
+| 1 | **The MWAA Serverless gate.** Minimal Terraform: `lhs-airflow`, the Airflow bucket, the log group, the ECS cluster and one throwaway task definition (a public base image running `echo`), and a test workflow; the Terraform resource for workflows settled (native or `awscc`) | Each of these is shown on real runs, and recorded: (1) a Python task in the code package reads and writes `ops/airflow/` and publishes a CloudWatch metric; (2) its XCom value reaches an `EcsRunTaskOperator`'s command through `ti.xcom_pull` templating; (3) raising the skip exception skips every downstream task and the run ends as succeeded; (4) with `max_active_runs: 1` a second started run waits until the first ends; (5) `retries` and `retry_delay` are honoured, and whether `reattach` is passed through; (6) `GlueJobOperator` starts `lhs-bronze-day` for a given date and waits, with only the D3 Glue permissions; (7) the ECS task runs with its own task role, not `lhs-airflow`'s; (8) the failure, retry and timeout events reach an EventBridge rule; (9) logs land in `/lhs/airflow`; (10) the YAML also loads in local Airflow through `dag-factory`. **If 1-4 or 6-7 can't be made to work, D1 falls back to A:** the slice records why, this doc's D1, D4, D5, D7, Terraform and Cost switch to their A forms, and the owner is asked about the budget before slice 3 |
+| 2 | The task image and ECS steps, run by hand: `Dockerfile`, `scripts/image_push.sh`, the VPC, ECR, the three task definitions, execution role, ECS trust on the three step roles; the `sim_run.sh` profile fix (D3) | `plan` empty after apply; shellcheck passes; `aws ecs run-task` runs `sim_run.sh day D`, `dbt_run.sh day D` and `dbt_run.sh reconcile` for the day after a scale 0.1 backfill, each as its own task role, and the silver and gold fingerprints equal those of the same day run from the laptop; under the `lhs-dbt` task definition `dbt_run.sh reconcile` is denied on `lhs_truth`; IAM simulation: the execution role can pull the image and write logs, nothing else; `sim_run.sh` still works locally with no `AWS_PROFILE` set; task CPU, memory and duration recorded |
+| 3 | The workflows: `airflow/` uv project, `lhs_daily` and `lhs_backfill` YAML, the code package, pytest; deployed by Terraform; EventBridge, SNS and the freshness alarm | pytest passes with no network; `plan` empty after apply; IAM simulation: `lhs-airflow` can run the three task definitions, pass only the three step roles, start and read the three Glue jobs, read and write only `ops/airflow/` in ops, and can't read any data bucket, the catalog or Athena; `lhs_backfill` from an empty stack ends with `reconcile` passing and `done/<as_of>`; **catch-up:** with `done/` three days behind yesterday, successive runs process the three days in order, one per run, and `reconcile` passes in each; **stop the line:** a deliberately failing `dbt_day` leaves no marker, the next run retries the same day, and one alert email arrives per failure; **no-op:** a run with nothing to do skips after `resolve_day`; a Sunday in the caught-up range runs `dbt_run.sh maintain`; the same YAML runs green in local Airflow, and UI screenshots are taken for the posts |
+| 4 | Teardown drill with Airflow, README and runbook updates | `destroy` leaves no workflows, ECS cluster, ECR repository, VPC, Airflow bucket, `/lhs/*` log groups, EventBridge rule, alarm or SNS topic in the account; `apply`, `image_push.sh`, `lhs_backfill` and catch-up give the same silver and gold fingerprints (excluding bronze's per-load lineage) as slice 3's end state; the README describes starting, watching and stopping the showcase |
+| 5 | **The week-long unattended run:** a backfill to the day before launch, `lhs_daily` set to `Scheduled`, then hands off for 7 days; the hiccup log `docs/showcase-week.md` | **7 consecutive daily runs completed with no manual action** (7 new `done/` markers, one per calendar day); `reconcile` passed every day, or each failure is explained in the hiccup log with its cause and fix; the **actual cost per day comes from Cost Explorer or the bill** (member account, daily, by service), not from estimates, and the Cost section gains an "as measured" table; the hiccup log lists every retry, failure, alert and manual look (from the EventBridge events and alert emails), with times, causes and whether it healed by itself; the week's total is within the $25 monthly budget (if D1 fell back to A, the budget change was agreed first); the stack is destroyed at the end (or kept up, by the owner's choice, with the daily cost known) |
+
+## ADRs
+
+- [0021](adr/0021-airflow-runs-on-mwaa-serverless-with-local-airflow-for-development.md):
+  Airflow runs on MWAA Serverless, with local Airflow for development and demos (D1, with D6-D8's
+  Serverless-shaped choices); MWAA provisioned as the fallback if slice 1's gate fails.
+- [0022](adr/0022-pipeline-steps-run-as-ecs-tasks-under-their-own-roles.md): pipeline steps run
+  as ECS tasks under their own roles; Airflow holds no data access (D2, D3).
+- [0023](adr/0023-daily-runs-take-the-next-day-from-the-chains-own-watermark.md): daily runs take
+  the next day from the chain's own watermark (D4); amends ADR 0007 decision 4, which now says so.
+- If slice 1 finds MWAA Serverless needs a versioned source bucket, ADR 0012's consequences get
+  a one-line exception for it.
+
+## Out of scope for this phase
+
+- CI (building the image or running tests on push); D6 C names the path.
+- Anything publicly reachable (a live dashboard, a public Airflow UI); the showcase is
+  published as write-ups and screenshots.
+- Cosmos and per-model dbt tasks (D2 C).
+- Engine access (Snowflake, Databricks, MotherDuck), Lake Formation, streaming, data contracts.
+- Scale 1; the AWS slices and the showcase week run at scale 0.1.
+- High availability beyond what the managed services give.
+
+## Decisions for the owner
+
+All accepted as recommended by the owner on 2026-11-16 (ADRs 0021-0023). Item 9's timing is
+still open.
+
+1. **D1, where Airflow runs:** MWAA Serverless as the deployed orchestrator, local Docker Airflow
+   for development, screenshots and demos, MWAA `mw1.micro` as the fallback if slice 1's gate
+   fails (recommended; about $1.30 for the showcase week against about $57 on MWAA).
+2. **D2, how steps run:** ECS Fargate tasks from one image for the scripts, `GlueJobOperator`
+   for Glue (recommended).
+3. **D3, roles:** reuse the three step roles as ECS task roles; a new `lhs-airflow` execution
+   role with no data access (recommended). Includes the small `sim_run.sh` fix so its profile
+   default doesn't apply in a container.
+4. **D4, which day a run processes:** the chain's own watermark (`done/` markers in ops), a run
+   every 4 hours that processes the next day up to yesterday, and a manual backfill workflow
+   (recommended); this amends ADR 0007's mechanism. Sub-decision: does a failed reconciliation
+   stop the line (recommended: yes)?
+5. **D5, retries:** per task as in the table, within Serverless's limits (recommended).
+6. **D6, shipping:** workflows and code package deployed by Terraform (possibly through the
+   `awscc` provider); the image built by `scripts/image_push.sh` and pinned by digest
+   (recommended).
+7. **D7, logs and alerts:** Terraform-owned log groups; EventBridge failure events and a
+   freshness alarm to SNS email (recommended).
+8. **D8, maintenance:** inside the daily workflow after `mark_done`, dbt weekly and bronze monthly
+   as bronze D6 decided (recommended), or bronze weekly too, which amends bronze D6.
+9. **Showcase week:** when to run it, whether the stack stays up afterwards, and (only if D1 falls
+   back to A) raising the budget to about $75 for that month.
