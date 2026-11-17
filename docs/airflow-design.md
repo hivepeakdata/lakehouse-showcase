@@ -169,7 +169,8 @@ waits).
 - **Task definitions:** `lhs-sim` (role `lhs-simulator-writer`), `lhs-dbt` (role `lhs-dbt`, used
   for `day`, `backfill` and `maintain`) and `lhs-reconcile` (role `lhs-reconcile`). The command is
   passed by the workflow (`["scripts/dbt_run.sh", "day", "<D>"]`, D from D4's `resolve_day`).
-  Sizes start at 1 vCPU/4 GB (day runs) with an override for the backfill; slice 2 measures them.
+  Sizes started at 1 vCPU/4 GB; slice 2 measured them, and slice 3 set 0.5 vCPU / 1 GB for every
+  task definition, with a 2 vCPU / 4 GB override for the simulator backfill.
 - **The image:** Debian slim, the AWS CLI v2, uv, the repo at a commit, and
   `uv sync --frozen` for `simulator/` and `dbt/` at build time, so a run downloads nothing.
   `spark/` is not needed (bronze runs in Glue). The commit is a label on the image.
@@ -259,7 +260,8 @@ create runs for past days. The day has to come from somewhere else.
   `dbt_run.sh backfill`, `reconcile`, `lhs-bronze-maintenance`, `dbt_run.sh maintain`, then
   writes `done/<as_of>` and removes `backfill-running`. The initial history (~2,500 days) is one
   bulk run per layer (bronze D6, silver-gold D3), never 2,500 workflow runs. `lhs_daily` stays
-  `Disabled` until the first backfill has finished.
+  unscheduled (Terraform variable `daily_schedule` null, trigger mode `manual_only`) until the
+  first backfill has finished.
 - **The 7-snapshot limit:** a pause longer than 7 days still catches up (each day needs only
   the D−1 snapshot, which the previous run wrote). What can't be done is rerunning one day older
   than the 7 kept snapshots: deleting newer markers to force it fails in `sim_run.sh`, and a
@@ -364,6 +366,12 @@ Recommendation: A. The same SNS topic receives both. The emails are kept: they a
 EventBridge events (an archive on the default bus, 30-day retention, optional) are the source
 for the week's hiccup log (slice 5).
 
+**As built (slice 3): the email rule matches `Task Failed` only,** for `lhs_daily` and
+`lhs_backfill`. A failed task's run also emits `Workflow Run Failed` (a second email for one
+failure), each dropped tick emits one with a null run id, and retries aren't failures, so those
+go only to the `/aws/events/lhs-airflow` log, which records every failure, retry and timeout
+event for the hiccup log. A run that fails without a failed task is left to the freshness alarm.
+
 ### D8. Where maintenance runs in the schedule
 
 Maintenance writes to the same tables as the daily chain, so it must never overlap it.
@@ -418,7 +426,7 @@ recommendations:
 - **Outputs:** the ECR repository URL, the cluster and task definition names, the workflow ARNs.
 - A rebuild becomes: `apply`, `scripts/image_push.sh`, `apply` again with the image digest,
   start `lhs_backfill` (`aws mwaa-serverless start-workflow-run` with `scale` and `as_of`), then
-  set `lhs_daily` to `Scheduled`.
+  set `daily_schedule` (for example `"0 */4 * * *"`) in `terraform.tfvars` and `apply`.
 - **Fallback (D1 A):** private subnets, a NAT gateway, the `aws_mwaa_environment`, its
   pre-created log groups and a versioned DAG bucket replace the workflows; the S3 gateway
   endpoint stays.
@@ -713,6 +721,120 @@ about 7.5 task-minutes including start-up (sim, dbt day, reconcile), plus Glue.
 **State left behind:** landing and truth at 2026-11-04 (the local check's day), bronze, silver
 and gold (prod) at 2026-11-03, the `_dev` databases at 2026-11-03 (the laptop reference). The
 stack is still deployed.
+
+## As built: slice 3 (2026-11-17)
+
+**Every done-when check passes on real runs**, with one partial: at 0.5 vCPU the day steps run
+a little slower than slice 2 at 1 vCPU (below). The slice started from a destroyed stack (the
+owner approved the destroy: 105 resources). Three applies, each with the owner's OK: the fresh
+stack with `lhs_daily` on `*/10 * * * *` for testing (117 added); the gate removal and
+unscheduling (1 added, 6 changed, 14 destroyed), whose workflow update failed (finding below);
+and the fix (1 changed). `plan` was empty after the third.
+
+**What was built:**
+
+- **`airflow/`, a uv project** pinned to the Serverless runtime (Python 3.12, Airflow 3.0.6,
+  Amazon provider 9.38.0, dag-factory 1.0.0, boto3 1.43.1, all dev-only: the code package
+  depends on nothing that isn't pre-installed).
+  - `workflows/lhs_daily.yaml.tftpl` and `lhs_backfill.yaml.tftpl`: dag-factory YAML as
+    Terraform templates (`${...}` is Terraform, `{{ ... }}` is Airflow Jinja). The graphs are
+    D4's and D8's; retries, delays and timeouts are D5's table. ECS tasks reattach, use container
+    `pipeline` and log to their step's group; Glue tasks stop the job run if killed. The backfill's
+    `sim_backfill` overrides the task size to 2 vCPU / 4 GB.
+  - `src/lhs_airflow/tasks.py`: `resolve_day`, `mark_done`, `maintenance_due`, `start_backfill`,
+    `finish_backfill`, with S3 through boto3. `start_backfill` checks its parameters (as_of
+    defaults to yesterday and can't be later; scale must be a positive number) before setting
+    `backfill-running`; `finish_backfill` deletes the old history's `done/` markers, writes
+    `done/<as_of>`, then removes `backfill-running`. `mark_done` and `finish_backfill` print
+    `lhs_day_done day=<D>`, the line the metric filter counts.
+  - `tests/` (37 tests, no network, about 3 s): the tasks' rules against a botocore `Stubber`
+    with a fixed today; the templates render with the same variables Terraform passes (parsed
+    from `workflows.tf`), stay under 50 KB and load through dag-factory; the edges, D5's table,
+    task definitions, Glue jobs, commands and log groups match the design; `DONE_EVENT` matches
+    the metric filter's pattern.
+  - `local/`: `run.sh` renders the YAML from `terraform output workflow_yaml`, exports
+    short-lived credentials into `.aws.env` (gitignored, mode 600) and starts
+    `apache/airflow:3.0.6-python3.12` with the Serverless package versions, in `standalone` mode
+    on `127.0.0.1:8080`.
+- **Terraform** (`workflows.tf`): the code zip and both YAMLs under content-hashed keys, the two
+  `awscc_mwaaserverless_workflow`s (role `lhs-airflow`, logs to `/lhs/airflow`, `trigger_mode`
+  set explicitly); SNS topic `lhs-pipeline-alerts` (unencrypted: EventBridge can't publish to a
+  topic under the AWS-managed key, and the messages carry no data) with an email subscription to
+  `var.alert_email` and a topic policy naming the rule and the alarm as sources; EventBridge rule
+  `lhs-airflow-alerts` (`Task Failed`, `workflowId` prefixed `lhs_daily-` or `lhs_backfill-`)
+  with an input transformer that names the task, workflow, run and time and says what happens
+  next; metric filter `lhs-days-done` (`lhs/pipeline DaysDone`) and alarm
+  `lhs-pipeline-freshness` (Sum per hour, 30 of 30 hours below 1, missing data breaching,
+  actions enabled only while `daily_schedule` is set). New variables `alert_email` (required;
+  placeholder in `example.tfvars`) and `daily_schedule` (default null, validated as 5 cron
+  fields). The three task definitions went to 0.5 vCPU / 1 GB (`pipeline.tf`).
+- **Removed:** the slice 1 gate's four workflows and S3 objects, `lhs-gate`, `lhs-gate-task`,
+  `/lhs/ecs/gate`, `lhs-gate-done`, the gate outputs, and the gate entries in the `lhs-airflow`
+  and `lhs-ecs-execution` policies. The `airflow/gate/` templates stay in git for the record.
+
+**The checks** (scale 0.1; runs started with `aws mwaa-serverless start-workflow-run` as
+`lhs-showcase-admin`; `lhs_daily` on `*/10` from the first apply until the last):
+
+| Check | Result | Evidence |
+|---|---|---|
+| pytest with no network | Pass | 37 passed; ruff clean; shellcheck clean on `local/run.sh` |
+| `plan` empty after apply | Pass | After the third apply: "No changes" |
+| IAM simulation of `lhs-airflow` | Pass | 68 of 68 `simulate-principal-policy` cases as expected (with `aws:RequestedRegion`). Allowed: `ecs:RunTask` on `lhs-sim`, `lhs-dbt`, `lhs-reconcile` in cluster `lhs`; `DescribeTasks`/`StopTask` on the cluster's tasks; `iam:PassRole` to ECS for the three step roles and `lhs-ecs-execution`; the five Glue actions on the three bronze jobs; get, put, delete and list under `ops/airflow/`; its log group; `GetLogEvents` on `/lhs/ecs/{sim,dbt,reconcile}`. Denied: `lhs-gate` and other task definitions, another cluster, passing `lhs-bronze`, `lhs-airflow`, `lhs-gate-task` or `OrganizationAccountAccessRole`, passing a step role to Glue, `glue:UpdateJob`, other jobs, the rest of ops (state, dbt artifacts), landing, truth and lakehouse buckets, the Glue catalog, Athena, `PutMetricData`, `sts:AssumeRole`, other log groups |
+| `lhs_backfill` from an empty stack | Pass | `as_of` 2026-11-12, scale 0.1: SUCCESS in 40 min 28 s; `reconcile` passed; `done/2026-11-12` and no `backfill-running` afterwards. Meanwhile each `lhs_daily` tick skipped at `resolve_day` (no marker, then `backfill-running`) |
+| Catch-up | Pass | `done/` at 11-12 with yesterday 11-16: the runs at 16:30, 16:50, 17:10 and 18:00 UTC processed 11-13, 11-14, 11-15 and 11-16 in order, one each, `reconcile` passing every time (the 17:40 run was the stop-the-line test) |
+| Stop the line | Pass | The 17:40 run took 11-16; both `dbt_day` attempts were stopped with `aws ecs stop-task` (at 17:48 and 17:52, while pending). The run FAILED, `reconcile` onwards UPSTREAM_FAILED, no `done/2026-11-16`. The 18:00 run took 11-16 again and passed. **One email** arrived (owner, 17:54 UTC: "task dbt_day failed (all attempts) in workflow lhs_daily-..., run vElEyOLNz9LG85W"); the run's own `Workflow Run Failed` and the retry event went only to the log |
+| Dropped ticks send no email | Pass | Ticks during runs (16:40, 17:00, 17:20, 17:30, 17:50) each logged `Workflow Run Failed` with a null run id in `/aws/events/lhs-airflow`; SNS published nothing for them |
+| No-op | Pass | 18:30 run: `resolve_day` skipped with "caught up: latest done day is 2026-11-16, and 2026-11-17 isn't over yet (UTC)"; run SUCCESS in about a minute. The API shows the skipped task as `NONE` |
+| A Sunday runs `dbt_run.sh maintain` | Pass | 11-15: `dbt_maintenance_due` passed and `dbt_maintain` succeeded (339 s); `bronze_maintenance_due` skipped (not the 1st) |
+| The same YAML in local Airflow | Pass | Before the destroy: `lhs_daily` from the same templates (rendered with that stack's values) processed 2026-11-04 green in 9 min 50 s, starting real ECS tasks and Glue, with both maintenance gates skipping (a Wednesday). After the slice: `run.sh` with this stack's `terraform output` loaded both DAGs, and a triggered `lhs_daily` skipped at `resolve_day` (caught up). Screenshots below |
+| Durations don't grow at 0.5 vCPU | Partly | Container run times (ECS `startedAt` to `stoppedAt`), slice 2 at 1 vCPU / 4 GB vs now: `sim_run.sh day` 44 s vs 58-62 s; `dbt_run.sh day` 3 min 28 s vs 3 min 43 s to 4 min 51 s; `reconcile` 1 min 40 s vs 1 min 50 s to 2 min. The simulator is CPU-bound (14.6 s of CPU at 1 vCPU), so halving the vCPU adds about 15 s; dbt and reconcile wait on Athena and vary run to run. Kept at 0.5 vCPU / 1 GB: the difference is under a cent a week either way |
+
+**Local Airflow screenshots** (the 2026-11-04 run; `docs/images/airflow/`):
+
+![lhs_daily grid view, local Airflow](images/airflow/local-daily_grid.png)
+![lhs_daily graph view, local Airflow](images/airflow/local-daily_graph.png)
+![lhs_backfill graph view, local Airflow](images/airflow/local-backfill_graph.png)
+
+**Run times:**
+
+| Run | Time |
+|---|---|
+| `lhs_backfill` to 2026-11-12 | 40 min: `start_backfill` 10 s, `sim_backfill` 8 min (container 7 min 17 s at 2 vCPU / 4 GB), `bronze_backfill` 10 min 13 s, `dbt_backfill` 4 min 31 s, `reconcile` 2 min 29 s, `bronze_maintenance` 3 min 44 s, `dbt_maintain` 5 min 30 s, `finish_backfill` 11 s |
+| `lhs_daily`, a day | 17-18 min: `resolve_day` 10 s, `sim` 1 min 42 s to 2 min 4 s, `bronze` 2 min to 2 min 39 s, `dbt_day` 4 min 29 s to 5 min, `reconcile` 2 min 26 s to 3 min 13 s, `mark_done` about 10 s, the two gates about 15 s; Airflow task times include worker and Fargate start-up |
+| `lhs_daily`, a Sunday | 24 min (plus `dbt_maintain`) |
+| `lhs_daily`, no-op | about 1 min |
+
+**Findings:**
+
+- **Unscheduling a workflow through Terraform needs `trigger_mode`.** The service derives the
+  mode from the YAML's `schedule` on create, but on update Cloud Control resent the stored mode:
+  changing the YAML from `*/10` to null failed with "Schedule expression is required when
+  trigger mode is scheduled" (the gate removal in the same apply went through). `workflows.tf`
+  now sets `trigger_mode` from `daily_schedule` (`scheduled` or `manual_only`).
+- **The freshness alarm fires once on a fresh stack.** Created at 15:40, it went to ALARM at
+  16:34 and back to OK at 17:34: a multi-day alarm evaluates hourly over complete hours, so its
+  first evaluation saw only missing data (breaching), although `finish_backfill` had logged a
+  day at 16:23. Both emails went out before the subscription was confirmed, so none arrived.
+  In the real order (backfill unscheduled, then set `daily_schedule`, which enables the actions)
+  the alarm is already in ALARM when actions turn on, and the first completed day sends one OK
+  email.
+- **The simulator backfill is slower on Fargate than on the laptop:** 7 min 17 s at 2 vCPU /
+  4 GB against 163 s of wall time (292 s of CPU, 380 MB peak) on the laptop, plus the upload of
+  about 600 MB from the task. Well inside its 45-minute timeout; a larger scale would want more
+  vCPU in `local.backfill_task`.
+- **A stopped ECS task fails the Airflow task cleanly,** even when stopped before its container
+  started, and the retry starts a fresh task.
+- **Local credentials:** `run.sh` writes the exported credentials of the profile it runs under to
+  `.aws.env`. Under `lhs-showcase-admin`, the local Python tasks (`resolve_day`, `mark_done`)
+  run as admin, while the ECS tasks still run as their own roles and the Glue jobs as
+  `lhs-bronze`. The file is gitignored with mode 600 and the credentials expire with the SSO
+  session; delete it after use (`run.sh` should eventually use a narrower profile).
+- `terraform fmt -check` flags the owner's `terraform.tfvars` alignment (cosmetic, not in git).
+
+**State left behind:** landing, bronze, silver and gold (prod) and `done/` at 2026-11-16 (scale
+0.1, history from the backfill to 2026-11-12, then four daily runs); `lhs_daily` unscheduled and
+the freshness alarm's actions disabled. The stack is still deployed; the image is the slice 2
+build (b7889cc), pushed again after the rebuild with the same digest.
 
 ## ADRs
 

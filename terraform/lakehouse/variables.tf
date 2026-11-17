@@ -18,3 +18,19 @@ variable "pipeline_image_digest" {
     error_message = "pipeline_image_digest must be sha256:<64 hex digits>."
   }
 }
+
+variable "alert_email" {
+  type        = string
+  description = "Address the pipeline alerts (lhs-pipeline-alerts) are emailed to; confirm the subscription email once. Kept in terraform.tfvars, never in git."
+}
+
+variable "daily_schedule" {
+  type        = string
+  default     = null
+  description = "Cron schedule of lhs_daily (UTC), e.g. \"0 */4 * * *\" for the showcase; null leaves it manual only (and the freshness alarm silent)."
+
+  validation {
+    condition     = var.daily_schedule == null || length(split(" ", var.daily_schedule)) == 5
+    error_message = "daily_schedule must be a five-field cron expression (not rate()), or null."
+  }
+}

@@ -1,0 +1,209 @@
+"""The workflow YAML: renders, loads through dag-factory as on Serverless, and is the designed
+chain with D5's retries and timeouts (docs/airflow-design.md D4, D5, D8). No network."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+
+import pytest
+import yaml
+from dagfactory import load_yaml_dags
+
+from lhs_airflow import tasks
+
+from .render import AIRFLOW_TF, VALUES, VAR, WORKFLOWS_TF, render, template, terraform_vars
+
+NAMES = ["lhs_daily", "lhs_backfill"]
+ECS = "EcsRunTaskOperator"
+GLUE = "GlueJobOperator"
+PYTHON = "PythonOperator"
+
+# Serverless's limits (user guide; slice 1): retries 0-3, delay <= 300 s, timeout <= 3600 s,
+# definitions <= 50 KB.
+MAX_RETRIES, MAX_DELAY, MAX_TIMEOUT, MAX_BYTES = 3, 300, 3600, 50 * 1024
+
+# (operator, retries, delay s, timeout s, task definition or job), from D5's table.
+DAILY = {
+    "resolve_day": (PYTHON, 2, 60, 300, None),
+    "sim": (ECS, 1, 120, 1200, "lhs-sim"),
+    "bronze": (GLUE, 3, 30, 1500, "lhs-bronze-day"),
+    "dbt_day": (ECS, 1, 120, 1800, "lhs-dbt"),
+    "reconcile": (ECS, 1, 120, 900, "lhs-reconcile"),
+    "mark_done": (PYTHON, 2, 60, 300, None),
+    "dbt_maintenance_due": (PYTHON, 2, 60, 300, None),
+    "dbt_maintain": (ECS, 1, 300, 1800, "lhs-dbt"),
+    "bronze_maintenance_due": (PYTHON, 2, 60, 300, None),
+    "bronze_maintenance": (GLUE, 1, 300, 1800, "lhs-bronze-maintenance"),
+}
+DAILY_EDGES = {
+    ("resolve_day", "sim"),
+    ("sim", "bronze"),
+    ("bronze", "dbt_day"),
+    ("dbt_day", "reconcile"),
+    ("reconcile", "mark_done"),
+    ("mark_done", "dbt_maintenance_due"),
+    ("dbt_maintenance_due", "dbt_maintain"),
+    ("mark_done", "bronze_maintenance_due"),
+    ("bronze_maintenance_due", "bronze_maintenance"),
+}
+BACKFILL = {
+    "start_backfill": (PYTHON, 2, 60, 300, None),
+    "sim_backfill": (ECS, 1, 120, 2700, "lhs-sim"),
+    "bronze_backfill": (GLUE, 1, 120, 3600, "lhs-bronze-backfill"),
+    "dbt_backfill": (ECS, 1, 120, 2700, "lhs-dbt"),
+    "reconcile": (ECS, 1, 120, 900, "lhs-reconcile"),
+    "bronze_maintenance": (GLUE, 1, 300, 1800, "lhs-bronze-maintenance"),
+    "dbt_maintain": (ECS, 1, 300, 1800, "lhs-dbt"),
+    "finish_backfill": (PYTHON, 2, 60, 300, None),
+}
+BACKFILL_ORDER = list(BACKFILL)
+
+
+@pytest.fixture(scope="module")
+def dags(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("dags")
+    for name in NAMES:
+        (folder / f"{name}.yaml").write_text(render(name))
+    found: dict = {}
+    load_yaml_dags(globals_dict=found, dags_folder=str(folder), suffix=[".yaml"])
+    return {d.dag_id: d for d in found.values() if hasattr(d, "dag_id")}
+
+
+# --- Templates -----------------------------------------------------------------------------------
+
+
+def test_templates_use_exactly_the_variables_terraform_passes():
+    used = {v for name in NAMES for v in VAR.findall(template(name))}
+    assert used == terraform_vars() == set(VALUES)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_templates_have_no_terraform_directives_and_fit_the_quota(name):
+    text = template(name)
+    assert "%{" not in text  # directives would make render.py's substitution wrong
+    assert len(render(name).encode()) < MAX_BYTES
+
+
+def test_schedule_renders_as_null_or_a_quoted_cron():
+    assert yaml.safe_load(render("lhs_daily"))["lhs_daily"]["schedule"] is None
+    cron = render("lhs_daily", schedule=json.dumps("0 */4 * * *"))
+    assert yaml.safe_load(cron)["lhs_daily"]["schedule"] == "0 */4 * * *"
+    assert yaml.safe_load(render("lhs_backfill"))["lhs_backfill"]["schedule"] is None
+
+
+def test_done_line_matches_the_metric_filter():
+    filter_pattern = r'pattern\s*=\s*"\{ \$\.event = \\"(\w+) \*\\" \}"'
+    pattern = re.search(filter_pattern, WORKFLOWS_TF.read_text())
+    assert pattern and pattern.group(1) == tasks.DONE_EVENT
+
+
+def test_task_definition_families_and_jobs_match_terraform():
+    tf = "".join((WORKFLOWS_TF.parent / f).read_text() for f in ("pipeline.tf", "glue.tf"))
+    for family in ("lhs-sim", "lhs-dbt", "lhs-reconcile"):
+        assert f'family    = "{family}"' in tf
+    assert 'name              = "lhs-bronze-${each.key}"' in tf
+    assert 'ops_airflow       = "airflow"' in AIRFLOW_TF.read_text()
+
+
+# --- Loaded DAGs ---------------------------------------------------------------------------------
+
+
+def test_both_workflows_load_through_dag_factory(dags):
+    assert set(dags) == set(NAMES)
+    for dag in dags.values():
+        assert dag.max_active_runs == 1
+        assert dag.catchup is False
+
+
+def edges(dag):
+    return {(t.task_id, d) for t in dag.tasks for d in t.downstream_task_ids}
+
+
+def test_daily_is_the_chain_with_maintenance_after_mark_done(dags):
+    dag = dags["lhs_daily"]
+    assert set(dag.task_ids) == set(DAILY)
+    assert edges(dag) == DAILY_EDGES
+    assert dag.get_task("resolve_day").upstream_task_ids == set()
+
+
+def test_backfill_is_one_line_in_order(dags):
+    dag = dags["lhs_backfill"]
+    assert set(dag.task_ids) == set(BACKFILL)
+    assert edges(dag) == set(zip(BACKFILL_ORDER, BACKFILL_ORDER[1:], strict=False))
+    assert dag.params["scale"] == "0.1" and dag.params["as_of"] == ""
+
+
+@pytest.mark.parametrize(("name", "spec"), [("lhs_daily", DAILY), ("lhs_backfill", BACKFILL)])
+def test_retries_and_timeouts_match_d5_within_serverless_limits(dags, name, spec):
+    for task_id, (op, retries, delay, timeout, target) in spec.items():
+        task = dags[name].get_task(task_id)
+        assert type(task).__name__ == op, task_id
+        assert task.retries == retries <= MAX_RETRIES, task_id
+        if retries:
+            assert task.retry_delay == dt.timedelta(seconds=delay), task_id
+            assert delay <= MAX_DELAY
+        assert task.execution_timeout == dt.timedelta(seconds=timeout), task_id
+        assert timeout <= MAX_TIMEOUT
+        if op == ECS:
+            assert task.task_definition == target, task_id
+        if op == GLUE:
+            assert task.job_name == target, task_id
+            assert task.stop_job_run_on_kill
+
+
+def ecs_tasks(dag):
+    return [t for t in dag.tasks if type(t).__name__ == ECS]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_ecs_tasks_reattach_and_log_to_their_steps_group(dags, name):
+    for task in ecs_tasks(dags[name]):
+        step = task.task_definition.removeprefix("lhs-")
+        assert task.reattach, task.task_id
+        assert task.cluster == "lhs" and task.launch_type == "FARGATE"
+        assert task.awslogs_group == f"/lhs/ecs/{step}"
+        assert task.awslogs_stream_prefix == f"{step}/pipeline"
+        net = task.network_configuration["awsvpcConfiguration"]
+        assert net["assignPublicIp"] == "ENABLED" and net["subnets"] and net["securityGroups"]
+        (override,) = task.overrides["containerOverrides"]
+        assert override["name"] == "pipeline"
+        script = "scripts/sim_run.sh" if step == "sim" else "scripts/dbt_run.sh"
+        assert override["command"][0] == script
+
+
+def command(dag, task_id):
+    return dag.get_task(task_id).overrides["containerOverrides"][0]["command"]
+
+
+def test_daily_commands_take_the_resolved_day(dags):
+    dag = dags["lhs_daily"]
+    day = "{{ ti.xcom_pull(task_ids='resolve_day') }}"
+    assert command(dag, "sim") == ["scripts/sim_run.sh", "day", day]
+    assert command(dag, "dbt_day") == ["scripts/dbt_run.sh", "day", day]
+    assert command(dag, "reconcile") == ["scripts/dbt_run.sh", "reconcile"]
+    assert command(dag, "dbt_maintain") == ["scripts/dbt_run.sh", "maintain"]
+    assert dag.get_task("bronze").script_args == {"--landing-date": day}
+    for task_id in ("mark_done", "dbt_maintenance_due", "bronze_maintenance_due"):
+        assert dag.get_task(task_id).op_kwargs["day"] == day
+
+
+def test_backfill_commands_take_as_of_and_the_bigger_size(dags):
+    dag = dags["lhs_backfill"]
+    as_of = "{{ ti.xcom_pull(task_ids='start_backfill') }}"
+    assert command(dag, "sim_backfill") == [
+        "scripts/sim_run.sh", "backfill", "--scale", "{{ params.scale }}", "--as-of", as_of,
+    ]  # fmt: skip
+    assert command(dag, "dbt_backfill") == ["scripts/dbt_run.sh", "backfill", as_of]
+    sim = dag.get_task("sim_backfill").overrides
+    assert (sim["cpu"], sim["memory"]) == ("2048", "4096")
+    assert dag.get_task("finish_backfill").op_kwargs["as_of"] == as_of
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_python_tasks_call_the_code_package(dags, name):
+    for task in dags[name].tasks:
+        if type(task).__name__ == PYTHON:
+            assert task.python_callable.__module__ == "lhs_airflow.tasks"
+            assert task.op_kwargs.get("bucket", VALUES["ops_bucket"]) == VALUES["ops_bucket"]

@@ -1,0 +1,3 @@
+# Rendered with account-specific values, and short-lived credentials
+workflows/
+.aws.env

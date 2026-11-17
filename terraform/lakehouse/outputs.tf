@@ -38,19 +38,9 @@ output "airflow_role_arn" {
   value       = aws_iam_role.airflow.arn
 }
 
-output "gate_workflow_arns" {
-  description = "Slice 1 gate workflows, by name."
-  value       = { for k, w in awscc_mwaaserverless_workflow.gate : k => w.workflow_arn }
-}
-
 output "ecs_cluster" {
   description = "ECS cluster the pipeline steps run in."
   value       = aws_ecs_cluster.lhs.name
-}
-
-output "gate_workflow_yaml" {
-  description = "Rendered gate workflow YAML, by name, for loading in local Airflow (check 10)."
-  value       = local.gate_yaml
 }
 
 output "pipeline_repository_url" {
@@ -69,4 +59,19 @@ output "ecs_network" {
     subnets         = [for s in aws_subnet.public : s.id]
     security_groups = [aws_security_group.ecs_tasks.id]
   }
+}
+
+output "workflow_arns" {
+  description = "The pipeline's MWAA Serverless workflows, by name."
+  value       = { for k, w in awscc_mwaaserverless_workflow.pipeline : k => w.workflow_arn }
+}
+
+output "workflow_yaml" {
+  description = "Rendered workflow YAML, by name, for local Airflow (airflow/local)."
+  value       = local.workflow_yaml
+}
+
+output "alerts_topic_arn" {
+  description = "SNS topic of the pipeline alerts."
+  value       = aws_sns_topic.alerts.arn
 }

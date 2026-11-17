@@ -1,0 +1,205 @@
+# lhs_backfill: replace the whole history up to as_of, one bulk run per layer (D4, ADR 0023).
+#
+#   start_backfill ─► sim_backfill ─► bronze_backfill ─► dbt_backfill ─► reconcile
+#                  ─► bronze_maintenance ─► dbt_maintain ─► finish_backfill
+#
+# Manual only. Start it with override parameters, e.g. {"as_of": "2026-11-11", "scale": "0.1"}
+# (as_of defaults to yesterday, UTC). start_backfill sets ops/airflow/backfill-running, which makes
+# lhs_daily skip; finish_backfill replaces the done/ markers with done/<as_of> and removes it. A
+# failed backfill leaves the marker, so lhs_daily stays paused until a backfill succeeds.
+# lhs_daily must not be mid-run when this starts (its sim would race this one's, ADR 0011):
+# start it while lhs_daily is unscheduled, or between its runs.
+#
+# Rendered by Terraform (templatefile): dollar-brace is Terraform, double braces are Airflow Jinja.
+lhs_backfill:
+  dag_id: lhs_backfill
+  description: "Lakehouse showcase: rebuild every layer from a fresh simulator history"
+  schedule: null
+  catchup: false
+  max_active_runs: 1
+  tags: [lhs]
+  params:
+    as_of: ""     # last simulated day; empty = yesterday (UTC)
+    scale: "0.1"  # simulator volume multiplier
+  default_args:
+    owner: lhs
+    retries: 0
+  tasks:
+    start_backfill:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: lhs_airflow.tasks.start_backfill
+      op_kwargs:
+        bucket: ${ops_bucket}
+        prefix: ${ops_prefix}
+        as_of: "{{ params.as_of }}"
+        scale: "{{ params.scale }}"
+      retries: 2
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 60
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 300
+    sim_backfill:
+      operator: airflow.providers.amazon.aws.operators.ecs.EcsRunTaskOperator
+      cluster: ${cluster}
+      task_definition: ${family_sim}
+      launch_type: FARGATE
+      container_name: ${container}
+      reattach: true
+      overrides:
+        # The whole history in one process: larger than a day's task (As built: slice 3).
+        cpu: "${backfill_cpu}"
+        memory: "${backfill_memory}"
+        containerOverrides:
+          - name: ${container}
+            command:
+              - scripts/sim_run.sh
+              - backfill
+              - --scale
+              - "{{ params.scale }}"
+              - --as-of
+              - "{{ ti.xcom_pull(task_ids='start_backfill') }}"
+      network_configuration:
+        awsvpcConfiguration:
+          subnets: ${subnets}
+          securityGroups: ${security_groups}
+          assignPublicIp: ENABLED
+      awslogs_group: ${log_group_sim}
+      awslogs_stream_prefix: sim/${container}
+      awslogs_region: ${region}
+      retries: 1
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 120
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 2700
+      dependencies: [start_backfill]
+    bronze_backfill:
+      operator: airflow.providers.amazon.aws.operators.glue.GlueJobOperator
+      job_name: ${job_backfill}
+      wait_for_completion: true
+      stop_job_run_on_kill: true
+      verbose: false
+      retries: 1
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 120
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 3600
+      dependencies: [sim_backfill]
+    dbt_backfill:
+      operator: airflow.providers.amazon.aws.operators.ecs.EcsRunTaskOperator
+      cluster: ${cluster}
+      task_definition: ${family_dbt}
+      launch_type: FARGATE
+      container_name: ${container}
+      reattach: true
+      overrides:
+        containerOverrides:
+          - name: ${container}
+            command:
+              - scripts/dbt_run.sh
+              - backfill
+              - "{{ ti.xcom_pull(task_ids='start_backfill') }}"
+      network_configuration:
+        awsvpcConfiguration:
+          subnets: ${subnets}
+          securityGroups: ${security_groups}
+          assignPublicIp: ENABLED
+      awslogs_group: ${log_group_dbt}
+      awslogs_stream_prefix: dbt/${container}
+      awslogs_region: ${region}
+      retries: 1
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 120
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 2700
+      dependencies: [bronze_backfill]
+    reconcile:
+      operator: airflow.providers.amazon.aws.operators.ecs.EcsRunTaskOperator
+      cluster: ${cluster}
+      task_definition: ${family_reconcile}
+      launch_type: FARGATE
+      container_name: ${container}
+      reattach: true
+      overrides:
+        containerOverrides:
+          - name: ${container}
+            command: ["scripts/dbt_run.sh", "reconcile"]
+      network_configuration:
+        awsvpcConfiguration:
+          subnets: ${subnets}
+          securityGroups: ${security_groups}
+          assignPublicIp: ENABLED
+      awslogs_group: ${log_group_reconcile}
+      awslogs_stream_prefix: reconcile/${container}
+      awslogs_region: ${region}
+      retries: 1
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 120
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 900
+      dependencies: [dbt_backfill]
+    bronze_maintenance:
+      operator: airflow.providers.amazon.aws.operators.glue.GlueJobOperator
+      job_name: ${job_maintenance}
+      wait_for_completion: true
+      stop_job_run_on_kill: true
+      verbose: false
+      retries: 1
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 300
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 1800
+      dependencies: [reconcile]
+    dbt_maintain:
+      operator: airflow.providers.amazon.aws.operators.ecs.EcsRunTaskOperator
+      cluster: ${cluster}
+      task_definition: ${family_dbt}
+      launch_type: FARGATE
+      container_name: ${container}
+      reattach: true
+      overrides:
+        containerOverrides:
+          - name: ${container}
+            command: ["scripts/dbt_run.sh", "maintain"]
+      network_configuration:
+        awsvpcConfiguration:
+          subnets: ${subnets}
+          securityGroups: ${security_groups}
+          assignPublicIp: ENABLED
+      awslogs_group: ${log_group_dbt}
+      awslogs_stream_prefix: dbt/${container}
+      awslogs_region: ${region}
+      retries: 1
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 300
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 1800
+      dependencies: [bronze_maintenance]
+    finish_backfill:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: lhs_airflow.tasks.finish_backfill
+      op_kwargs:
+        bucket: ${ops_bucket}
+        prefix: ${ops_prefix}
+        as_of: "{{ ti.xcom_pull(task_ids='start_backfill') }}"
+      retries: 2
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 60
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 300
+      dependencies: [dbt_maintain]

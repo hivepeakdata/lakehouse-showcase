@@ -28,6 +28,7 @@ docs/
   s3-landing-design.md   design and build slices for S3 landing and Terraform (complete)
   bronze-design.md       design and build slices for PySpark bronze on Iceberg (complete)
   silver-gold-design.md  design and build slices for dbt silver and gold on Athena (complete)
+  airflow-design.md      design and build slices for orchestration on MWAA Serverless
   runbooks/              manual steps Terraform can't do (AWS account set-up)
   adr/                   architecture decision records
 spark/            PySpark bronze job (uv project)
@@ -39,10 +40,16 @@ dbt/              dbt project on Athena (uv): staging views, silver, truth tests
   models/truth/           truth sources + reconciliation tests, enabled only under reconcile targets
   models/gold/            dims, fct_transactions, marts; business tests in data_tests/gold/
   scripts/gen_silver_yml.py   generates silver/_silver.yml and truth/_truth.yml from platforms.yml
-(later) airflow/
+airflow/          workflows for MWAA Serverless (uv project, Python 3.12; ADRs 0021-0023)
+  workflows/             lhs_daily and lhs_backfill: dag-factory YAML as Terraform templates
+  src/lhs_airflow/       code package: resolve_day, mark_done, maintenance gates (boto3 only)
+  tests/                 pytest, no network: task rules, templates vs Terraform, D5's table
+  local/                 run.sh: the same YAML in local Docker Airflow (UI, screenshots)
+  gate/                  slice 1's gate templates, kept for the record (not deployed)
 ```
 
-The simulator, S3 landing, bronze, and silver and gold (dbt) are complete; Airflow is next.
+The simulator, S3 landing, bronze, and silver and gold (dbt) are complete; Airflow is in
+progress (slices 1-3 of `docs/airflow-design.md` done).
 Change any of them only to fix a bug or when a later phase needs something, and then follow the
 matching "Working on ..." section below.
 
@@ -99,6 +106,21 @@ matching "Working on ..." section below.
 - Maintenance (`OPTIMIZE`, `VACUUM`) must never change a table's data: row counts and
   data-column checksums unchanged, or the run fails (ADR 0018).
 - Develop against the `dev` target (`_dev` databases); dbt needs AWS, pytest still doesn't.
+
+## Working on Airflow (airflow/)
+
+- Read `docs/airflow-design.md` and ADRs 0021-0023 first. One build slice at a time; decisions
+  recorded there are settled; if one looks wrong, say so instead of working around it.
+- Airflow only orchestrates: ECS tasks (`EcsRunTaskOperator`) and Glue jobs do the work, each
+  under its own role; `lhs-airflow` has no data access (ADR 0022). The code package uses only
+  what MWAA Serverless pre-installs (boto3, Airflow); its tasks reach S3 and CloudWatch Logs only.
+- The day comes from `done/<D>` markers in `s3://lhs-<acct>-ops/airflow/`, written after
+  `reconcile` passed (ADR 0023); never use `{{ ds }}`, catch-up or `depends_on_past`.
+- Workflows deploy through Terraform (`terraform/lakehouse/workflows.tf`); a template variable
+  must exist in `local.workflow_vars` (the tests check). Serverless limits: retries <= 3,
+  `retry_delay` <= 300 s, `execution_timeout` <= 3600 s, cron not `rate()`.
+- `lhs_daily` is scheduled only through `daily_schedule` in the owner's `terraform.tfvars`.
+- Code must be committed before `scripts/image_push.sh` (it builds from `git archive`).
 
 ## Working on Terraform and AWS
 
@@ -187,6 +209,19 @@ uv run pytest                             # spec checks, no AWS
 AWS_PROFILE=lhs-dbt ../scripts/dbt_run.sh day 2026-11-02     # also: backfill [D], maintain
 AWS_PROFILE=lhs-reconcile ../scripts/dbt_run.sh reconcile
 uv run ruff check . && uv run ruff format .
+```
+
+```bash
+cd airflow                                # uv project, the MWAA Serverless runtime's versions
+uv sync
+uv run pytest                             # no network (~3 s)
+uv run ruff check . && uv run ruff format .
+# runs (as lhs-showcase-admin); ARNs from `terraform output workflow_arns`
+aws mwaa-serverless start-workflow-run --workflow-arn <lhs_backfill arn> \
+    --override-parameters '{"as_of": "2026-11-12", "scale": "0.1"}'
+aws mwaa-serverless list-task-instances --workflow-arn <arn> --run-id <run id>
+AWS_PROFILE=lhs-showcase-admin local/run.sh   # local Airflow on 127.0.0.1:8080; then
+docker compose -f local/docker-compose.yml down && rm local/.aws.env
 ```
 
 ```bash

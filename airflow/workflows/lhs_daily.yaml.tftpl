@@ -1,0 +1,217 @@
+# lhs_daily: one landing day through the whole chain (docs/airflow-design.md D4, D5, D8).
+#
+#   resolve_day ─► sim ─► bronze ─► dbt_day ─► reconcile ─► mark_done ─┬► dbt_maintenance_due ─► dbt_maintain
+#                                                                       └► bronze_maintenance_due ─► bronze_maintenance
+#
+# resolve_day picks D = the day after the latest done/ marker, if D is at most yesterday (UTC),
+# and otherwise skips the run (ADR 0023). mark_done writes done/<D> only after reconcile passed,
+# so a failed day is retried whole by the next run. Maintenance follows mark_done, gated by D.
+#
+# Rendered by Terraform (templatefile): dollar-brace is Terraform, double braces are Airflow Jinja.
+# Retries, delays and timeouts follow D5 within Serverless's limits (retries <= 3, delay <= 300 s,
+# timeout <= 3600 s); airflow/tests checks them.
+lhs_daily:
+  dag_id: lhs_daily
+  description: "Lakehouse showcase: the next landing day, simulator to reconciliation"
+  schedule: ${schedule}  # null = manual only; cron, not rate(), so local Airflow reads it too
+  catchup: false
+  max_active_runs: 1
+  tags: [lhs]
+  default_args:
+    owner: lhs
+    retries: 0
+  tasks:
+    resolve_day:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: lhs_airflow.tasks.resolve_day
+      op_kwargs:
+        bucket: ${ops_bucket}
+        prefix: ${ops_prefix}
+      retries: 2
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 60
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 300
+    sim:
+      operator: airflow.providers.amazon.aws.operators.ecs.EcsRunTaskOperator
+      cluster: ${cluster}
+      task_definition: ${family_sim}
+      launch_type: FARGATE
+      container_name: ${container}
+      reattach: true
+      overrides:
+        containerOverrides:
+          - name: ${container}
+            command: ["scripts/sim_run.sh", "day", "{{ ti.xcom_pull(task_ids='resolve_day') }}"]
+      network_configuration:
+        awsvpcConfiguration:
+          subnets: ${subnets}
+          securityGroups: ${security_groups}
+          assignPublicIp: ENABLED
+      awslogs_group: ${log_group_sim}
+      awslogs_stream_prefix: sim/${container}
+      awslogs_region: ${region}
+      retries: 1
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 120
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 1200
+      dependencies: [resolve_day]
+    bronze:
+      operator: airflow.providers.amazon.aws.operators.glue.GlueJobOperator
+      job_name: ${job_day}
+      script_args:
+        "--landing-date": "{{ ti.xcom_pull(task_ids='resolve_day') }}"
+      wait_for_completion: true
+      stop_job_run_on_kill: true
+      verbose: false
+      retries: 3
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 30
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 1500
+      dependencies: [sim]
+    dbt_day:
+      operator: airflow.providers.amazon.aws.operators.ecs.EcsRunTaskOperator
+      cluster: ${cluster}
+      task_definition: ${family_dbt}
+      launch_type: FARGATE
+      container_name: ${container}
+      reattach: true
+      overrides:
+        containerOverrides:
+          - name: ${container}
+            command: ["scripts/dbt_run.sh", "day", "{{ ti.xcom_pull(task_ids='resolve_day') }}"]
+      network_configuration:
+        awsvpcConfiguration:
+          subnets: ${subnets}
+          securityGroups: ${security_groups}
+          assignPublicIp: ENABLED
+      awslogs_group: ${log_group_dbt}
+      awslogs_stream_prefix: dbt/${container}
+      awslogs_region: ${region}
+      retries: 1
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 120
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 1800
+      dependencies: [bronze]
+    reconcile:
+      operator: airflow.providers.amazon.aws.operators.ecs.EcsRunTaskOperator
+      cluster: ${cluster}
+      task_definition: ${family_reconcile}
+      launch_type: FARGATE
+      container_name: ${container}
+      reattach: true
+      overrides:
+        containerOverrides:
+          - name: ${container}
+            command: ["scripts/dbt_run.sh", "reconcile"]
+      network_configuration:
+        awsvpcConfiguration:
+          subnets: ${subnets}
+          securityGroups: ${security_groups}
+          assignPublicIp: ENABLED
+      awslogs_group: ${log_group_reconcile}
+      awslogs_stream_prefix: reconcile/${container}
+      awslogs_region: ${region}
+      retries: 1
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 120
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 900
+      dependencies: [dbt_day]
+    mark_done:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: lhs_airflow.tasks.mark_done
+      op_kwargs:
+        bucket: ${ops_bucket}
+        prefix: ${ops_prefix}
+        day: "{{ ti.xcom_pull(task_ids='resolve_day') }}"
+      retries: 2
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 60
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 300
+      dependencies: [reconcile]
+    dbt_maintenance_due:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: lhs_airflow.tasks.maintenance_due
+      op_kwargs:
+        kind: dbt
+        day: "{{ ti.xcom_pull(task_ids='resolve_day') }}"
+      retries: 2
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 60
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 300
+      dependencies: [mark_done]
+    dbt_maintain:
+      operator: airflow.providers.amazon.aws.operators.ecs.EcsRunTaskOperator
+      cluster: ${cluster}
+      task_definition: ${family_dbt}
+      launch_type: FARGATE
+      container_name: ${container}
+      reattach: true
+      overrides:
+        containerOverrides:
+          - name: ${container}
+            command: ["scripts/dbt_run.sh", "maintain"]
+      network_configuration:
+        awsvpcConfiguration:
+          subnets: ${subnets}
+          securityGroups: ${security_groups}
+          assignPublicIp: ENABLED
+      awslogs_group: ${log_group_dbt}
+      awslogs_stream_prefix: dbt/${container}
+      awslogs_region: ${region}
+      retries: 1
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 300
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 1800
+      dependencies: [dbt_maintenance_due]
+    bronze_maintenance_due:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: lhs_airflow.tasks.maintenance_due
+      op_kwargs:
+        kind: bronze
+        day: "{{ ti.xcom_pull(task_ids='resolve_day') }}"
+      retries: 2
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 60
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 300
+      dependencies: [mark_done]
+    bronze_maintenance:
+      operator: airflow.providers.amazon.aws.operators.glue.GlueJobOperator
+      job_name: ${job_maintenance}
+      wait_for_completion: true
+      stop_job_run_on_kill: true
+      verbose: false
+      retries: 1
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 300
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 1800
+      dependencies: [bronze_maintenance_due]

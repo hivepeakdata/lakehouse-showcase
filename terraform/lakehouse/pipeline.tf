@@ -7,26 +7,27 @@ locals {
   pipeline_repository = "lhs-pipeline"
   pipeline_container  = "pipeline" # the container name the workflows override the command of
 
-  # One task definition per role (ADR 0022, decision 2). Sizes: slice 2 measured them (As built:
-  # slice 2 in the airflow design); a backfill overrides them at run time.
+  # One task definition per role (ADR 0022, decision 2). Sizes: slice 2 measured peaks of 0.53 GB
+  # and about a quarter of a vCPU, so 0.5 vCPU / 1 GB (slice 3); the simulator backfill overrides
+  # them at run time (workflows.tf).
   pipeline_steps = {
     sim = {
       family    = "lhs-sim"
       task_role = aws_iam_role.simulator_writer
-      cpu       = "1024"
-      memory    = "4096"
+      cpu       = "512"
+      memory    = "1024"
     }
     dbt = {
       family    = "lhs-dbt"
       task_role = aws_iam_role.dbt
-      cpu       = "1024"
-      memory    = "4096"
+      cpu       = "512"
+      memory    = "1024"
     }
     reconcile = {
       family    = "lhs-reconcile"
       task_role = aws_iam_role.reconcile
-      cpu       = "1024"
-      memory    = "4096"
+      cpu       = "512"
+      memory    = "1024"
     }
   }
 

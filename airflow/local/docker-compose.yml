@@ -1,0 +1,25 @@
+# Local Airflow running the same rendered YAML and code package as MWAA Serverless (D1 D).
+#   airflow/local/run.sh            render the YAML from Terraform's output and start Airflow
+# The tasks still run in AWS (ECS, Glue, S3) with the credentials in .aws.env (written by run.sh
+# from an Identity Center profile; short-lived, gitignored). UI: http://localhost:8080
+services:
+  airflow:
+    build: .
+    image: lhs-airflow-local:3.0.6
+    command: standalone
+    ports: ["127.0.0.1:8080:8080"]
+    env_file: [.aws.env]
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW__DAG_FACTORY__ENABLE_TELEMETRY: "False"
+      SCARF_ANALYTICS: "false"
+      AWS_DEFAULT_REGION: us-west-2
+      AWS_REGION: us-west-2
+      # Serverless puts the code package on the import path itself; locally it is mounted.
+      PYTHONPATH: /opt/airflow/code
+    volumes:
+      - ./dags:/opt/airflow/dags:ro
+      - ./workflows:/opt/airflow/workflows:ro
+      - ../src:/opt/airflow/code:ro
