@@ -836,6 +836,72 @@ and the fix (1 changed). `plan` was empty after the third.
 the freshness alarm's actions disabled. The stack is still deployed; the image is the slice 2
 build (b7889cc), pushed again after the rebuild with the same digest.
 
+## As built: slice 4 (2026-11-17)
+
+**Every done-when check passes.** The drill tore down slice 3's stack and rebuilt it with the
+README's own steps, and the rebuilt silver and gold equal the old ones in every table. Three
+Terraform runs, each with the owner's OK: the destroy (104 destroyed, 26 s), the first apply
+(101 added, 63 s) and the second (3 added); `plan` empty afterwards. Before the drill, slice 3's
+review nits were committed (767536a: the alert email says "up to and including mark_done", the
+`tasks.py` comments point to `workflows.tf`, ADR 0023 decision 5 names `daily_schedule` null as
+the mechanism), so the rebuilt workflows and the image come from one commit.
+
+**What was added:** the README's "Running the showcase" (start, watch, stop, by hand), replacing
+the pre-Airflow up/down steps; [docs/runbooks/showcase.md](runbooks/showcase.md) with the manual
+steps (stale digest, the SNS confirmation, the image push, the backfill, catch-up, schedule,
+stop order), what each alert means and the leftovers to expect after a destroy. No code or
+Terraform change beyond the nits.
+
+**The checks:**
+
+| Check | Result | Evidence |
+|---|---|---|
+| The reference | Recorded | Before the destroy: `dbt run-operation fingerprint_all --target prod` as `lhs-dbt`, with `exclude: [_ingested_at, _run_id]` (bronze's per-load lineage), on slice 3's end state (`done/` at 2026-11-16, scale 0.1, backfill to 11-12 plus four daily runs): 25 tables, e.g. `transactions_versions` 1,659,296 rows, `fct_transactions` 830,548. No workflow run was active |
+| `destroy` leaves none of the listed resources | Pass | Read-only profile right after: `mwaa-serverless list-workflows` 0; no ECS cluster, no ACTIVE task definition, no ECR repository; the only VPC is the account's default (`172.31.0.0/16`, predates the project); no `lhs-<acct>-*` bucket; **no log group at all** in the region (so none under `/lhs/` or `/aws/events/`); no EventBridge rule, alarm, metric filter or SNS topic; also no Glue job or database, no `lhs-*` role, only the `primary` Athena workgroup |
+| `apply`, `image_push.sh`, `apply` again | Pass | `image.auto.tfvars` **deleted before the first apply** (slice 2's open point), so the first apply created no task definitions (101 = the old 104 less the three); the push from 767536a (84 s, warm Docker cache) wrote the new digest `sha256:478977eb…`, different from slice 2's because the commit is; the second apply added the three task definitions. The owner confirmed the SNS subscription between the applies |
+| `lhs_backfill` | Pass | `as_of` 2026-11-12, scale 0.1: SUCCESS in 41 min 13 s (slice 3: 40 min 28 s); `done/2026-11-12` |
+| Catch-up | Pass | Four `lhs_daily` runs started by hand, each after the previous ended (`daily_schedule` null throughout): 11-13, 11-14, 11-15 (Sunday: `dbt_maintain` ran, 313 s) and 11-16, one day per run, `reconcile` passing each time, in 16 min 49 s, 16 min 56 s, 23 min 25 s and 16 min 38 s |
+| Same silver and gold fingerprints | **Pass: identical** | `fingerprint_all` on the rebuilt stack, same arguments: all 25 tables equal the reference in rows, checksum and column count (`diff` empty) |
+| README: start, watch, stop | Pass | "Running the showcase", with the runbook for details |
+
+**Why the catch-up was started by hand, not on a testing cron:** the drill started at 20:15 UTC
+and needed about 2.5 hours. A scheduled `lhs_daily` still running at midnight UTC would have
+taken 11-17 as well (it became "yesterday"), and the end state would no longer be slice 3's.
+Manual runs process the same next-day-after-the-marker rule, stop exactly at 11-16, and saved
+two applies (schedule, unschedule). Scheduled catch-up was already shown in slice 3.
+
+**Step times** (Airflow task durations, including worker and Fargate start-up):
+
+| Run | Times |
+|---|---|
+| `lhs_backfill` | `start_backfill` 10 s, `sim_backfill` 8 min 2 s, `bronze_backfill` 10 min 12 s, `dbt_backfill` 4 min 15 s, `reconcile` 2 min 33 s, `bronze_maintenance` 4 min 8 s, `dbt_maintain` 5 min 32 s, `finish_backfill` 9 s |
+| `lhs_daily` (four days) | `resolve_day` 9-12 s, `sim` 1 min 44 s to 2 min, `bronze` 1 min 57 s to 2 min 25 s, `dbt_day` 4 min 48 s to 5 min 1 s, `reconcile` 2 min 20 s to 2 min 48 s, `mark_done` 9-14 s, each gate 8-14 s |
+| The whole drill | destroy 26 s; apply, push, apply about 6 min; backfill 41 min; catch-up 78 min (four runs back to back) |
+
+**Findings:**
+
+- **CloudWatch metrics outlive `destroy`.** The rebuilt `lhs-pipeline-freshness` alarm went from
+  INSUFFICIENT_DATA straight to OK at 21:24 UTC, before the new backfill had logged a day: the
+  `lhs/pipeline DaysDone` data points from slice 3's runs (that afternoon) are still in
+  CloudWatch, where metrics aren't resources and expire on their own (15 months), and the
+  alarm's 30-hour window saw them. Harmless (they are real completed days of the same
+  deterministic chain), but it means slice 3's "the alarm fires once on a fresh stack" holds only
+  when the previous stack's last day is more than 30 hours old. The alarm's history also
+  survives under its name (slice 3's ALARM and OK entries are still listed). Runbook updated.
+- **ECS keeps deregistered task definitions** as INACTIVE revisions (8 after the destroy: revisions 1-2 of
+  `lhs-sim`, `lhs-dbt` and `lhs-reconcile`, and slice 1's `lhs-gate`). They cost nothing and
+  don't block re-creation (the rebuild registered revision 3 of each family); deleting them would be a manual
+  `DeleteTaskDefinitions`, which ADR 0012 doesn't need.
+- **No events reached `/aws/events/lhs-airflow` during the drill:** no retries, no failures, and
+  no dropped ticks (the runs were manual and serial), so no alert email.
+- **The destroy is fast (26 s) once no run is active;** the 104 resources include five
+  force-destroyed buckets holding the scale 0.1 history.
+
+**State left behind:** the rebuilt stack: landing, bronze, silver and gold (prod) and `done/` at
+2026-11-16 (scale 0.1, backfill to 2026-11-12, then four daily runs), equal to slice 3's end
+state; image 767536a; `lhs_daily` unscheduled and the freshness alarm's actions disabled. The
+`_dev` databases are empty (they went with the destroy). Ready for slice 5.
+
 ## ADRs
 
 - [0021](adr/0021-airflow-runs-on-mwaa-serverless-with-local-airflow-for-development.md):

@@ -29,7 +29,8 @@ docs/
   bronze-design.md       design and build slices for PySpark bronze on Iceberg (complete)
   silver-gold-design.md  design and build slices for dbt silver and gold on Athena (complete)
   airflow-design.md      design and build slices for orchestration on MWAA Serverless
-  runbooks/              manual steps Terraform can't do (AWS account set-up)
+  runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
+                         watching and stopping the showcase)
   adr/                   architecture decision records
 spark/            PySpark bronze job (uv project)
   src/lhs_bronze/        package: day and backfill jobs, `bronze check`
@@ -49,7 +50,7 @@ airflow/          workflows for MWAA Serverless (uv project, Python 3.12; ADRs 0
 ```
 
 The simulator, S3 landing, bronze, and silver and gold (dbt) are complete; Airflow is in
-progress (slices 1-3 of `docs/airflow-design.md` done).
+progress (slices 1-4 of `docs/airflow-design.md` done; slice 5 is the week-long run).
 Change any of them only to fix a bug or when a later phase needs something, and then follow the
 matching "Working on ..." section below.
 
