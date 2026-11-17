@@ -38,8 +38,8 @@ from a watermark in the data (`_landing_date`, ADR 0016), not from a scheduler's
 5. **The backfill is its own manual workflow,** `lhs_backfill` (parameters `scale` and `as_of`):
    it writes `ops/airflow/backfill-running`, runs the bulk backfill of each layer, reconciliation
    and both maintenances, writes `done/<as_of>` and removes the marker. `resolve_day` skips while
-   that marker exists, and `lhs_daily` stays disabled (unscheduled: Terraform variable `daily_schedule` null, trigger
-   mode `manual_only`) until the first backfill finishes. The
+   that marker exists, and `lhs_daily` stays disabled (unscheduled: Terraform variable
+   `daily_schedule` null, trigger mode `manual_only`) until the first backfill finishes. The
    history is one bulk run per layer, never thousands of workflow runs.
 
 ## Alternatives considered
@@ -52,7 +52,8 @@ from a watermark in the data (`_landing_date`, ADR 0016), not from a scheduler's
 - **`mark_done` before `reconcile`.** Data keeps flowing when silver diverges from truth, and
   the divergence goes unnoticed until someone reads the alert.
 - **The watermark in a database or a Serverless variable.** One more store to keep; S3 beside
-  the simulator's own state survives `destroy`/`apply` the same way and needs nothing new.
+  the simulator's own state needs nothing new, and goes with `destroy` and comes back with the
+  backfill the same way that state does.
 
 ## Consequences
 

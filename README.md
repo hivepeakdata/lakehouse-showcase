@@ -73,7 +73,7 @@ days are caught up one per run.
 
 ### Watch
 
-- **Did today's day complete?** `aws s3 ls s3://lhs-<acct>-ops/airflow/done/`: one marker per
+- **Did yesterday's day complete?** `aws s3 ls s3://lhs-<acct>-ops/airflow/done/`: one marker per
   day, written only after reconciliation against the simulator's truth passed.
 - **Runs and tasks:** the MWAA Serverless console (Workflows, then a run), or
   `aws mwaa-serverless list-workflow-runs --workflow-arn <arn>` and `list-task-instances`.
@@ -93,7 +93,7 @@ Unschedule first, then destroy (a workflow with an active run can't be deleted):
 ```bash
 # terraform.tfvars: remove daily_schedule (or set it to null), then
 terraform apply
-aws mwaa-serverless list-workflow-runs --workflow-arn <lhs_daily arn>   # wait until none is RUNNING
+aws mwaa-serverless list-workflow-runs --workflow-arn <arn>   # each workflow: wait until none is RUNNING
 terraform destroy
 ```
 
