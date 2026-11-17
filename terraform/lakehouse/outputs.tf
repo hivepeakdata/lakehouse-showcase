@@ -32,3 +32,23 @@ output "glue_databases" {
   description = "Glue databases for dbt (with _dev twins) and truth."
   value       = concat(sort(keys(local.dbt_databases)), [aws_glue_catalog_database.truth.name])
 }
+
+output "airflow_role_arn" {
+  description = "Execution role of the MWAA Serverless workflows (no data access)."
+  value       = aws_iam_role.airflow.arn
+}
+
+output "gate_workflow_arns" {
+  description = "Slice 1 gate workflows, by name."
+  value       = { for k, w in awscc_mwaaserverless_workflow.gate : k => w.workflow_arn }
+}
+
+output "ecs_cluster" {
+  description = "ECS cluster the pipeline steps run in."
+  value       = aws_ecs_cluster.lhs.name
+}
+
+output "gate_workflow_yaml" {
+  description = "Rendered gate workflow YAML, by name, for loading in local Airflow (check 10)."
+  value       = local.gate_yaml
+}

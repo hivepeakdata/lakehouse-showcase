@@ -1,0 +1,24 @@
+# Gate checks 5 and 8: retries and retry_delay are honoured (attempt times in the logs), and the
+# up-for-retry, failed and timeout events reach the EventBridge rule.
+lhs_gate_fail:
+  dag_id: lhs_gate_fail
+  schedule: null
+  max_active_runs: 1
+  default_args:
+    retries: 0
+  tasks:
+    flaky:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: gate.fail
+      retries: 2
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 45
+    slow:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: gate.sleep
+      op_kwargs:
+        seconds: 180
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 30

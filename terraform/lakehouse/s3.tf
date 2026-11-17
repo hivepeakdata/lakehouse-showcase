@@ -9,6 +9,7 @@ locals {
     truth     = "Clean batches - only tests may read this"
     ops       = "Simulator state under state/ - Glue job code under jobs/ - Athena results under athena/"
     lakehouse = "Iceberg warehouse - bronze silver and gold tables under warehouse/"
+    airflow   = "MWAA Serverless workflow YAML and code packages - code from git"
   }
 
   # Prefixes whose objects expire, per zone: Athena query results are only needed while dbt reads

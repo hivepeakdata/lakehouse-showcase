@@ -1,0 +1,32 @@
+# Gate check 3: the skip exception in the first task skips every downstream task (an ECS task
+# and a Python task), and the run ends as succeeded.
+lhs_gate_skip:
+  dag_id: lhs_gate_skip
+  schedule: null
+  max_active_runs: 1
+  default_args:
+    retries: 0
+  tasks:
+    resolve:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: gate.skip
+    echo:
+      operator: airflow.providers.amazon.aws.operators.ecs.EcsRunTaskOperator
+      cluster: ${cluster}
+      task_definition: ${task_definition}
+      launch_type: FARGATE
+      container_name: ${container}
+      overrides:
+        containerOverrides:
+          - name: ${container}
+            command: ["echo this must never run"]
+      network_configuration:
+        awsvpcConfiguration:
+          subnets: ${subnets}
+          securityGroups: ${security_groups}
+          assignPublicIp: ENABLED
+      dependencies: [resolve]
+    report:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: gate.report
+      dependencies: [echo]

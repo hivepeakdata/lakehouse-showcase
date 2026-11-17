@@ -1,0 +1,66 @@
+# Gate checks 1, 2, 5 (reattach), 6, 7, 9: a code-package task reads and writes ops/airflow/ and
+# publishes a metric; its XCom value reaches an ECS task's command and the Glue job's arguments.
+# Rendered by Terraform (templatefile): dollar-brace is Terraform, double braces are Airflow Jinja.
+lhs_gate_chain:
+  dag_id: lhs_gate_chain
+  schedule: null
+  max_active_runs: 1
+  default_args:
+    retries: 0
+  tasks:
+    resolve:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: gate.resolve
+      op_kwargs:
+        bucket: ${ops_bucket}
+        prefix: airflow/gate
+      retries: 2
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 60
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 300
+    echo:
+      operator: airflow.providers.amazon.aws.operators.ecs.EcsRunTaskOperator
+      cluster: ${cluster}
+      task_definition: ${task_definition}
+      launch_type: FARGATE
+      container_name: ${container}
+      reattach: true
+      overrides:
+        containerOverrides:
+          - name: ${container}
+            command:
+              - "echo day={{ ti.xcom_pull(task_ids='resolve') }}; aws sts get-caller-identity"
+      network_configuration:
+        awsvpcConfiguration:
+          subnets: ${subnets}
+          securityGroups: ${security_groups}
+          assignPublicIp: ENABLED
+      awslogs_group: ${ecs_log_group}
+      awslogs_stream_prefix: ${ecs_stream_prefix}/${container}
+      awslogs_region: ${region}
+      retries: 1
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 60
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 900
+      dependencies: [resolve]
+    bronze_day:
+      operator: airflow.providers.amazon.aws.operators.glue.GlueJobOperator
+      job_name: lhs-bronze-day
+      script_args:
+        "--landing-date": "{{ ti.xcom_pull(task_ids='resolve') }}"
+      wait_for_completion: true
+      verbose: false
+      retries: 3
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 30
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 1500
+      dependencies: [echo]

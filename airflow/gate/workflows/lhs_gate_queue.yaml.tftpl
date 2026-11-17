@@ -1,0 +1,14 @@
+# Gate check 4: with max_active_runs 1, a second run started while the first is running waits
+# until the first ends.
+lhs_gate_queue:
+  dag_id: lhs_gate_queue
+  schedule: null
+  max_active_runs: 1
+  default_args:
+    retries: 0
+  tasks:
+    hold:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: gate.sleep
+      op_kwargs:
+        seconds: 120

@@ -11,6 +11,13 @@ terraform {
       source  = "hashicorp/archive"
       version = "~> 2.8"
     }
+    # MWAA Serverless workflows: hashicorp/aws (6.73, the latest) has no resource for them, so they
+    # come from the Cloud Control provider, generated from AWS::MWAAServerless::Workflow (airflow
+    # design D6, slice 1).
+    awscc = {
+      source  = "hashicorp/awscc"
+      version = "~> 1.110"
+    }
   }
 
   # State lives in the management account's bucket (ADR 0009, 0012), so destroying this root
@@ -33,4 +40,11 @@ provider "aws" {
       root       = "lakehouse"
     }
   }
+}
+
+# Cloud Control has no default_tags; resources from it set the same tags themselves
+# (local.awscc_tags in airflow.tf).
+provider "awscc" {
+  region  = var.region
+  profile = "lhs-showcase-admin"
 }

@@ -1,0 +1,18 @@
+# Gate check 4, scheduled case: every 5 minutes, each run holding 7 minutes, so the scheduler
+# fires while a run is active (queued, rejected or dropped?). start_date and end_date bound it to
+# about 45 minutes. Finding: end_date did not stop it; removed from local.gate_workflows after
+# the check (not deployed).
+lhs_gate_sched:
+  dag_id: lhs_gate_sched
+  schedule: "*/5 * * * *"  # cron, not rate(): local Airflow reads cron only
+  start_date: "2026-11-17T00:30:00+00:00"
+  end_date: "2026-11-17T01:15:00+00:00"
+  max_active_runs: 1
+  default_args:
+    retries: 0
+  tasks:
+    hold:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: gate.sleep
+      op_kwargs:
+        seconds: 420

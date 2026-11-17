@@ -484,6 +484,121 @@ upload and the bronze and dbt backfills, as before.
 | 4 | Teardown drill with Airflow, README and runbook updates | `destroy` leaves no workflows, ECS cluster, ECR repository, VPC, Airflow bucket, `/lhs/*` log groups, EventBridge rule, alarm or SNS topic in the account; `apply`, `image_push.sh`, `lhs_backfill` and catch-up give the same silver and gold fingerprints (excluding bronze's per-load lineage) as slice 3's end state; the README describes starting, watching and stopping the showcase |
 | 5 | **The week-long unattended run:** a backfill to the day before launch, `lhs_daily` set to `Scheduled`, then hands off for 7 days; the hiccup log `docs/showcase-week.md` | **7 consecutive daily runs completed with no manual action** (7 new `done/` markers, one per calendar day); `reconcile` passed every day, or each failure is explained in the hiccup log with its cause and fix; the **actual cost per day comes from Cost Explorer or the bill** (member account, daily, by service), not from estimates, and the Cost section gains an "as measured" table; the hiccup log lists every retry, failure, alert and manual look (from the EventBridge events and alert emails), with times, causes and whether it healed by itself; the week's total is within the $25 monthly budget (if D1 fell back to A, the budget change was agreed first); the stack is destroyed at the end (or kept up, by the owner's choice, with the daily cost known) |
 
+## As built: slice 1 (2026-11-16)
+
+**Verdict: the gate passes. D1 B (MWAA Serverless) stands; no fallback to MWAA.** Every check
+was run on real runs in `us-west-2` from a freshly applied stack (scale 0.1 backfill to
+2026-11-01, landing day 2026-11-02, `lhs-bronze-backfill`). Two checks pass with a different
+mechanism or behaviour from the one the design assumed (1 and 4), and both change slice 3's
+details, not its design. Three applies, each with the owner's OK: the stack (96 added), the
+metric fix and the scheduled test (4 added, 5 changed, 1 destroyed: a code zip replaced), and
+`glue:GetJob` (1 changed); `plan` empty after each.
+
+**What was built** (`terraform/lakehouse/airflow.tf`, `network.tf`; `airflow/gate/`):
+
+- **Workflows are `awscc_mwaaserverless_workflow`** from `hashicorp/awscc ~> 1.110` (lock file
+  committed). `hashicorp/aws` 6.73, the latest release on 2026-11-16, has only
+  `aws_mwaa_environment`; awscc's resource is generated from `AWS::MWAAServerless::Workflow`.
+  Cloud Control has no `default_tags` (the tags are set on the resource) and no
+  `allowed_account_ids` guard (same `lhs-showcase-admin` profile as the aws provider, so the
+  risk is low).
+- **No bucket versioning** (D6's open question; ADR 0012 needs no exception). MWAA Serverless
+  snapshots the definition and the code package when a workflow is created or updated, and
+  never reads S3 again. The YAML and the zip are uploaded under keys that carry their content
+  hash (`gate/workflows/<name>-<md5>.yaml`, `gate/code/gate-<md5>.zip`), so a change gives a
+  new key and Terraform updates the workflow; an unchanged file leaves `plan` empty.
+- **The airflow bucket** is a fifth entry in `local.zones` (unversioned, force-destroyed, TLS
+  only). The YAML is a Terraform template (`*.yaml.tftpl`: bucket, cluster, subnets, security
+  group, log group); `terraform output gate_workflow_yaml` gives the rendered copies for local
+  Airflow.
+- **`lhs-airflow`**: trusted by `airflow-serverless.amazonaws.com` with `aws:SourceAccount` and
+  `aws:SourceArn` `arn:aws:airflow-serverless:us-west-2:<acct>:workflow/*` (workflow creation
+  validated it). Policy: its log group; read the airflow bucket; list/read/write/delete under
+  `ops/airflow/` only; `ecs:RunTask` on the gate family with an `ecs:cluster` condition,
+  `DescribeTasks`/`StopTask` on the cluster's tasks, `ListTasks` (cluster condition);
+  `iam:PassRole` on the task and execution roles with `iam:PassedToService`;
+  `logs:GetLogEvents` on the ECS log group; Glue `GetJob`, `StartJobRun`, `GetJobRun`,
+  `GetJobRuns`, `BatchStopJobRun` on the three bronze jobs. Nothing on data buckets, the
+  catalog or Athena. The ECS calls were read from the Amazon provider 9.38 source (run_task,
+  describe_tasks, list_tasks for reattach, stop_task, get_log_events).
+- **ECS:** cluster `lhs` (Container Insights off), `lhs-ecs-execution` (task log writes; slice 2
+  adds ECR pull), a throwaway task role `lhs-gate-task` with no permissions, task definition
+  `lhs-gate` (Fargate ARM64, 0.25 vCPU/0.5 GB, `public.ecr.aws/aws-cli/aws-cli:latest`
+  unpinned since it is throwaway, entry point `sh -c`), log group `/lhs/ecs/gate`. Creating the
+  cluster created ECS's service-linked role, which didn't exist in the account.
+- **Network** as the Terraform section says: VPC `10.42.0.0/16`, public subnets in 2a and 2b,
+  internet gateway, S3 gateway endpoint, an egress-only security group; tasks get a public IP.
+  The account's default VPC still exists (checked), unused.
+- **EventBridge:** rule `lhs-airflow-failures` (source `aws.airflow-serverless`; run failed and
+  timeout, task failed, up for retry and timeout) to the log group `/aws/events/lhs-airflow`
+  through a CloudWatch Logs resource policy (EventBridge's log target wants `/aws/events/`).
+  Slice 3 adds the SNS topic and email.
+- **Five gate workflows**, one per group of checks, all `max_active_runs: 1`:
+  `lhs_gate_chain` (resolve → ECS echo → `lhs-bronze-day`), `lhs_gate_skip`, `lhs_gate_queue`,
+  `lhs_gate_fail` (a task that always fails, a task that overruns its timeout) and
+  `lhs_gate_sched` (scheduled, below). The gate's `resolve` writes its `done/` marker at the
+  start of the run, which is fine for a gate; **slice 3's `mark_done` must run after
+  `reconcile`** (ADR 0023), so that part isn't copied.
+
+**The checks:**
+
+| # | Check | Result | Evidence |
+|---|---|---|---|
+| 1 | A code-package task reads and writes `ops/airflow/` and publishes a metric | **Pass, with a different metric path** | `resolve` listed `ops/airflow/gate/done/`, wrote `done/2026-11-02` and read it back. **`cloudwatch:PutMetricData` from the task hangs until the task times out** (3 attempts, 300 s each): the runtime reaches CloudWatch *Logs*, not the metrics endpoint. Instead the task prints `lhs_gate_done day=D`, and a log metric filter on `/lhs/airflow` (`{ $.event = "lhs_gate_done *" }`) publishes `lhs/pipeline GateDaysDone` (data point seen at 23:35 UTC). `PutMetricData` was removed from `lhs-airflow` |
+| 2 | Its XCom value reaches an `EcsRunTaskOperator` command through `ti.xcom_pull` | Pass | Rendered overrides in the task log: `echo day=2026-11-02; aws sts get-caller-identity`; the container printed `day=2026-11-02`. The same value reached Glue's `--landing-date` |
+| 3 | The skip exception skips every downstream task; the run succeeds | Pass | `lhs_gate_skip`: `resolve` ended `final_state: skipped`; `echo` and `report` got no task instances and no ECS task started in the cluster; run `SUCCESS`. The API reports the skipped task's status as `NONE`, not `SKIPPED` |
+| 4 | With `max_active_runs: 1` a second started run waits until the first ends | **Pass in substance, not as worded: a second run is refused, not queued** | Manual: a second `start-workflow-run` while one was running failed at once with `ServiceQuotaExceededException: Max concurrent workflow runs per workflow` (the account quota is 20, so this is `max_active_runs`). Scheduled (`lhs_gate_sched`, every 5 minutes, runs of 7 minutes): ticks that fire during a run are **dropped**, each emitting `Workflow Run Failed` with `workflowRunId: null`; the next tick after the run ends starts a run. The tick 2 minutes after a run ended was also refused (the run's slot is released late). Never two runs at once, which is what D4 and D5 need. `start_date` and `end_date` are both ignored (see findings) |
+| 5 | `retries` and `retry_delay` honoured; `reattach` passed through | Pass | `retries: 2` gave exactly 3 attempts. With `retry_delay` 45 s the attempts started 98 s and 102 s apart: the delay is a minimum, and each attempt also pays about 50 s of worker start-up. `reattach: true` reached the operator ("Try to find run with startedBy=…", "No active previously launched task found to reattach") |
+| 6 | `GlueJobOperator` starts `lhs-bronze-day` for a date and waits, with only the D3 Glue permissions | **Pass with one more permission: `glue:GetJob`** | First run: all 4 attempts denied `glue:GetJob` ("Checking if job already exists"): **Serverless's operator build calls GetJob before starting, unlike the public 9.38 source.** With GetJob added: run `jr_ce3a…` started with `--landing-date 2026-11-02`, polled every 6 s, `SUCCEEDED` after 130 s; no UpdateJob or any other Glue call |
+| 7 | The ECS task runs with its own task role | Pass | In the container: `sts get-caller-identity` → `assumed-role/lhs-gate-task/<task id>`; `lhs-airflow` only passed it |
+| 8 | Failure, retry and timeout events reach an EventBridge rule | Pass, **no "Timeout" event types seen** | Delivered to the log target 40-70 s after the fact: `Task Up For Retry`, `Task Failed`, `Workflow Run Failed`. **A task killed by `execution_timeout` (`AirflowTaskTimeout`, exactly at 30 s) arrives as `Task Failed`, not `Task Timeout`.** `Workflow Run Timeout` can't be produced (`dagrun_timeout` is ignored). Events carry account, workflow ARN and id, run id, task id and instance id, and status; no error text |
+| 9 | Logs land in `/lhs/airflow` | Pass | One stream per task attempt: `workflow_id=<name>-<suffix>/run_id=<run>/task_id=<task>/attempt=<n>.log`, structured JSON lines; nothing under `/aws/mwaa-serverless/` |
+| 10 | The YAML loads in local Airflow through `dag-factory` | Pass (loading) | Docker isn't installed on the laptop, so "local Airflow" was a Python 3.12 environment with the Serverless runtime's versions (Airflow 3.0.6, `dag-factory` 1.0.0, Amazon provider 9.38.0). All five rendered YAMLs load through `load_yaml_dags` and list in `airflow dags list` with no import errors, with the same retries, delays, timeouts, dependencies and `max_active_runs`. Two notes: the DAGs folder must be on `PYTHONPATH` locally (Serverless puts it on the import path itself), and `airflow dags test` failed inside Airflow's in-process API client (HTTP 422), most likely from this unconstrained install (Airflow 3.0.6's constraints file pins an older Amazon provider, so the versions were installed without it); slice 3 runs the YAML in Docker Airflow |
+
+**Findings against the docs and the design:**
+
+- **Python tasks can't publish metrics** (check 1). AWS says they "can reach Amazon S3, Amazon
+  ECR, and Amazon CloudWatch"; in practice that is CloudWatch Logs. D7's freshness metric
+  therefore comes from a log metric filter on `mark_done`'s line, not from `PutMetricData`
+  (no VPC endpoint, nothing that bills hourly). D3's `cloudwatch:PutMetricData` is dropped.
+- **`glue:GetJob` is required** (check 6), answering D3's open question. Still no
+  `UpdateJob`: the operator only checks the job exists.
+- **`max_active_runs` refuses rather than queues** (check 4). For `lhs_daily` every 4 hours this
+  is harmless (a run lasts minutes; if one ever overran, the dropped tick is retried 4 hours
+  later by D4's watermark). Two consequences for slice 3: **D4's optional self-trigger can't
+  queue** (a run starting the next one would be refused while it is still running), and **each
+  dropped tick emits `Workflow Run Failed` with `workflowRunId: null`**, so slice 3's alert
+  rule must exclude those (the pattern is designed and tested there) or each becomes an alert
+  email.
+- **`start_date` is validated ("must be in the future") but not honoured:** `lhs_gate_sched`,
+  with `start_date` 00:30 UTC, ran its first scheduled run at 23:36, a minute after creation.
+  So `lhs_daily` must stay `Disabled`/unscheduled until it should start, as D4 already says.
+- **`end_date` is not honoured either:** with `end_date` 01:15 UTC the scheduler still ticked at
+  01:16 and 01:21 (both dropped, a run being active or just ended) and started a run at 01:26.
+  A schedule stops only when the workflow is unscheduled or deleted; `lhs_gate_sched` was removed
+  by Terraform after the check.
+- **A workflow with an active run can't be deleted:** the first destroy of `lhs_gate_sched`
+  failed (`GeneralServiceException`: delete only after related runs have completed or stopped).
+  Teardown must stop running runs first (`stop-workflow-run`), or unschedule and wait.
+- **The schedule fires about a minute after the cron time** (`*/5` fired at :01 and :06).
+- **Use cron, not `rate()`, in `schedule`:** Serverless accepts both, but local Airflow reads
+  `rate(5 minutes)` as a cron string; cron keeps the YAML portable (check 10).
+- **Run timings:** a workflow run takes about a minute to start its first task, and each later
+  task 35-50 s from its upstream finishing to running (worker start-up). The gate chain (3 short tasks
+  plus a 2-minute Glue job) took 6 minutes. Fargate start-up for the echo task was about 60 s.
+  Cost: each task bills at least a minute, so the daily chain's task-minutes are close to the
+  Cost section's estimate.
+- **On-demand runs get `run_id` `scheduled__<today>T00:00:00+00:00`** and logical date today
+  at midnight, so `{{ ds }}` is the trigger day for manual runs too; D4 doesn't use it.
+- **Task timeout:** `execution_timeout` is exact (30.0 s), and Airflow's `AirflowTaskTimeout`
+  ends the task as failed.
+- **Pre-installed in the runtime** (from the user guide, matching what ran): Airflow 3.0.6,
+  Amazon provider 9.38.0, `dag-factory` 1.0.0, boto3 1.43.1; workers are x86_64, 1 vCPU and 3 GB.
+
+**Left for later slices:** the gate workflows, task definition and task role are throwaway and
+are replaced in slices 2 and 3; slice 3's alert rule excludes the null-run-id failures; the
+`/aws/events/lhs-airflow` log target stays beside SNS as the raw material for the hiccup log.
+
 ## ADRs
 
 - [0021](adr/0021-airflow-runs-on-mwaa-serverless-with-local-airflow-for-development.md):
