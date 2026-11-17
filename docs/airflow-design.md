@@ -97,7 +97,7 @@ With the recommendations below (D1 B, D2 B, D3 A, D4 B):
          writer          role)
    one image (ECR): the repo, uv, the simulator and dbt environments, the AWS CLI
    logs: /lhs/airflow, /lhs/ecs/<step>, /lhs/glue/bronze
-   EventBridge (run or task failed, timed out) and a freshness alarm → SNS → email
+   EventBridge (run or task failed, up for retry) and a freshness alarm → SNS → email
 ```
 
 - **Airflow only orchestrates.** No pipeline code runs inside Airflow; its tasks start ECS
@@ -200,10 +200,10 @@ no per-task role. The ECS tasks bring their own roles, so the split survives.
   `glue:StartJobRun`, `glue:GetJobRun`, `glue:GetJobRuns`, `glue:BatchStopJobRun` on
   `lhs-bronze-day`, `lhs-bronze-backfill` and `lhs-bronze-maintenance`; read and write under
   `s3://lhs-<acct>-ops/airflow/` (D4's run markers, nothing else in ops);
-  `cloudwatch:PutMetricData` for the `lhs/pipeline` namespace (D7). Nothing on the data buckets,
-  the Glue catalog or Athena. Whether `GlueJobOperator` also calls `glue:GetJob` (the
-  Serverless operator list describes it as creating a job) is checked in slice 1; the workflow
-  passes only the job name.
+  `glue:GetJob` on the same jobs (slice 1: Serverless's operator checks the job exists before
+  starting it; still no `UpdateJob`). No `cloudwatch:PutMetricData`: slice 1 found Serverless
+  tasks can't reach the metrics endpoint, so D7's metric comes from a log metric filter. Nothing
+  on the data buckets, the Glue catalog or Athena. The workflow passes only the job name.
 - **A task execution role** (`lhs-ecs-execution`: pull from the ECR repository, write the ECS
   log groups) separate from the task roles, as ECS intends.
 - **Trust:** each step role's trust becomes two statements: the existing Identity Center admin
@@ -240,7 +240,8 @@ create runs for past days. The day has to come from somewhere else.
   skips if a `ops/airflow/backfill-running` marker exists. Every later task reads D with
   `{{ ti.xcom_pull(task_ids='resolve_day') }}`.
 - **`mark_done`** (Python task) writes `ops/airflow/done/<D>` after `reconcile` succeeded, and
-  publishes D as a CloudWatch metric (D7's freshness alarm).
+  logs a `done` line for D, which a metric filter on `/lhs/airflow` turns into a CloudWatch
+  metric (D7's freshness alarm; slice 1 found tasks can't call `PutMetricData`).
 - **"Yesterday" caps the pace at one simulated day per real day,** so the showcase week shows
   the data for each calendar day landing early the next morning. A backfill to the day before
   launch makes the simulated and real calendars line up.
@@ -250,10 +251,9 @@ create runs for past days. The day has to come from somewhere else.
   nothing). Recommendation: yes. A silver bug compounds daily, and reconciliation is the
   evidence the showcase is built on. The alternative is `mark_done` before `reconcile`, which
   keeps data flowing while divergence goes unnoticed until someone reads the alert.
-- **Self-trigger, optional:** when a run finishes a day and more days are pending, its last task
-  could start the next run at once (`MwaaServerlessStartWorkflowRunOperator`; with
-  `max_active_runs: 1` it queues), so a long catch-up doesn't wait 4 hours per day. Not needed
-  for the week; noted for a catch-up demo.
+- **No self-trigger:** a run can't start the next one to speed up a long catch-up. Slice 1
+  found that Serverless refuses a second run while one is active instead of queueing it. Not
+  needed for the week; a catch-up demo would shorten the schedule instead.
 - **`lhs_backfill`** (mode `Manual`, started with override parameters `scale` and `as_of`):
   writes `backfill-running`, then `sim_run.sh backfill`, `lhs-bronze-backfill`,
   `dbt_run.sh backfill`, `reconcile`, `lhs-bronze-maintenance`, `dbt_run.sh maintain`, then
@@ -356,7 +356,7 @@ provably used one build.
 
 | Option | For | Against |
 |---|---|---|
-| **A. EventBridge rule → SNS email** on `MWAA Serverless Workflow Run Failed`, `Workflow Run Timeout`, `Task Failed` and `Task Up For Retry` (source `aws.airflow-serverless`), **plus a freshness alarm:** `mark_done` publishes the completed day as a metric, and a CloudWatch alarm fires when no new day has completed for 30 hours (missing data treated as breaching) | Events are pushed by the service itself and delivered durably; the freshness alarm catches what events can't (a schedule that stopped firing, a run stuck in a loop of no-op skips, a run that never ends). Each failure is one email naming the workflow, run and task; the retry events are the raw material of the hiccup log | Two mechanisms; the owner confirms the SNS subscription email once, and the address goes in `terraform.tfvars`, never in git |
+| **A. EventBridge rule → SNS email** on `MWAA Serverless Workflow Run Failed`, `Task Failed` and `Task Up For Retry` (source `aws.airflow-serverless`; slice 1: a task timeout arrives as `Task Failed`, and no timeout event types occur), **excluding** the `Workflow Run Failed` events with a null `workflowRunId` that each dropped schedule tick emits, **plus a freshness alarm:** `mark_done` logs the completed day and a metric filter on `/lhs/airflow` makes it a metric, and a CloudWatch alarm fires when no new day has completed for 30 hours (missing data treated as breaching) | Events are pushed by the service itself and delivered durably; the freshness alarm catches what events can't (a schedule that stopped firing, a run stuck in a loop of no-op skips, a run that never ends). Each failure is one email naming the workflow, run and task; the retry events are the raw material of the hiccup log | Two mechanisms; the owner confirms the SNS subscription email once, and the address goes in `terraform.tfvars`, never in git |
 | B. CloudWatch metric filter on the workflow log group for task failures → alarm | One mechanism | Depends on log text; coarser |
 | C. Slack webhook | Nicer to read | A secret and an external service |
 
@@ -608,8 +608,8 @@ are replaced in slices 2 and 3; slice 3's alert rule excludes the null-run-id fa
   as ECS tasks under their own roles; Airflow holds no data access (D2, D3).
 - [0023](adr/0023-daily-runs-take-the-next-day-from-the-chains-own-watermark.md): daily runs take
   the next day from the chain's own watermark (D4); amends ADR 0007 decision 4, which now says so.
-- If slice 1 finds MWAA Serverless needs a versioned source bucket, ADR 0012's consequences get
-  a one-line exception for it.
+- No ADR 0012 exception: slice 1 found MWAA Serverless snapshots its source objects, so the
+  airflow bucket stays unversioned (content-hashed keys force updates instead).
 
 ## Out of scope for this phase
 

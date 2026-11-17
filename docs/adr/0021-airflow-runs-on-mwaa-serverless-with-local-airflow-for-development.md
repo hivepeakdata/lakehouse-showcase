@@ -1,6 +1,6 @@
 # ADR 0021: Airflow runs on MWAA Serverless, with local Airflow for development and demos
 
-- Status: Accepted (conditional on slice 1's gate; if it fails, decision 5 applies)
+- Status: Accepted (slice 1's gate passed on 2026-11-16, so decision 5's fallback isn't needed)
 - Date: 2026-11-16
 
 ## Context
@@ -49,7 +49,8 @@ MWAA Serverless is a different product, not a cheaper tier of the same one: work
    and the source of UI screenshots and live demos that Serverless can't give.
 5. **A gate decides it.** Slice 1 proves on real runs what the design depends on: a code-package
    task reads and writes S3 and passes a value by XCom into an ECS task's command; the skip
-   exception skips downstream tasks; `max_active_runs: 1` queues a second run; `GlueJobOperator`
+   exception skips downstream tasks; `max_active_runs: 1` never lets two runs overlap (slice 1
+   found a second run is refused, not queued); `GlueJobOperator`
    works with only the named Glue permissions; ECS tasks run under their own roles. **If the
    gate fails, Airflow runs on MWAA `mw1.micro`** with Airflow-native catch-up (ADR 0007 as
    written), this ADR is superseded, and the owner is asked to raise the budget for that month

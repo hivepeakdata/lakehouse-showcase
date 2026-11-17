@@ -23,7 +23,9 @@ from a watermark in the data (`_landing_date`, ADR 0016), not from a scheduler's
 ## Decision
 
 1. **A marker per completed day.** After `reconcile` passes, a `mark_done` task writes
-   `s3://lhs-<acct>-ops/airflow/done/<D>` and publishes D as a CloudWatch metric.
+   `s3://lhs-<acct>-ops/airflow/done/<D>` and logs a `done` line that a metric filter on the
+   workflow log group turns into a CloudWatch metric (Serverless tasks can't call
+   `PutMetricData`; slice 1).
 2. **Each run resolves its own day.** The first task, `resolve_day`, takes the latest marker L
    and processes D = L + 1 if D is at most yesterday in UTC; otherwise it raises Airflow's skip
    exception and the run ends with nothing to do. Later tasks read D by XCom. `lhs_daily` runs
@@ -61,8 +63,9 @@ from a watermark in the data (`_landing_date`, ADR 0016), not from a scheduler's
   4 hours (about 15 task-minutes each) until fixed, and alerts each time.
 - A run's identity is the day it resolved, not Airflow's logical date; the marker and the run's
   logs say which day.
-- After a pause, runs catch up one day each (up to 6 a day). A self-triggering next run can
-  speed a long catch-up later; it isn't needed for the week.
+- After a pause, runs catch up one day each (up to 6 a day). A run can't start the next one
+  itself: Serverless refuses a second run while one is active rather than queueing it (slice 1),
+  so a faster catch-up would need a shorter schedule instead.
 - A day older than the 7 kept snapshots can't be rerun by deleting newer markers: `sim_run.sh`
   refuses, and a fresh backfill is the answer.
 - No-op runs cost a 1-minute minimum each, about 5 cents a week.

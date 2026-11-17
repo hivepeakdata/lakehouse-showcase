@@ -31,8 +31,10 @@ So the scripts can't run inside Airflow, and if they could, every step would sha
    task definitions, pass exactly the three task roles and the task execution role (with
    `iam:PassedToService = ecs-tasks.amazonaws.com`), start and read the three bronze Glue jobs,
    read the ECS log groups, read and write `ops/airflow/` (ADR 0023's markers), write its log
-   group and publish the `lhs/pipeline` metric. Nothing on the data buckets, the Glue catalog
-   or Athena.
+   group. Nothing on the data buckets, the Glue catalog or Athena. (No
+   `cloudwatch:PutMetricData`: slice 1 found Serverless tasks can't reach the metrics
+   endpoint, so metrics come from log metric filters; and `glue:GetJob` is needed, because the
+   Serverless operator checks the job exists before starting it.)
 4. **A separate task execution role,** `lhs-ecs-execution`, pulls the image and writes the ECS
    log groups, as ECS intends.
 5. **Tasks run in public subnets with a public IP, egress only,** with an S3 gateway endpoint:
