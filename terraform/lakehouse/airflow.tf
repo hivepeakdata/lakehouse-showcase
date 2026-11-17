@@ -128,10 +128,13 @@ data "aws_iam_policy_document" "airflow" {
   # EcsRunTaskOperator: run_task, describe_tasks (waiter), list_tasks (reattach), stop_task (on
   # kill), get_log_events (the task's last log lines). Checked in provider 9.38's source.
   statement {
-    sid       = "RunTasks"
-    effect    = "Allow"
-    actions   = ["ecs:RunTask"]
-    resources = ["arn:aws:ecs:${var.region}:${var.showcase_account_id}:task-definition/${aws_ecs_task_definition.gate.family}:*"]
+    sid     = "RunTasks"
+    effect  = "Allow"
+    actions = ["ecs:RunTask"]
+    resources = concat(
+      ["arn:aws:ecs:${var.region}:${var.showcase_account_id}:task-definition/${aws_ecs_task_definition.gate.family}:*"],
+      local.pipeline_family_arns,
+    )
 
     condition {
       test     = "ArnEquals"
@@ -162,10 +165,13 @@ data "aws_iam_policy_document" "airflow" {
   }
 
   statement {
-    sid       = "PassTaskRoles"
-    effect    = "Allow"
-    actions   = ["iam:PassRole"]
-    resources = [aws_iam_role.gate_task.arn, aws_iam_role.ecs_execution.arn]
+    sid     = "PassTaskRoles"
+    effect  = "Allow"
+    actions = ["iam:PassRole"]
+    resources = concat(
+      [aws_iam_role.gate_task.arn, aws_iam_role.ecs_execution.arn],
+      [for s in local.pipeline_steps : s.task_role.arn],
+    )
 
     condition {
       test     = "StringEquals"
@@ -175,10 +181,13 @@ data "aws_iam_policy_document" "airflow" {
   }
 
   statement {
-    sid       = "ReadTaskLogs"
-    effect    = "Allow"
-    actions   = ["logs:GetLogEvents"]
-    resources = ["${aws_cloudwatch_log_group.ecs_gate.arn}:log-stream:*"]
+    sid     = "ReadTaskLogs"
+    effect  = "Allow"
+    actions = ["logs:GetLogEvents"]
+    resources = concat(
+      ["${aws_cloudwatch_log_group.ecs_gate.arn}:log-stream:*"],
+      [for g in aws_cloudwatch_log_group.pipeline : "${g.arn}:log-stream:*"],
+    )
   }
 
   # GlueJobOperator: get_job (MWAA Serverless's build checks the job exists before starting it,
@@ -251,7 +260,7 @@ data "aws_iam_policy_document" "ecs_tasks_trust" {
 }
 
 # The task execution role (D3): ECS's own credentials for starting a task (image pull, log
-# writes), separate from the task role the container runs as. Slice 2 adds the ECR pull.
+# writes), separate from the task role the container runs as.
 resource "aws_iam_role" "ecs_execution" {
   name               = "lhs-ecs-execution"
   description        = "ECS task execution: pull images, write task logs"
@@ -260,10 +269,32 @@ resource "aws_iam_role" "ecs_execution" {
 
 data "aws_iam_policy_document" "ecs_execution" {
   statement {
-    sid       = "WriteTaskLogs"
+    sid     = "WriteTaskLogs"
+    effect  = "Allow"
+    actions = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = concat(
+      ["${aws_cloudwatch_log_group.ecs_gate.arn}:log-stream:*"],
+      [for g in aws_cloudwatch_log_group.pipeline : "${g.arn}:log-stream:*"],
+    )
+  }
+
+  # GetAuthorizationToken is account-wide (it takes no resource); the pulls name the repository.
+  statement {
+    sid       = "EcrAuth"
     effect    = "Allow"
-    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-    resources = ["${aws_cloudwatch_log_group.ecs_gate.arn}:log-stream:*"]
+    actions   = ["ecr:GetAuthorizationToken"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "PullPipelineImage"
+    effect = "Allow"
+    actions = [
+      "ecr:BatchCheckLayerAvailability",
+      "ecr:BatchGetImage",
+      "ecr:GetDownloadUrlForLayer",
+    ]
+    resources = [aws_ecr_repository.pipeline.arn]
   }
 }
 

@@ -7,3 +7,14 @@ variable "showcase_account_id" {
   type        = string
   description = "12-digit id of the lakehouse-showcase member account (runbook step 8)."
 }
+
+variable "pipeline_image_digest" {
+  type        = string
+  default     = null
+  description = "Digest (sha256:...) of the pipeline image in lhs-pipeline that the ECS task definitions pin. Written to image.auto.tfvars by scripts/image_push.sh; while null, no task definitions exist (the first apply of a rebuild creates the repository to push to)."
+
+  validation {
+    condition     = var.pipeline_image_digest == null || can(regex("^sha256:[0-9a-f]{64}$", var.pipeline_image_digest))
+    error_message = "pipeline_image_digest must be sha256:<64 hex digits>."
+  }
+}

@@ -52,3 +52,21 @@ output "gate_workflow_yaml" {
   description = "Rendered gate workflow YAML, by name, for loading in local Airflow (check 10)."
   value       = local.gate_yaml
 }
+
+output "pipeline_repository_url" {
+  description = "ECR repository scripts/image_push.sh pushes the pipeline image to."
+  value       = aws_ecr_repository.pipeline.repository_url
+}
+
+output "pipeline_task_definitions" {
+  description = "ECS task definition (family:revision) per pipeline step; empty until an image is pushed."
+  value       = { for k, t in aws_ecs_task_definition.pipeline : k => "${t.family}:${t.revision}" }
+}
+
+output "ecs_network" {
+  description = "Subnets and security group for aws ecs run-task (awsvpcConfiguration)."
+  value = {
+    subnets         = [for s in aws_subnet.public : s.id]
+    security_groups = [aws_security_group.ecs_tasks.id]
+  }
+}

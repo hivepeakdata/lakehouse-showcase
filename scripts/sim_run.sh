@@ -9,13 +9,18 @@
 # same work. One run at a time: two concurrent runs would race on state.
 #
 # Environment (all optional):
-#   AWS_PROFILE  CLI profile to use; default lhs-simulator (assumes lhs-simulator-writer)
+#   AWS_PROFILE  CLI profile to use; default lhs-simulator (assumes lhs-simulator-writer), but
+#                only when the caller supplies no credentials of its own (an ECS task role,
+#                access keys in the environment, web identity), so the caller's credentials
+#                always win (silver-gold D9, airflow design D3)
 #   SIM_OUT      simulator output root (landing/ and state/ below it); default simulator/output
 #   SIM_TRUTH    simulator truth root; default simulator/truth
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-export AWS_PROFILE="${AWS_PROFILE:-lhs-simulator}"
+if [[ -z "${AWS_PROFILE:-}${AWS_ACCESS_KEY_ID:-}${AWS_CONTAINER_CREDENTIALS_RELATIVE_URI:-}${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}${AWS_WEB_IDENTITY_TOKEN_FILE:-}" ]]; then
+  export AWS_PROFILE="lhs-simulator"
+fi
 OUT="${SIM_OUT:-$ROOT/simulator/output}"
 TRUTH="${SIM_TRUTH:-$ROOT/simulator/truth}"
 PRODUCT="expense_product"

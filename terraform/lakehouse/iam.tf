@@ -3,7 +3,6 @@
 # Who may assume the roles people run from the CLI (lhs-simulator-writer, lhs-dbt,
 # lhs-reconcile): the account's Identity Center administrator role. SSO role names carry a
 # generated suffix, so the trust matches the principal ARN by pattern instead of naming the role.
-# Airflow's role is added when Airflow exists.
 data "aws_iam_policy_document" "sso_admin_trust" {
   statement {
     effect  = "Allow"
@@ -24,6 +23,37 @@ data "aws_iam_policy_document" "sso_admin_trust" {
   }
 }
 
+# The same roles are the ECS task roles of the pipeline steps (ADR 0022, decision 2): a second
+# statement trusts ecs-tasks.amazonaws.com for this account's tasks (confused-deputy guard; ECS
+# doesn't support a specific cluster in aws:SourceArn, so the ARN is the account's ECS
+# resources). The Identity Center statement stays, so the CLI profiles keep working.
+data "aws_iam_policy_document" "step_role_trust" {
+  source_policy_documents = [data.aws_iam_policy_document.sso_admin_trust.json]
+
+  statement {
+    sid     = "EcsTasks"
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["ecs-tasks.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [var.showcase_account_id]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:aws:ecs:${var.region}:${var.showcase_account_id}:*"]
+    }
+  }
+}
+
 # --- lhs-simulator-writer (ADR 0011) --------------------------------------------------------
 # Used by scripts/sim_run.sh, locally through the lhs-simulator CLI profile and later by Airflow,
 # so the permissions are exercised before the scheduler exists.
@@ -31,7 +61,7 @@ data "aws_iam_policy_document" "sso_admin_trust" {
 resource "aws_iam_role" "simulator_writer" {
   name               = "lhs-simulator-writer"
   description        = "Uploads simulator output to landing, truth and ops/state (ADR 0011)"
-  assume_role_policy = data.aws_iam_policy_document.sso_admin_trust.json
+  assume_role_policy = data.aws_iam_policy_document.step_role_trust.json
 }
 
 # Landing and truth: whole buckets. Ops: only state/. No bucket-level actions (policy, ACL,
@@ -267,7 +297,7 @@ locals {
 resource "aws_iam_role" "dbt" {
   name               = "lhs-dbt"
   description        = "dbt on Athena: bronze to staging, silver and gold (ADRs 0015-0016)"
-  assume_role_policy = data.aws_iam_policy_document.sso_admin_trust.json
+  assume_role_policy = data.aws_iam_policy_document.step_role_trust.json
 }
 
 data "aws_iam_policy_document" "dbt" {
@@ -421,7 +451,7 @@ resource "aws_iam_role_policy" "dbt" {
 resource "aws_iam_role" "reconcile" {
   name               = "lhs-reconcile"
   description        = "Reconciliation tests: read truth, silver and gold; write nothing (ADR 0017)"
-  assume_role_policy = data.aws_iam_policy_document.sso_admin_trust.json
+  assume_role_policy = data.aws_iam_policy_document.step_role_trust.json
 }
 
 data "aws_iam_policy_document" "reconcile" {
