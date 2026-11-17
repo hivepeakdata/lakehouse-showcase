@@ -439,6 +439,18 @@ The teardown drill, plus a README section on bringing the stack up and down.
   role recreated under the same name has a new unique id, so the old sessions stop working.
   Deleting that role's file in `~/.aws/cli/cache` fixed it; the README says so.
 
+## As built: fix for running in ECS (2026-11-16, airflow slice 2)
+
+`scripts/sim_run.sh` defaulted `AWS_PROFILE` to `lhs-simulator` unconditionally, which breaks in
+an ECS task: the profile doesn't exist there, so the CLI fails instead of using the task
+role's credentials. The default now applies only when the caller supplies no credentials of its
+own: none of `AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`,
+`AWS_CONTAINER_CREDENTIALS_FULL_URI` or `AWS_WEB_IDENTITY_TOKEN_FILE` is set ("credentials come
+from the caller", silver-gold D9; airflow design D3). Checked: `day 2026-11-03` ran in the
+`lhs-sim` ECS task as `lhs-simulator-writer`, and `day 2026-11-04` from the laptop with no
+`AWS_PROFILE` set still used `lhs-simulator` ([airflow design](airflow-design.md), as built:
+slice 2).
+
 ## ADRs
 
 - [0009](adr/0009-management-and-workload-accounts-with-identity-center.md): A management account

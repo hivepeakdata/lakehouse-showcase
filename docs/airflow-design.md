@@ -208,8 +208,8 @@ no per-task role. The ECS tasks bring their own roles, so the split survives.
   log groups) separate from the task roles, as ECS intends.
 - **Trust:** each step role's trust becomes two statements: the existing Identity Center admin
   pattern (CLI profiles keep working) and `ecs-tasks.amazonaws.com` with `aws:SourceAccount`
-  (and `aws:SourceArn` on the account's task definitions if ECS supports it for task roles;
-  checked in slice 2 with the aws-iam guidance).
+  and `aws:SourceArn` `arn:aws:ecs:us-west-2:<acct>:*` (slice 2: ECS supports `aws:SourceArn`
+  for task roles but not naming a cluster, so the account's ECS resources is the narrowest).
 - **`sim_run.sh`'s profile default:** in the container there is no `lhs-simulator` profile, and
   `AWS_PROFILE` can't be unset by a task definition. Slice 2 changes the default to apply only
   when no other credentials are present (for example, not when ECS's
@@ -598,6 +598,121 @@ metric fix and the scheduled test (4 added, 5 changed, 1 destroyed: a code zip r
 **Left for later slices:** the gate workflows, task definition and task role are throwaway and
 are replaced in slices 2 and 3; slice 3's alert rule excludes the null-run-id failures; the
 `/aws/events/lhs-airflow` log target stays beside SNS as the raw material for the hiccup log.
+
+## As built: slice 2 (2026-11-16)
+
+**Every done-when check passes on real runs.** The slice started from slice 1's stack (still
+deployed: scale 0.1 backfill to 2026-11-01, landing and bronze at 2026-11-02, no silver or gold
+built yet). Two applies, each with the owner's OK: the repository, log groups, trust and policy
+changes (5 added, 5 changed), then the three task definitions once the image existed (3 added);
+`plan` empty after the second. Docker wasn't installed (slice 1 finding); the owner installed
+OrbStack (Docker 29.8, buildx 0.37).
+
+**What was built:**
+
+- **`Dockerfile`** (repo root), two stages on `python:3.13-slim-trixie`: `build` has gcc and
+  syncs `simulator/` and `dbt/` with `uv sync --frozen --no-dev` (dependencies first, then the
+  code, so a code change doesn't rebuild the environments); the final stage has the AWS CLI v2
+  (2.40.0, the laptop's version, from AWS's zip), uv 0.13.6 (the version that wrote the
+  lockfiles), and the repo with its two `.venv`s copied from `build`. **Two stages because
+  dbt-athena's `mmh3` 4.1.0 has no ARM64 wheel for Python 3.13** and builds from source; the
+  compiler stays out of the final image. The image runs as uid 1000, with `UV_NO_SYNC=1` and
+  `UV_OFFLINE=1` (so `uv run` uses the baked environments and can't download), and
+  `DBT_SEND_ANONYMOUS_USAGE_STATS=false` (a task calls nothing but the pipeline's own services).
+  No entry point: the run passes the script and its arguments. Checked offline
+  (`docker run --network none`): `aws`, `sim` and `dbt` all start. Size 1.4 GB (simulator venv
+  436 MB: polars, pyarrow, numpy; AWS CLI 266 MB; dbt venv 145 MB); ECR pulls took 9-12 s.
+- **`scripts/image_push.sh`**: builds from `git archive <commit>` (default HEAD), so the context
+  is exactly the committed tree, never local `output/`, `truth/` or `.venv/`, and the
+  `org.opencontainers.image.revision` label tells the whole truth; uncommitted changes get a
+  warning and are not in the image (**so code must be committed before a push**: this slice was
+  committed in two parts for that reason). `buildx --platform linux/arm64`, provenance and SBOM
+  off (no extra untagged manifests against the keep-5 rule), tags the 12-character commit and
+  `main`, pushes, reads the digest back from ECR, and writes it to
+  `terraform/lakehouse/image.auto.tfvars` (gitignored like every `*.tfvars`). shellcheck clean.
+- **How the digest reaches Terraform:** variable `pipeline_image_digest` (default null,
+  validated `sha256:<64 hex>`), set by that file, so `plan` shows a new image as a task
+  definition change and an applied stack has an empty `plan`. While it is null there are no task
+  definitions, so a rebuild's first `apply` creates the repository to push to. After a
+  `destroy` the file still names the old digest: the first `apply` then creates task definitions
+  pointing at a missing image, harmless until a task runs, and the push rewrites the file
+  (slice 4's drill should check this, or delete the file).
+- **Terraform** (`pipeline.tf`): ECR `lhs-pipeline` (mutable tags, since `main` moves; runs pin
+  the digest; scan on push; `force_delete`; lifecycle keeps the last 5 images); log groups
+  `/lhs/ecs/{sim,dbt,reconcile}` (14 days); task definitions `lhs-sim`, `lhs-dbt`,
+  `lhs-reconcile` (Fargate, ARM64, image `repo@digest`, container `pipeline`, `AWS_REGION` set,
+  awslogs to the step's group with stream prefix = step), task roles `lhs-simulator-writer`,
+  `lhs-dbt`, `lhs-reconcile`, execution role `lhs-ecs-execution`. `lhs-ecs-execution` gained
+  ECR pull on the repository (`GetAuthorizationToken`, which takes no resource, on `*`) and log
+  writes on the three groups. `lhs-airflow`'s `RunTask`, `PassRole` and `GetLogEvents`
+  statements now also name the three families (by name, so the policy doesn't depend on the task
+  definitions existing), the three step roles and the three log groups. Outputs: the repository
+  URL, the task definitions, and the subnets and security group for `run-task`.
+- **Trust** (`iam.tf`): `step_role_trust` = the Identity Center statement plus
+  `ecs-tasks.amazonaws.com` with `aws:SourceAccount` and `aws:SourceArn`
+  `arn:aws:ecs:us-west-2:<acct>:*`. **This answers D3's open question:** ECS supports
+  `aws:SourceArn` for task roles, but not naming a cluster, so the account's ECS resources is
+  the narrowest form (ECS developer guide, task IAM role). The CLI profiles kept working (the
+  laptop runs below used them).
+- **`sim_run.sh`**: the `lhs-simulator` default applies only when none of `AWS_PROFILE`,
+  `AWS_ACCESS_KEY_ID`, `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`,
+  `AWS_CONTAINER_CREDENTIALS_FULL_URI` or `AWS_WEB_IDENTITY_TOKEN_FILE` is set (recorded in the
+  S3 landing doc).
+- The slice 1 gate pieces (`lhs-gate`, `lhs-gate-task`, `/lhs/ecs/gate`, the gate workflows)
+  are untouched; slice 3 replaces them.
+
+**The checks** (tasks started with `aws ecs run-task` as `lhs-showcase-admin`, public subnets,
+public IP; the day after the landing state was 2026-11-03):
+
+| Check | Result | Evidence |
+|---|---|---|
+| `plan` empty after apply | Pass | After apply 2: "No changes" |
+| shellcheck | Pass | `shellcheck scripts/*.sh` clean |
+| Each step as its own task role | Pass | `aws sts get-caller-identity` under each task definition: `assumed-role/lhs-simulator-writer/<task>`, `assumed-role/lhs-dbt/<task>`, `assumed-role/lhs-reconcile/<task>` |
+| `sim_run.sh day 2026-11-03` on ECS | Pass | Exit 0; pulled state from S3, wrote landing and truth for 2026-11-03 (1,922 transactions), pushed state. Bronze `lhs-bronze-day` for 2026-11-03 then ran in Glue (started by hand, 97 s) |
+| `dbt_run.sh day 2026-11-03` on ECS | Pass | Prod first built by `dbt_run.sh backfill 2026-11-02` on ECS (PASS=156); then `day 2026-11-03` PASS=156, artifacts in `ops/dbt/2026-11-03/` |
+| `dbt_run.sh reconcile` on ECS | Pass | `lhs-reconcile` task: PASS=20, "reconcile: 20 truth tests passed" |
+| Fingerprints equal the laptop's | Pass | The laptop ran the same commands on the `dev` target (`AWS_PROFILE=lhs-dbt DBT_TARGET=dev dbt_run.sh backfill 2026-11-02`, then `day 2026-11-03`) from the same bronze. `fingerprint_all` on prod and dev: all 25 silver and gold tables equal in rows and checksum, with nothing excluded (e.g. `transactions_versions` 1,632,786 rows, `fct_transactions` 817,503) |
+| `reconcile` under the `lhs-dbt` task definition is denied on `lhs_truth` | Pass | Exit 1, ERROR=20: `assumed-role/lhs-dbt/<task> is not authorized to perform: glue:GetTable on resource: ...:database/lhs_truth` |
+| IAM simulation: the execution role pulls and logs, nothing else | Pass | `simulate-principal-policy` on `lhs-ecs-execution`: allowed `ecr:BatchGetImage`, `GetDownloadUrlForLayer`, `BatchCheckLayerAvailability` on `lhs-pipeline`, `ecr:GetAuthorizationToken`, `logs:CreateLogStream`/`PutLogEvents` on the four `/lhs/ecs/*` groups; implicitly denied: push or delete in ECR, pull from another repository, other log groups, reading logs, creating log groups, every data bucket, the catalog, Athena, `sts:AssumeRole`, `iam:PassRole`, `ecs:RunTask`, Secrets Manager, SSM, KMS. One role policy, no managed policies |
+| `sim_run.sh` still works locally with no `AWS_PROFILE` | Pass | `env -u AWS_PROFILE scripts/sim_run.sh day 2026-11-04` from the laptop: exit 0 in 16 s, through the default `lhs-simulator` profile, starting from the state the ECS run had pushed |
+
+**Task sizes and durations** (all at 1 vCPU / 4 GB; peak memory from the task's cgroup
+`memory.peak`, CPU from the shell's `times`, printed after the script by a wrapper around the
+same command):
+
+| Run | Start-up (created to running; of which image pull) | Container run | Peak memory | CPU (user + sys) |
+|---|---|---|---|---|
+| `sim_run.sh day 2026-11-03` | 26 s (10 s) | 44 s | 108 MB | 14.6 s |
+| `dbt_run.sh backfill 2026-11-02` | 40 s (10 s) | 2 min 52 s | 530 MB | 31.7 s |
+| `dbt_run.sh day 2026-11-03` | 33 s (11 s) | 3 min 28 s | 533 MB | 57.2 s |
+| `dbt_run.sh reconcile` | 33 s (9 s) | 1 min 40 s | 388 MB | 13.9 s |
+
+The laptop took about as long (dev `day` 3 min 16 s, `backfill` 2 min 57 s): the time is
+Athena's, not the task's. **The tasks are oversized:** no step used more than 0.6 GB or about
+a quarter of its vCPU. 0.5 vCPU / 1 GB, a valid Fargate size, fits all three with room
+(the backfill overrides at run time if a larger scale needs more); slice 3 sets it when it
+changes the task definitions anyway, and checks the durations don't grow. Day chain on ECS:
+about 7.5 task-minutes including start-up (sim, dbt day, reconcile), plus Glue.
+
+**Findings:**
+
+- **ARM64 wheels:** `mmh3` (via dbt-athena) builds from source on ARM64 Python 3.13, hence
+  the build stage. A future dependency without a wheel shows up the same way, as a build failure.
+- **IAM simulation needs the region in its context:** without
+  `aws:RequestedRegion=us-west-2`, `simulate-principal-policy` reports `explicitDeny` for every
+  action, from the organization's region SCP. Slice 3's simulation of `lhs-airflow` passes the
+  same context entry.
+- **Fargate start-up was 26-40 s**, the low end of D2's 30-60 s estimate, with the 1.4 GB image
+  pulling in 9-12 s; the image size isn't worth optimizing yet.
+- **ECS and laptop runs interleave cleanly:** state pushed by the ECS `sim_run.sh` was picked up
+  by the laptop's next day, as ADR 0011's state-in-S3 design intends.
+- dbt `run_results.json` paths use the run's UTC date for `backfill` and `reconcile`
+  (`ops/dbt/2026-11-17/...` for runs at 03:35 UTC on the 17th), as D9 specifies.
+
+**State left behind:** landing and truth at 2026-11-04 (the local check's day), bronze, silver
+and gold (prod) at 2026-11-03, the `_dev` databases at 2026-11-03 (the laptop reference). The
+stack is still deployed.
 
 ## ADRs
 

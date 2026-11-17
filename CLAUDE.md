@@ -20,7 +20,9 @@ terraform/        AWS infrastructure (S3 landing and bronze complete; silver/gol
                          budget. Never destroyed.
   lakehouse/             member account: buckets, workload roles, Glue databases, bronze jobs,
                          Athena workgroups, truth tables. Destroyed after demos.
-scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011); dbt_run.sh (D9)
+scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011); dbt_run.sh (D9);
+                  image_push.sh: build and push the ECS task image (ADR 0022)
+Dockerfile        the pipeline task image (sim_run.sh and dbt_run.sh on ECS Fargate)
 docs/
   simulator-design.md    design and build slices for the simulator
   s3-landing-design.md   design and build slices for S3 landing and Terraform (complete)

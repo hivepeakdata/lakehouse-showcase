@@ -25,7 +25,8 @@ So the scripts can't run inside Airflow, and if they could, every step would sha
 2. **One task definition per role,** reusing the existing step roles as task roles: `lhs-sim`
    (`lhs-simulator-writer`), `lhs-dbt` (`lhs-dbt`, for `day`, `backfill` and `maintain`) and
    `lhs-reconcile` (`lhs-reconcile`). Each role's trust gains `ecs-tasks.amazonaws.com` with
-   `aws:SourceAccount` next to the existing Identity Center statement, so CLI profiles keep
+   `aws:SourceAccount` (and `aws:SourceArn` on the account's ECS resources: ECS can't narrow
+   it to a cluster) next to the existing Identity Center statement, so CLI profiles keep
    working and nothing is widened.
 3. **The workflows' execution role, `lhs-airflow`, has no data access.** It can run the three
    task definitions, pass exactly the three task roles and the task execution role (with
@@ -40,7 +41,9 @@ So the scripts can't run inside Airflow, and if they could, every step would sha
 5. **Tasks run in public subnets with a public IP, egress only,** with an S3 gateway endpoint:
    no NAT gateway and no private subnets. The VPC is Terraform-owned and goes with `destroy`.
 6. **The image is built and pushed by `scripts/image_push.sh`** and the task definitions pin it
-   by digest, so a week's runs provably used one build. CI building on push is the production
+   by digest, so a week's runs provably used one build. The script builds from
+   `git archive <commit>`, so an image holds exactly one commit, and writes the digest to a
+   gitignored `image.auto.tfvars` that the next `apply` reads (slice 2). CI building on push is the production
    path, out of scope here.
 
 ## Alternatives considered
@@ -71,6 +74,6 @@ So the scripts can't run inside Airflow, and if they could, every step would sha
   `aws ecs run-task`, so ADR 0021's fallback costs no task code.
 - A rebuild gains a step: `apply`, `image_push.sh`, `apply` again with the digest.
 - Fargate start-up adds 30-60 s per step.
-- `sim_run.sh` defaults `AWS_PROFILE` to `lhs-simulator`, which doesn't exist in a container.
-  Slice 2 makes the default apply only when no other credentials are present, a bug fix that
+- `sim_run.sh` defaulted `AWS_PROFILE` to `lhs-simulator`, which doesn't exist in a container.
+  Slice 2 made the default apply only when no other credentials are present, a bug fix that
   brings it in line with D9's "credentials come from the caller".
