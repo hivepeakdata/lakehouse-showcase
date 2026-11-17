@@ -190,7 +190,7 @@ resource "aws_cloudwatch_event_target" "airflow_alerts_sns" {
       run      = "$.detail.workflowRunId"
       time     = "$.time"
     }
-    input_template = "\"lhs pipeline: task <task> failed (all attempts) in workflow <workflow>, run <run>, at <time>. Logs: /lhs/airflow and /lhs/ecs/* in us-west-2. What happens next depends on the task (docs/airflow-design.md D4, D8): in lhs_daily up to reconcile, no done/ marker was written and the next scheduled run retries the same day; dbt_maintain or bronze_maintenance run after mark_done, so the day is done and the next one proceeds; in lhs_backfill, backfill-running stays set and lhs_daily skips until a backfill succeeds.\""
+    input_template = "\"lhs pipeline: task <task> failed (all attempts) in workflow <workflow>, run <run>, at <time>. Logs: /lhs/airflow and /lhs/ecs/* in us-west-2. What happens next depends on the task (docs/airflow-design.md D4, D8): in lhs_daily, for a task up to and including mark_done, no done/ marker was written and the next scheduled run retries the same day; dbt_maintain or bronze_maintenance run after mark_done, so the day is done and the next one proceeds; in lhs_backfill, backfill-running stays set and lhs_daily skips until a backfill succeeds.\""
   }
 }
 

@@ -24,7 +24,7 @@ BACKFILL_RUNNING = "backfill-running"
 
 # The line mark_done and finish_backfill log for a completed day. A metric filter on the workflow
 # log group counts it (lhs/pipeline DaysDone), and the freshness alarm watches that metric:
-# Serverless tasks can't call PutMetricData (slice 1). Keep in step with airflow.tf.
+# Serverless tasks can't call PutMetricData (slice 1). Keep in step with workflows.tf.
 DONE_EVENT = "lhs_day_done"
 
 
@@ -97,7 +97,7 @@ def resolve_day(bucket: str, prefix: str, **_: Any) -> str:
 
 def _write_done(s3: Any, bucket: str, prefix: str, day: dt.date, run_id: str) -> None:
     s3.put_object(Bucket=bucket, Key=_key(prefix, DONE + day.isoformat()), Body=run_id.encode())
-    # Parsed by the metric filter: keep the format in step with airflow.tf.
+    # Parsed by the metric filter: keep the format in step with workflows.tf.
     print(f"{DONE_EVENT} day={day.isoformat()}")
 
 
