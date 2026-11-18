@@ -31,6 +31,7 @@ first of the month falls in the week, so `lhs-bronze-maintenance` doesn't run (b
 
 | Day processed | Run started | `done/` written | Duration | `reconcile` | Notes |
 |---|---|---|---|---|---|
+| 2026-11-17 | 2026-11-18 03:13 (`KzpgnmcZjhhi0k6`) | 03:28:52 | 16 min 35 s | Passed | Every task first attempt: `resolve_day` 10 s, `sim` 1 min 58 s, `bronze` 2 min 12 s, `dbt_day` 4 min 31 s, `reconcile` 2 min 39 s, `mark_done` 9 s; both maintenance gates skipped (Tuesday) |
 
 ## Hiccups
 
@@ -38,9 +39,31 @@ Retries, failures, alerts and dropped ticks, from the event log and the emails.
 
 | Time (UTC) | What | Cause | Healed by itself? |
 |---|---|---|---|
+| (none to 2026-11-18 21:20) | `/aws/events/lhs-airflow` holds no events since launch: no failures, retries or dropped ticks. No alert email reported | | |
 
 ## Manual looks
 
 | Time (UTC) | Who | What was looked at | Action taken |
 |---|---|---|---|
 | 2026-11-17 23:13 | Claude (read-only) | Launch check: both workflows' trigger modes, the alarm's state and actions, the `lhs_daily` schedule | None |
+| 2026-11-18 21:20 | Claude (read-only), at the owner's check-in | `done/` markers, `lhs_daily` runs and task instances, `/aws/events/lhs-airflow`, the skip reasons in `/lhs/airflow`, the alarm, Cost Explorer (gross daily cost by service, S3 by usage type), objects written per bucket during the 03:13 run (a LIST of each bucket) | None |
+
+## Observations during the week
+
+- **The ticks fire at 13 minutes past, not on the hour.** `0 */4 * * *` gave runs at 23:13
+  (30 s after the apply), 03:13, 07:13, 11:13, 15:13 and 19:13 UTC: every 4 hours, but phased
+  from the schedule's update, not at 00:00, 04:00 and so on. The 23:13 run skipped (11-17 not
+  over); the first tick after midnight, at 03:13, took 11-17. So each day completes at about
+  03:30 UTC. Harmless for the week (one day per day either way); the cause is the service's,
+  and is worth checking against the MWAA Serverless docs before it's written up. (Slice 3's
+  `*/10` runs did fall on the minute: 16:30, 16:50, 17:10.)
+- **S3 requests dominate the running cost, far above the design's estimate.** Cost Explorer
+  (gross, before the account's promotional credits, which net every service to $0) shows 11-18
+  so far at $0.46, of which S3 is $0.40: 76,727 Tier-1 requests ($0.38) and 44,483 Tier-2. The
+  design estimated S3 at $0.005 a day. The run itself wrote only about 770 objects (about 300 in
+  the lakehouse bucket, 460 in ops, a handful in landing and truth), so most Tier-1 requests are
+  probably LISTs (Athena and Iceberg planning, the Glue job, dbt). Cost Explorer can't split by
+  bucket without tags or a CUR; to watch over the next days. At this rate the week is about
+  $3, still well within the $25 budget. (11-17's $6.95, S3 $5.49 from 1.02 M Tier-1 requests,
+  is slice 4's teardown-and-rebuild, not the week.)
+
