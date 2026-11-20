@@ -32,6 +32,8 @@ first of the month falls in the week, so `lhs-bronze-maintenance` doesn't run (b
 | Day processed | Run started | `done/` written | Duration | `reconcile` | Notes |
 |---|---|---|---|---|---|
 | 2026-11-17 | 2026-11-18 03:13 (`KzpgnmcZjhhi0k6`) | 03:28:52 | 16 min 35 s | Passed | Every task first attempt: `resolve_day` 10 s, `sim` 1 min 58 s, `bronze` 2 min 12 s, `dbt_day` 4 min 31 s, `reconcile` 2 min 39 s, `mark_done` 9 s; both maintenance gates skipped (Tuesday) |
+| 2026-11-18 | 2026-11-19 03:13 (`KYBkN12AlQ6S1oI`) | 03:28:58 | 16 min 44 s | Passed | First attempts: `resolve_day` 13 s, `sim` 2 min 4 s, `bronze` 2 min 7 s, `dbt_day` 4 min 30 s, `reconcile` 2 min 34 s, `mark_done` 9 s; gates skipped (Wednesday) |
+| 2026-11-19 | 2026-11-20 03:13 (`4Otw8jLsggQXk20`) | 03:29:26 | 17 min 13 s | Passed | First attempts: `resolve_day` 13 s, `sim` 1 min 50 s, `bronze` 2 min 7 s, `dbt_day` 5 min 5 s, `reconcile` 2 min 45 s, `mark_done` 9 s; gates skipped (Thursday) |
 
 ## Hiccups
 
@@ -39,7 +41,7 @@ Retries, failures, alerts and dropped ticks, from the event log and the emails.
 
 | Time (UTC) | What | Cause | Healed by itself? |
 |---|---|---|---|
-| (none to 2026-11-18 21:20) | `/aws/events/lhs-airflow` holds no events since launch: no failures, retries or dropped ticks. No alert email reported | | |
+| (none to 2026-11-20 18:20) | `/aws/events/lhs-airflow` holds no events since launch: no failures, retries or dropped ticks. No alert email reported | | |
 
 ## Manual looks
 
@@ -47,6 +49,7 @@ Retries, failures, alerts and dropped ticks, from the event log and the emails.
 |---|---|---|---|
 | 2026-11-17 23:13 | Claude (read-only) | Launch check: both workflows' trigger modes, the alarm's state and actions, the `lhs_daily` schedule | None |
 | 2026-11-18 21:20 | Claude (read-only), at the owner's check-in | `done/` markers, `lhs_daily` runs and task instances, `/aws/events/lhs-airflow`, the skip reasons in `/lhs/airflow`, the alarm, Cost Explorer (gross daily cost by service, S3 by usage type), objects written per bucket during the 03:13 run (a LIST of each bucket) | None |
+| 2026-11-20 18:20 | Claude (read-only), at the owner's check-in | `done/` markers, `lhs_daily` runs (all 12 since the last look SUCCESS, at :13 past as before) and the two day runs' task instances, `/aws/events/lhs-airflow` (empty), the alarm (OK since 11-17), Cost Explorer (gross daily cost by service, S3 by usage type) | None |
 
 ## Observations during the week
 
@@ -66,4 +69,15 @@ Retries, failures, alerts and dropped ticks, from the event log and the emails.
   bucket without tags or a CUR; to watch over the next days. At this rate the week is about
   $3, still well within the $25 budget. (11-17's $6.95, S3 $5.49 from 1.02 M Tier-1 requests,
   is slice 4's teardown-and-rebuild, not the week.)
+- **The daily cost is steady at about $0.47 (gross),** almost all of it S3 requests. Cost
+  Explorer, gross before credits: 11-18 $0.488, 11-19 $0.468, 11-20 $0.46 (estimated, with
+  only that day's 03:13 run in it). S3 is $0.402 each day: 76,771, 76,758 and 76,787 Tier-1
+  requests ($0.384) plus about 45,000 Tier-2. The count is nearly identical day to day and
+  already complete on 11-20 after one run, so it comes with each day's run (the five no-op runs
+  only list `done/`). The rest is small and close to the design: MWAA Serverless $0.023-0.030,
+  Glue $0.018 (estimated $0.03), Athena $0.014, ECS $0.002, ECR $0.001, VPC $0.0006 (the
+  tasks' public IPv4), Cost Explorer's own API $0.02 on the day of the first look. Projected
+  week: about $3.30, about 13% of the $25 budget. Which step issues the ~77,000 Tier-1
+  requests isn't visible without S3 request metrics or CloudTrail data events (neither is on);
+  to look into after the week, read-only.
 
