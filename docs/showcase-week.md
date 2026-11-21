@@ -90,4 +90,18 @@ Retries, failures, alerts and dropped ticks, from the event log and the emails.
   `retries: 2` on the ECS steps would absorb one such duplicate inside the run (the steps are
   idempotent and `reattach` finds a running task). Not changed during the week (hands off); a
   candidate for after it.
+- **Is it a known issue?** Not documented by AWS for MWAA Serverless (nothing in its docs or
+  re:Post as of 2026-11-21). It matches a known class of Airflow 3.x race, and Serverless runs
+  Airflow 3.0.6: with more than one scheduler, a running task instance's state can be
+  overwritten (e.g. RUNNING back to SCHEDULED), so it is dispatched again and the second worker
+  is refused with `invalid_state`. See apache/airflow
+  [issue #59378](https://github.com/apache/airflow/issues/59378) (two such paths, said to exist
+  in every 3.x release with two or more schedulers) and its fix,
+  [PR #63266](https://github.com/apache/airflow/pull/63266); similar reports in
+  [issue #65708](https://github.com/apache/airflow/issues/65708) (intermittent `invalid_state`
+  409s, more frequent under concurrency) and the community discussions of a task run by two
+  workers at once. How many schedulers Serverless runs isn't public, so the match is strong but
+  unconfirmed; the fixed release wasn't checked. Nothing on Serverless is configurable for it;
+  if it recurs, an AWS support case can cite the correlation id
+  `01a1fc1e-2b06-7678-abac-bf0899a09dd8` from attempt 2's log.
 
