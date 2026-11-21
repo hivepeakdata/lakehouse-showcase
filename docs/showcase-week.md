@@ -34,6 +34,7 @@ first of the month falls in the week, so `lhs-bronze-maintenance` doesn't run (b
 | 2026-11-17 | 2026-11-18 03:13 (`KzpgnmcZjhhi0k6`) | 03:28:52 | 16 min 35 s | Passed | Every task first attempt: `resolve_day` 10 s, `sim` 1 min 58 s, `bronze` 2 min 12 s, `dbt_day` 4 min 31 s, `reconcile` 2 min 39 s, `mark_done` 9 s; both maintenance gates skipped (Tuesday) |
 | 2026-11-18 | 2026-11-19 03:13 (`KYBkN12AlQ6S1oI`) | 03:28:58 | 16 min 44 s | Passed | First attempts: `resolve_day` 13 s, `sim` 2 min 4 s, `bronze` 2 min 7 s, `dbt_day` 4 min 30 s, `reconcile` 2 min 34 s, `mark_done` 9 s; gates skipped (Wednesday) |
 | 2026-11-19 | 2026-11-20 03:13 (`4Otw8jLsggQXk20`) | 03:29:26 | 17 min 13 s | Passed | First attempts: `resolve_day` 13 s, `sim` 1 min 50 s, `bronze` 2 min 7 s, `dbt_day` 5 min 5 s, `reconcile` 2 min 45 s, `mark_done` 9 s; gates skipped (Thursday) |
+| 2026-11-20 | 2026-11-21 07:13 (`jOm1FhkAEpa2j3v`), the second try | 07:28:24 | 16 min 14 s | Passed | The 03:13 run (`OaR5Dc9rqK6ETl2`) failed at `dbt_day` (see Hiccups); the next tick redid the day whole, every task on its first attempt: `resolve_day` 10 s, `sim` 1 min 57 s, `bronze` 2 min, `dbt_day` 4 min 13 s, `reconcile` 2 min 27 s, `mark_done` 9 s; gates skipped (Friday) |
 
 ## Hiccups
 
@@ -41,7 +42,8 @@ Retries, failures, alerts and dropped ticks, from the event log and the emails.
 
 | Time (UTC) | What | Cause | Healed by itself? |
 |---|---|---|---|
-| (none to 2026-11-20 18:20) | `/aws/events/lhs-airflow` holds no events since launch: no failures, retries or dropped ticks. No alert email reported | | |
+| (none to 2026-11-21 03:19) | `/aws/events/lhs-airflow` holds no events from launch to here: no failures, retries or dropped ticks | | |
+| 2026-11-21 03:19:52-03:21:15 | Run `OaR5Dc9rqK6ETl2` (day 2026-11-20): **`dbt_day` failed (all attempts)**, `Task Failed` and `Workflow Run Failed` at 03:23:20 in `/aws/events/lhs-airflow`; `reconcile`, `mark_done` and the gates UPSTREAM_FAILED, no `done/2026-11-20`. The alert email should have gone out at 03:23 (owner to confirm) | **A duplicate dispatch by MWAA Serverless, not the pipeline.** The service started `dbt_day` on two workers about 5 s apart. The one logged as attempt 1 (03:19:56) started ECS task `1b844612…` and dbt began normally. The one logged as attempt 2 (03:19:52) tried to mark the task instance running, got "TI was not in a state where it could be marked as running" (`invalid_state`, previous state `running`) and exited with a `ServerResponseError` at 03:19:58. That failed attempt 2 of 2 (`retries: 1`), so the task instance was FAILED; at 03:21:05 the server told attempt 1 "the task shouldn't be running anymore", and its process was killed at 03:21:15 (dbt had created the eight staging views and started the copy tests; no silver or gold write had begun). No `Task Up For Retry` event: no real retry happened, and the 120 s `retry_delay` never applied. Sim and bronze had succeeded first time | **Yes.** No manual action: the 07:13 tick resolved 2026-11-20 again (no marker) and redid the day whole, passing `reconcile` (D4's outer retry, as designed). Day 4's marker was written at 07:28 instead of 03:29, on the same calendar day |
 
 ## Manual looks
 
@@ -50,6 +52,7 @@ Retries, failures, alerts and dropped ticks, from the event log and the emails.
 | 2026-11-17 23:13 | Claude (read-only) | Launch check: both workflows' trigger modes, the alarm's state and actions, the `lhs_daily` schedule | None |
 | 2026-11-18 21:20 | Claude (read-only), at the owner's check-in | `done/` markers, `lhs_daily` runs and task instances, `/aws/events/lhs-airflow`, the skip reasons in `/lhs/airflow`, the alarm, Cost Explorer (gross daily cost by service, S3 by usage type), objects written per bucket during the 03:13 run (a LIST of each bucket) | None |
 | 2026-11-20 18:20 | Claude (read-only), at the owner's check-in | `done/` markers, `lhs_daily` runs (all 12 since the last look SUCCESS, at :13 past as before) and the two day runs' task instances, `/aws/events/lhs-airflow` (empty), the alarm (OK since 11-17), Cost Explorer (gross daily cost by service, S3 by usage type) | None |
+| 2026-11-21 18:53 | Claude (read-only), at the owner's check-in | `done/` markers, `lhs_daily` runs (one FAILED), `/aws/events/lhs-airflow` (two events), the failed run's task instances, the two `dbt_day` attempt logs in `/lhs/airflow`, the dbt container log in `/lhs/ecs/dbt`, `ecs describe-tasks` for the stopped task (already gone), the redo run's task instances, Cost Explorer | None |
 
 ## Observations during the week
 
@@ -80,4 +83,11 @@ Retries, failures, alerts and dropped ticks, from the event log and the emails.
   week: about $3.30, about 13% of the $25 budget. Which step issues the ~77,000 Tier-1
   requests isn't visible without S3 request metrics or CloudTrail data events (neither is on);
   to look into after the week, read-only.
+- **One duplicate dispatch by the service in four days** (11-21, above). It is the kind of
+  failure D4's design exists for: the task retry didn't help (the duplicate consumed it), but
+  the missing marker made the next tick redo the day, 4 hours later, with no one acting. Worth
+  noting for the write-up: with `retries: 1`, a spurious failed attempt leaves no real retry;
+  `retries: 2` on the ECS steps would absorb one such duplicate inside the run (the steps are
+  idempotent and `reattach` finds a running task). Not changed during the week (hands off); a
+  candidate for after it.
 
