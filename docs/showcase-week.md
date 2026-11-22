@@ -35,6 +35,7 @@ first of the month falls in the week, so `lhs-bronze-maintenance` doesn't run (b
 | 2026-11-18 | 2026-11-19 03:13 (`KYBkN12AlQ6S1oI`) | 03:28:58 | 16 min 44 s | Passed | First attempts: `resolve_day` 13 s, `sim` 2 min 4 s, `bronze` 2 min 7 s, `dbt_day` 4 min 30 s, `reconcile` 2 min 34 s, `mark_done` 9 s; gates skipped (Wednesday) |
 | 2026-11-19 | 2026-11-20 03:13 (`4Otw8jLsggQXk20`) | 03:29:26 | 17 min 13 s | Passed | First attempts: `resolve_day` 13 s, `sim` 1 min 50 s, `bronze` 2 min 7 s, `dbt_day` 5 min 5 s, `reconcile` 2 min 45 s, `mark_done` 9 s; gates skipped (Thursday) |
 | 2026-11-20 | 2026-11-21 07:13 (`jOm1FhkAEpa2j3v`), the second try | 07:28:24 | 16 min 14 s | Passed | The 03:13 run (`OaR5Dc9rqK6ETl2`) failed at `dbt_day` (see Hiccups); the next tick redid the day whole, every task on its first attempt: `resolve_day` 10 s, `sim` 1 min 57 s, `bronze` 2 min, `dbt_day` 4 min 13 s, `reconcile` 2 min 27 s, `mark_done` 9 s; gates skipped (Friday) |
+| 2026-11-21 | 2026-11-22 03:13 (`2UX37BkmPOhoSvG`) | 03:28:46 | 16 min 33 s | Passed | First attempts: `resolve_day` 11 s, `sim` 1 min 51 s, `bronze` 1 min 49 s, `dbt_day` 5 min 2 s, `reconcile` 2 min 26 s, `mark_done` 9 s; gates skipped (Saturday) |
 
 ## Hiccups
 
@@ -53,6 +54,7 @@ Retries, failures, alerts and dropped ticks, from the event log and the emails.
 | 2026-11-18 21:20 | Claude (read-only), at the owner's check-in | `done/` markers, `lhs_daily` runs and task instances, `/aws/events/lhs-airflow`, the skip reasons in `/lhs/airflow`, the alarm, Cost Explorer (gross daily cost by service, S3 by usage type), objects written per bucket during the 03:13 run (a LIST of each bucket) | None |
 | 2026-11-20 18:20 | Claude (read-only), at the owner's check-in | `done/` markers, `lhs_daily` runs (all 12 since the last look SUCCESS, at :13 past as before) and the two day runs' task instances, `/aws/events/lhs-airflow` (empty), the alarm (OK since 11-17), Cost Explorer (gross daily cost by service, S3 by usage type) | None |
 | 2026-11-21 18:53 | Claude (read-only), at the owner's check-in | `done/` markers, `lhs_daily` runs (one FAILED), `/aws/events/lhs-airflow` (two events), the failed run's task instances, the two `dbt_day` attempt logs in `/lhs/airflow`, the dbt container log in `/lhs/ecs/dbt`, `ecs describe-tasks` for the stopped task (already gone), the redo run's task instances, Cost Explorer | None |
+| 2026-11-22 19:00 | Claude (read-only), at the owner's check-in | `done/` markers, `lhs_daily` runs (all SUCCESS since the last look), `/aws/events/lhs-airflow` (nothing new), the day run's task instances, the alarm (OK), Cost Explorer (gross daily by service) | None |
 
 ## Observations during the week
 
@@ -104,4 +106,13 @@ Retries, failures, alerts and dropped ticks, from the event log and the emails.
   unconfirmed; the fixed release wasn't checked. Nothing on Serverless is configurable for it;
   if it recurs, an AWS support case can cite the correlation id
   `01a1fc1e-2b06-7678-abac-bf0899a09dd8` from attempt 2's log.
+- **The S3 requests don't scale with the day runs (revises the note above).** 11-21 had one
+  and a half day runs (the failed 03:13 run did `sim`, `bronze` and part of `dbt_day` before the
+  07:13 run redid it all), yet its gross cost was $0.504 against $0.489 on 11-20: Glue doubled
+  ($0.017 to $0.033) and MWAA Serverless rose ($0.031 to $0.036), but S3 moved only from $0.403
+  to $0.406. So the ~77,000 daily Tier-1 requests are not mostly the chain's own work, and the
+  earlier "comes with each day's run" was wrong. The source is still unknown (something
+  steady, perhaps service-side reads of the stack's buckets). Finding it needs S3 request
+  metrics or CloudTrail data events, a Terraform change for after the week. Gross costs so far:
+  11-18 $0.488, 11-19 $0.468, 11-20 $0.489, 11-21 $0.504, 11-22 $0.457 (estimated, partial).
 
