@@ -37,6 +37,22 @@ first of the month falls in the week, so `lhs-bronze-maintenance` doesn't run (b
 | 2026-11-20 | 2026-11-21 07:13 (`jOm1FhkAEpa2j3v`), the second try | 07:28:24 | 16 min 14 s | Passed | The 03:13 run (`OaR5Dc9rqK6ETl2`) failed at `dbt_day` (see Hiccups); the next tick redid the day whole, every task on its first attempt: `resolve_day` 10 s, `sim` 1 min 57 s, `bronze` 2 min, `dbt_day` 4 min 13 s, `reconcile` 2 min 27 s, `mark_done` 9 s; gates skipped (Friday) |
 | 2026-11-21 | 2026-11-22 03:13 (`2UX37BkmPOhoSvG`) | 03:28:46 | 16 min 33 s | Passed | First attempts: `resolve_day` 11 s, `sim` 1 min 51 s, `bronze` 1 min 49 s, `dbt_day` 5 min 2 s, `reconcile` 2 min 26 s, `mark_done` 9 s; gates skipped (Saturday) |
 | 2026-11-22 | 2026-11-23 03:13 (`yL4GTQG1VgoSHCJ`) | 03:29:37 | 23 min 27 s (16 min 25 s to the marker) | Passed | Sunday: first attempts, `resolve_day` 10 s, `sim` 1 min 58 s, `bronze` 2 min 1 s, `dbt_day` 4 min 54 s, `reconcile` 2 min 38 s, `mark_done` 10 s; then `dbt_maintenance_due` passed and `dbt_maintain` ran 5 min 30 s (after the marker, by design), every table's data guard OK (rows and checksums unchanged; e.g. `transactions_versions` 90 to 83 data files, 28 delete files to 0); `bronze_maintenance_due` skipped (not the 1st) |
+| 2026-11-23 | 2026-11-24 03:13 (`gmF2mnFdEKbZH3q`) | 03:28:43 | 16 min 25 s | Passed | First attempts: `resolve_day` 9 s, `sim` 1 min 38 s, `bronze` 2 min 6 s, `dbt_day` 4 min 48 s, `reconcile` 2 min 40 s, `mark_done` 9 s; gates skipped (Tuesday). The seventh marker: the week is complete |
+
+## The week in brief
+
+- **Seven days, seven markers, no manual action.** `done/2026-11-17` to `done/2026-11-23`,
+  written 11-18 to 11-24 at 03:28-03:30 UTC, except 11-20's, written at 07:28 on 11-21 by the
+  next tick after a failed run. 42 scheduled runs, 41 succeeded (7 day runs plus 34 no-op skips
+  after `resolve_day`), 1 failed.
+- **`reconcile` passed every day it ran.** The only failure was before it: the service
+  dispatched `dbt_day` twice on 11-21 (see Hiccups), and D4's outer retry redid the day 4 hours
+  later. One alert email, one per failure, as designed. The freshness alarm stayed OK all week.
+- **The Sunday maintenance ran** on the run that took 11-22, after the marker, with every data
+  guard OK. Bronze maintenance correctly didn't run (no 1st of the month).
+- **Cost:** $3.38 gross for 11-18 to 11-24 (11-24 still partial in Cost Explorer), about $0.48 a
+  day, 84% of it S3 requests from a source still unknown. The account's promotional credits net
+  all of it to $0. Within the $25 budget at 14%. Detail in the design doc's Cost section.
 
 ## Hiccups
 
@@ -57,6 +73,7 @@ Retries, failures, alerts and dropped ticks, from the event log and the emails.
 | 2026-11-21 18:53 | Claude (read-only), at the owner's check-in | `done/` markers, `lhs_daily` runs (one FAILED), `/aws/events/lhs-airflow` (two events), the failed run's task instances, the two `dbt_day` attempt logs in `/lhs/airflow`, the dbt container log in `/lhs/ecs/dbt`, `ecs describe-tasks` for the stopped task (already gone), the redo run's task instances, Cost Explorer | None |
 | 2026-11-22 19:00 | Claude (read-only), at the owner's check-in | `done/` markers, `lhs_daily` runs (all SUCCESS since the last look), `/aws/events/lhs-airflow` (nothing new), the day run's task instances, the alarm (OK), Cost Explorer (gross daily by service) | None |
 | 2026-11-23 23:41 | Claude (read-only), at the owner's check-in | `done/` markers, `lhs_daily` runs (all SUCCESS since the last look), `/aws/events/lhs-airflow` (nothing new), the Sunday run's task instances, the `dbt_maintain` guard lines in `/lhs/ecs/dbt`, the alarm (OK), Cost Explorer (gross daily by service) | None |
+| 2026-11-24 22:44 | Claude (read-only), at the owner's check-in | `done/` markers, `lhs_daily` runs (all SUCCESS since the last look), `/aws/events/lhs-airflow` (nothing new), the last day run's task instances, the alarm (OK), Cost Explorer (the week's gross daily cost by service, and the month's usage against credits) | None |
 
 ## Observations during the week
 

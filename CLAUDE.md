@@ -28,7 +28,8 @@ docs/
   s3-landing-design.md   design and build slices for S3 landing and Terraform (complete)
   bronze-design.md       design and build slices for PySpark bronze on Iceberg (complete)
   silver-gold-design.md  design and build slices for dbt silver and gold on Athena (complete)
-  airflow-design.md      design and build slices for orchestration on MWAA Serverless
+  airflow-design.md      design and build slices for orchestration on MWAA Serverless (complete)
+  showcase-week.md       the unattended week's hiccup log (Airflow slice 5)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
                          watching and stopping the showcase)
   adr/                   architecture decision records
@@ -49,8 +50,8 @@ airflow/          workflows for MWAA Serverless (uv project, Python 3.12; ADRs 0
   gate/                  slice 1's gate templates, kept for the record (not deployed)
 ```
 
-The simulator, S3 landing, bronze, and silver and gold (dbt) are complete; Airflow is in
-progress (slices 1-4 of `docs/airflow-design.md` done; slice 5 is the week-long run).
+The simulator, S3 landing, bronze, silver and gold (dbt) and Airflow are complete (Airflow's
+slice 5, the unattended week, ran 2026-11-17 to 11-24: `docs/showcase-week.md`).
 Change any of them only to fix a bug or when a later phase needs something, and then follow the
 matching "Working on ..." section below.
 

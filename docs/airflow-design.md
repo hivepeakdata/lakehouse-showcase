@@ -479,6 +479,29 @@ Everything is an estimate until slice 5 replaces it with the bill.
   holds only this project, so filtering by linked account isolates it without activating cost
   allocation tags (that would be a management-account change).
 
+**As measured (slice 5, the showcase week).** Cost Explorer, member account, daily, by
+service, `RECORD_TYPE = Usage`, so gross: the account's promotional credits net every service to
+$0 (November to 11-24: $16.25 usage, $16.25 credits). Per day is the mean of 11-18 to 11-23, the
+complete days; the week is 11-18 to 11-24, the days the seven markers were written (11-24 still
+partial when read on 11-24 22:44 UTC).
+
+| Item | Estimated per day | Measured per day | Measured, the week | Why it differs |
+|---|---|---|---|---|
+| S3 | $0.005 | $0.404 | $2.83 | About 77,000 Tier-1 requests ($0.38) and 45,000 Tier-2 a day, nearly the same every day. Not the chain's own writes (about 770 objects a day), and they don't scale with the day runs: 11-21's extra half run doubled Glue but moved S3 by $0.003. Source unknown; finding it needs S3 request metrics or CloudTrail data events |
+| MWAA Serverless | $0.031 | $0.032 | $0.22 | As estimated; $0.036-0.038 on 11-21 (the extra run) and 11-23 (`dbt_maintain`) |
+| Glue | $0.03 | $0.020 | $0.14 | Under the $0.44/DPU-hour upper bound; $0.033 on 11-21 (two bronze runs) |
+| Athena | $0.02 | $0.015 | $0.10 | $0.019 on 11-23, so weekly maintenance is about $0.005 of Athena |
+| Cost Explorer API | | | $0.07 | The check-ins themselves, $0.01 per request |
+| ECS Fargate | $0.009 | $0.0025 | $0.017 | Shorter tasks than estimated |
+| ECR | $0.001 | $0.001 | $0.006 | As estimated |
+| VPC | $0 | $0.0008 | $0.005 | The tasks' public IPv4 addresses, not in the estimate |
+| CloudWatch | $0.01 | $0 | $0 | Within the free tier; not listed by Cost Explorer |
+| **Total** | **about $0.11** | **about $0.48** | **$3.38** | S3 alone; everything else is about $0.07 a day, under the estimate |
+
+What the owner can quote, as measured: the lakehouse ran unattended for a week for about $3.40
+gross (14% of the budget), and everything that does the work (Airflow, Glue, Athena, Fargate)
+came to about $0.07 a day; the rest is S3 request charges whose source is still to be traced.
+
 ## Build slices
 
 Every AWS slice starts from a destroyed stack: `apply` (with the owner's OK), the scale 0.1
@@ -901,6 +924,37 @@ two applies (schedule, unschedule). Scheduled catch-up was already shown in slic
 2026-11-16 (scale 0.1, backfill to 2026-11-12, then four daily runs), equal to slice 3's end
 state; image 767536a; `lhs_daily` unscheduled and the freshness alarm's actions disabled. The
 `_dev` databases are empty (they went with the destroy). Ready for slice 5.
+
+## As built: slice 5 (2026-11-24)
+
+**Every done-when check passes.** `lhs_daily` was scheduled `0 */4 * * *` at 2026-11-17
+23:12:39 UTC (one apply, the owner's OK) on slice 4's rebuilt stack (scale 0.1, `done/` at
+2026-11-16, image 767536a) and left alone for seven days. The day-by-day record, the hiccups
+and every manual look are in [docs/showcase-week.md](showcase-week.md).
+
+| Check | Result | Evidence |
+|---|---|---|
+| 7 consecutive daily runs, no manual action | Pass | `done/2026-11-17` to `done/2026-11-23`, one per calendar day (11-18 to 11-24); every look was read-only |
+| `reconcile` passed every day, or failures explained | Pass | Passed in all seven day runs; the one failed run (11-21, `dbt_day` dispatched twice by the service) is explained in the hiccup log and healed by the next tick |
+| Actual cost per day from Cost Explorer | Pass | The "as measured" table in the Cost section |
+| Hiccup log complete | Pass | One failure, one alert email (owner-reported, 03:23 UTC 11-21), no retries, no dropped ticks; seven manual looks, all read-only |
+| Within the $25 budget | Pass | $3.38 gross for the week, $0 net of credits |
+| Destroyed, or kept up with the daily cost known | Owner's choice | About $0.48 a day gross if kept up |
+
+**Findings:**
+
+- **D4's outer retry earned its keep.** The duplicate dispatch consumed `dbt_day`'s only task
+  retry, so the run failed; the missing marker made the 07:13 tick redo the day whole. It
+  matches a known Airflow 3.x multi-scheduler race (apache/airflow #59378, fix #63266).
+  `retries: 2` on the ECS steps would absorb one such duplicate inside the run; a candidate,
+  not changed during the week.
+- **The schedule's ticks fall at 13 minutes past,** phased from the workflow's update, not on
+  the hour. Harmless for one day per day; days complete at about 03:30 UTC.
+- **S3 requests are 84% of the cost and 80 times the estimate,** from a steady source that
+  isn't the chain's own work. Tracing it (S3 request metrics or CloudTrail data events, a
+  Terraform change) is the open item for after the week.
+- **Step times held steady:** day runs 16 min 14 s to 17 min 13 s, 23 min 27 s with Sunday's
+  `dbt_maintain`; no-op runs about a minute.
 
 ## ADRs
 
