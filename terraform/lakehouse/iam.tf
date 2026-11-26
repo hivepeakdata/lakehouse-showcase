@@ -445,9 +445,9 @@ resource "aws_iam_role_policy" "dbt" {
 }
 
 # --- lhs-reconcile (ADR 0017) ------------------------------------------------------------------
-# Test-only: reads truth, silver and gold. Writes only its own Athena results and its copies of the
-# truth tables (ADR 0024: one per reconcile, in the truth bucket under reconcile/), never silver,
-# gold or truth itself. Never used by a pipeline step.
+# Test-only: reads truth, silver and gold. Writes only its own Athena results, which since ADR 0024
+# include its copies of the truth tables (one per reconcile), never silver, gold or truth itself.
+# Never used by a pipeline step.
 
 resource "aws_iam_role" "reconcile" {
   name               = "lhs-reconcile"
@@ -506,16 +506,13 @@ data "aws_iam_policy_document" "reconcile" {
     )
   }
 
+  # Athena writes the copies' files under the workgroup's results (tables/), which the results
+  # statements below already cover; dbt-athena deletes them itself when it drops a Hive table.
   statement {
-    sid    = "WriteTruthCopies"
-    effect = "Allow"
-    actions = [
-      "s3:PutObject",
-      "s3:DeleteObject",
-      "s3:AbortMultipartUpload",
-      "s3:ListMultipartUploadParts",
-    ]
-    resources = ["${aws_s3_bucket.zone["truth"].arn}/${local.truth_copies_prefix}/*"]
+    sid       = "DeleteTruthCopies"
+    effect    = "Allow"
+    actions   = ["s3:DeleteObject"]
+    resources = ["${aws_s3_bucket.zone["ops"].arn}/${local.athena_results_prefix}/reconcile/tables/*"]
   }
 
   statement {
@@ -529,12 +526,12 @@ data "aws_iam_policy_document" "reconcile" {
     ]
   }
 
-  # Athena lists in-progress multipart uploads where it writes: the results and the truth copies.
+  # Athena lists in-progress multipart uploads where it writes: here only the results bucket.
   statement {
     sid       = "ListMultipartUploads"
     effect    = "Allow"
     actions   = ["s3:ListBucketMultipartUploads"]
-    resources = [aws_s3_bucket.zone["ops"].arn, aws_s3_bucket.zone["truth"].arn]
+    resources = [aws_s3_bucket.zone["ops"].arn]
   }
 
   # Truth is read whole, as the simulator writer writes it whole: it holds nothing else.

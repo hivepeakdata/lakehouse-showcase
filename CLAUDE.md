@@ -106,7 +106,7 @@ matching "Working on ..." section below.
   hand-copy (D5).
 - Never give `lhs-dbt` (or any pipeline model) truth access: truth is read only by `tag:truth`
   nodes under the `reconcile` targets and `lhs-reconcile` (ADR 0017). Each reconcile copies each
-  truth table once (`truth_<t>` models in `lhs_reconcile`, data in the truth bucket) and the
+  truth table once (`truth_<t>` models in `lhs_reconcile`, data in its own Athena results) and the
   tests read the copies (ADR 0024).
 - Maintenance (`OPTIMIZE`, `VACUUM`) must never change a table's data: row counts and
   data-column checksums unchanged, or the run fails (ADR 0018).

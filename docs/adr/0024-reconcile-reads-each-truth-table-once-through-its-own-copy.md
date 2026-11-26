@@ -27,14 +27,17 @@ it.
 2. **The copies are scratch Hive parquet tables,** dropped and recreated every run, in Glue
    databases `lhs_reconcile` (reconcile target) and `lhs_reconcile_dev` (reconcile_dev), which
    Terraform creates; dbt creates the tables, as for silver and gold.
-3. **Their data stays in the truth bucket,** under `reconcile/`, beside `expense_product/`. Only
-   `lhs-reconcile` and the simulator writer can reach that bucket, so the copies are as
-   unreachable to the pipeline as truth itself (ADR 0010). The simulator's `sync --delete` is
-   scoped to `expense_product/` and never touches them.
+3. **Their data sits in `lhs-reconcile`'s own Athena results,** under
+   `ops/athena/reconcile/tables/`. The workgroup enforces its result location (ADR 0017), and in
+   such a workgroup Athena writes a Hive CTAS there rather than at a location the query names,
+   so dbt sets none. No other role can read that prefix, so the copies are as unreachable to the
+   pipeline as truth itself (ADR 0010), and the `ops/athena/` lifecycle rule (7 days) cleans up
+   anything a failed run leaves.
 4. **`lhs-reconcile` may now write, but only the copies:** Glue create, update and delete on
-   tables in the two copy databases, and S3 put and delete under `truth/reconcile/`. It still
-   can't write silver, gold, truth or any other table. This replaces ADR 0017's "writes nothing
-   but its own Athena query results".
+   tables in the two copy databases, and S3 delete under `ops/athena/reconcile/tables/`
+   (dbt-athena drops a Hive table by deleting its files; it already could write its results). It
+   still can't write silver, gold, truth or any other table. This replaces ADR 0017's "writes
+   nothing but its own Athena query results".
 5. **`dbt_run.sh reconcile` runs `dbt build --select tag:truth`** (copies, then tests) instead of
    `dbt test`; the copies are tagged `truth` and enabled only under the reconcile targets, so the
    pipeline's graph still has no node that reads truth.
@@ -50,6 +53,12 @@ it.
 - **Merging each table's tests into fewer queries, with no writes:** keeps `lhs-reconcile`
   read-only, but the current-row check needs its own scan, so tables would still be read twice:
   roughly 20% fewer LISTs, and coarser test results.
+- **Copies in the truth bucket, under `reconcile/`:** the first version of this decision. Athena
+  ignores (and dbt-athena drops) the location of a Hive CTAS in a workgroup that enforces its
+  results, so the files went to the results prefix anyway; the truth-bucket grants were removed.
+- **Iceberg copies:** a location is honoured and dbt can drop them with SQL, so no S3 delete
+  grant, but dbt-athena replaces Iceberg tables through renames and keeps table versions, which a
+  table that lives for one run doesn't need.
 - **Copies in a new bucket or in the lakehouse bucket:** a new bucket adds a resource for
   scratch data. The lakehouse bucket is readable by roles that must never see truth.
 
@@ -58,10 +67,13 @@ it.
 - Expected about 60% fewer LISTs per reconcile: one scan per table instead of 2 to 4. Empty
   prefixes are still listed about twice by the single scan. To be measured with the access logs.
 - `lhs-reconcile` is no longer read-only. The boundary that matters (the pipeline can't read the
-  answer) is unchanged: `lhs-dbt` has no grant on the truth bucket or the copy databases.
-- A reconcile writes about 300 MB of parquet at scale 0.1 and replaces it the next run; storage
-  is a fraction of a cent a month. A failed run can leave a copy behind, which the next run
-  replaces.
+  answer) is unchanged: `lhs-dbt` has no grant on the truth bucket, the copy databases or
+  `lhs-reconcile`'s results.
+- A reconcile writes the copies (about 1.7 M transactions rows at scale 0.1) and replaces them
+  the next run; storage is a fraction of a cent a month. A failed run can leave files behind,
+  which the lifecycle rule removes within a week.
+- Measured on the first run (2026-11-26, from a laptop): 8 copies and 20 tests in 61 s, all
+  passing; the ECS step took about 2.5 minutes before.
 - The per-test scope is unchanged: the same 20 tests with the same names and assertions, run
   after their table's copy. A copy that fails to build skips its table's tests, and the run
   fails.

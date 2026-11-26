@@ -23,17 +23,16 @@ models:
     gold:
       +schema: lhs_gold
       +materialized: table   # rebuilt each run (D8)
-    # One copy of each truth table per reconcile (ADR 0024), read by the truth tests. Hive parquet:
-    # a scratch copy rebuilt every run needs no Iceberg history. Stored in the truth bucket, which
-    # only lhs-reconcile and the simulator writer can reach; enabled only under reconcile targets.
+    # One copy of each truth table per reconcile (ADR 0024), read by the truth tests; enabled only
+    # under reconcile targets. Hive parquet: a scratch copy rebuilt every run needs no Iceberg
+    # history. No location is set: lhs-reconcile's workgroup enforces its result location, so
+    # Athena writes a Hive CTAS under ops/athena/reconcile/tables/, which only that role can read.
     truth:
       +enabled: "{{ target.name.startswith('reconcile') }}"
       +tags: [truth]
       +schema: lhs_reconcile
       +materialized: table
       +table_type: hive
-      +s3_data_dir: "s3://lhs-{{ env_var('LHS_ACCOUNT_ID') }}-truth/reconcile/"
-      +s3_data_naming: schema_table_unique
 
 # Windows from platforms.yml (pytest pins them): rows land at most max_delay_days late
 # (corruption.late_arrival.delay_days.max), and a transaction reaches its final status at most
