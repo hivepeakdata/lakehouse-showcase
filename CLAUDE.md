@@ -39,7 +39,8 @@ spark/            PySpark bronze job (uv project)
   tests/                 local Spark and Iceberg, no network
 dbt/              dbt project on Athena (uv): staging views, silver, truth tests, gold
   data_tests/            dbt generic tests;  tests/ is pytest (no AWS)
-  models/truth/           truth sources + reconciliation tests, enabled only under reconcile targets
+  models/truth/           truth sources, per-reconcile truth copies (ADR 0024) + reconciliation
+                          tests on them, enabled only under reconcile targets
   models/gold/            dims, fct_transactions, marts; business tests in data_tests/gold/
   scripts/gen_silver_yml.py   generates silver/_silver.yml and truth/_truth.yml from platforms.yml
 airflow/          workflows for MWAA Serverless (uv project, Python 3.12; ADRs 0021-0023)
@@ -104,7 +105,9 @@ matching "Working on ..." section below.
 - `platforms.yml` is the source of accepted values and residual thresholds; generate, never
   hand-copy (D5).
 - Never give `lhs-dbt` (or any pipeline model) truth access: truth is read only by `tag:truth`
-  tests under the `reconcile` target and `lhs-reconcile` (ADR 0017).
+  nodes under the `reconcile` targets and `lhs-reconcile` (ADR 0017). Each reconcile copies each
+  truth table once (`truth_<t>` models in `lhs_reconcile`, data in the truth bucket) and the
+  tests read the copies (ADR 0024).
 - Maintenance (`OPTIMIZE`, `VACUUM`) must never change a table's data: row counts and
   data-column checksums unchanged, or the run fails (ADR 0018).
 - Develop against the `dev` target (`_dev` databases); dbt needs AWS, pytest still doesn't.
@@ -205,7 +208,7 @@ uv run dbt run-operation fingerprint_all  # every silver and gold table of the t
 uv run dbt run-operation maintain         # OPTIMIZE, VACUUM, data guards (D6)
 uv run python scripts/gen_silver_yml.py   # after a spec change: regenerate silver and truth tests
 # reconciliation (D7): truth tests under lhs-reconcile; reconcile_dev checks the _dev databases
-AWS_PROFILE=lhs-reconcile uv run dbt test --target reconcile_dev --select tag:truth --no-populate-cache
+AWS_PROFILE=lhs-reconcile uv run dbt build --target reconcile_dev --select tag:truth --no-populate-cache
 uv run pytest                             # spec checks, no AWS
 # the pipeline's command (D9): prod by default, DBT_TARGET=dev for the _dev databases
 AWS_PROFILE=lhs-dbt ../scripts/dbt_run.sh day 2026-11-02     # also: backfill [D], maintain

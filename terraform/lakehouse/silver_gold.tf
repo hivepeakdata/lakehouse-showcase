@@ -86,6 +86,26 @@ resource "aws_glue_catalog_database" "truth" {
   location_uri = "${local.truth_root}/"
 }
 
+# Each reconcile's copy of the truth tables (ADR 0024): dbt creates and replaces them under
+# lhs-reconcile, one database per reconcile target. Their data sits in the truth bucket under
+# reconcile/, beside expense_product/ (the simulator's sync --delete stays under that prefix),
+# so only lhs-reconcile and the simulator writer can reach it, as for truth itself.
+locals {
+  truth_copies_prefix = "reconcile"
+  truth_copies_dbs = {
+    lhs_reconcile     = "reconcile target"
+    lhs_reconcile_dev = "reconcile_dev target"
+  }
+}
+
+resource "aws_glue_catalog_database" "truth_copies" {
+  for_each = local.truth_copies_dbs
+
+  name         = each.key
+  description  = "Truth copies for one reconcile run, ${each.value} (ADR 0024)"
+  location_uri = "s3://${local.bucket_names["truth"]}/${local.truth_copies_prefix}/${each.key}/"
+}
+
 # --- Truth tables ------------------------------------------------------------------------------
 # Partition projection on dt: Athena computes the partition paths from the table properties, so
 # no crawler or MSCK REPAIR is needed and a day is queryable as soon as it is uploaded. `dt` is a

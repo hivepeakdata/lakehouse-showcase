@@ -24,6 +24,21 @@ def test_truth_yml_matches_the_spec() -> None:
     )
 
 
+def test_truth_models_match_the_spec() -> None:
+    """One copy per truth table, read once per reconcile by that table's tests (ADR 0024)."""
+    expected = gen_silver_yml.render_truth_models()
+    on_disk = {p.name: p.read_text() for p in gen_silver_yml.TRUTH_DIR.glob("truth_*.sql")}
+    assert on_disk == expected, (
+        "models/truth/truth_*.sql are out of date: run `uv run python scripts/gen_silver_yml.py`"
+    )
+    sources = {
+        t["name"] for t in yaml.safe_load(gen_silver_yml.render_truth())["sources"][0]["tables"]
+    }
+    models = {m["name"] for m in yaml.safe_load(gen_silver_yml.render_truth())["models"]}
+    assert models == {f"truth_{t}" for t in sources}
+    assert {n.removesuffix(".sql") for n in expected} == models
+
+
 def test_every_silver_model_has_properties() -> None:
     models = {m["name"] for m in yaml.safe_load(gen_silver_yml.OUT.read_text())["models"]}
     files = {p.stem for p in (ROOT / "models" / "silver").glob("*.sql")}
@@ -65,8 +80,8 @@ def test_keys() -> None:
 
 
 def _truth_tests(table: str) -> list[dict]:
-    source = yaml.safe_load(gen_silver_yml.render_truth())["sources"][0]
-    return next(t["data_tests"] for t in source["tables"] if t["name"] == table)
+    models = yaml.safe_load(gen_silver_yml.render_truth())["models"]
+    return next(m["data_tests"] for m in models if m["name"] == f"truth_{table}")
 
 
 def _by_name(tests: list[dict]) -> dict[str, dict]:
@@ -75,11 +90,13 @@ def _by_name(tests: list[dict]) -> dict[str, dict]:
 
 def test_every_silver_table_is_reconciled() -> None:
     """Each spec table: its versions table and its current table against truth (D7)."""
-    source = yaml.safe_load(gen_silver_yml.render_truth())["sources"][0]
+    truth = yaml.safe_load(gen_silver_yml.render_truth())
+    source = truth["sources"][0]
     assert source["schema"] == "lhs_truth"
+    assert all("data_tests" not in t for t in source["tables"])  # tests read the copies
     silver = set()
-    for table in source["tables"]:
-        for args in _by_name(table["data_tests"]).values():
+    for model in truth["models"]:
+        for args in _by_name(model["data_tests"]).values():
             silver.add(args["silver"])
     files = {p.stem for p in (ROOT / "models" / "silver").glob("*.sql")}
     assert silver == {f"ref('{f}')" for f in files}

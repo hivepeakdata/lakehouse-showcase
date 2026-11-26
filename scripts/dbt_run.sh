@@ -3,7 +3,8 @@
 #
 #   scripts/dbt_run.sh day 2026-11-02      dbt build for landing day D (no truth or unit tests)
 #   scripts/dbt_run.sh backfill [D]        dbt build --full-refresh (up to landing day D if given)
-#   scripts/dbt_run.sh reconcile           truth tests (D7); needs lhs-reconcile credentials
+#   scripts/dbt_run.sh reconcile           copy truth once, then the truth tests (D7, ADR 0024);
+#                                          needs lhs-reconcile credentials
 #   scripts/dbt_run.sh maintain            OPTIMIZE and VACUUM with data guards (D6)
 #
 # Credentials come from the caller; the script assumes no role (D9). Locally:
@@ -110,12 +111,14 @@ case "$mode" in
     fi
     ;;
   reconcile)
-    # --no-populate-cache: lhs-reconcile can't list the staging databases (slice 4).
-    dbt test --target "$reconcile_target" --select tag:truth --no-populate-cache || status=$?
+    # build, not test: each truth table is copied once (the truth models), then its tests read
+    # the copy (ADR 0024). --no-populate-cache: lhs-reconcile can't list the staging databases
+    # (slice 4).
+    dbt build --target "$reconcile_target" --select tag:truth --no-populate-cache || status=$?
     # dbt exits 0 when a selection is empty; reconciliation that tested nothing must fail.
     if [[ $status -eq 0 ]]; then
       ran="$(uv run --project "$PROJECT" python -c \
-        'import json, sys; print(len(json.load(open(sys.argv[1]))["results"]))' \
+        'import json, sys; r = json.load(open(sys.argv[1]))["results"]; print(sum(x["unique_id"].startswith("test.") for x in r))' \
         "$work/target/run_results.json" 2>/dev/null || echo 0)"
       if [[ "$ran" -eq 0 ]]; then
         echo "reconcile: no truth test ran" >&2

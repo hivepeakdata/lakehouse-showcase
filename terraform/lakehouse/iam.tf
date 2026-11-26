@@ -445,12 +445,13 @@ resource "aws_iam_role_policy" "dbt" {
 }
 
 # --- lhs-reconcile (ADR 0017) ------------------------------------------------------------------
-# Test-only: reads truth, silver and gold, writes nothing but its own Athena results. Never used
-# by a pipeline step.
+# Test-only: reads truth, silver and gold. Writes only its own Athena results and its copies of the
+# truth tables (ADR 0024: one per reconcile, in the truth bucket under reconcile/), never silver,
+# gold or truth itself. Never used by a pipeline step.
 
 resource "aws_iam_role" "reconcile" {
   name               = "lhs-reconcile"
-  description        = "Reconciliation tests: read truth, silver and gold; write nothing (ADR 0017)"
+  description        = "Reconciliation tests: read truth, silver and gold; write only truth copies (ADR 0017, 0024)"
   assume_role_policy = data.aws_iam_policy_document.step_role_trust.json
 }
 
@@ -489,6 +490,34 @@ data "aws_iam_policy_document" "reconcile" {
     )
   }
 
+  # The truth copies (ADR 0024): dbt-athena drops and recreates each one every run.
+  statement {
+    sid    = "ManageTruthCopiesCatalog"
+    effect = "Allow"
+    actions = concat(local.glue_read_actions, [
+      "glue:CreateTable",
+      "glue:UpdateTable",
+      "glue:DeleteTable",
+    ])
+    resources = concat(
+      [local.glue_catalog_arn],
+      [for db in aws_glue_catalog_database.truth_copies : db.arn],
+      [for db in keys(local.truth_copies_dbs) : "${local.glue_table_arn}/${db}/*"],
+    )
+  }
+
+  statement {
+    sid    = "WriteTruthCopies"
+    effect = "Allow"
+    actions = [
+      "s3:PutObject",
+      "s3:DeleteObject",
+      "s3:AbortMultipartUpload",
+      "s3:ListMultipartUploadParts",
+    ]
+    resources = ["${aws_s3_bucket.zone["truth"].arn}/${local.truth_copies_prefix}/*"]
+  }
+
   statement {
     sid     = "BucketLocations"
     effect  = "Allow"
@@ -500,12 +529,12 @@ data "aws_iam_policy_document" "reconcile" {
     ]
   }
 
-  # Athena lists in-progress multipart uploads where it writes: here only the results bucket.
+  # Athena lists in-progress multipart uploads where it writes: the results and the truth copies.
   statement {
     sid       = "ListMultipartUploads"
     effect    = "Allow"
     actions   = ["s3:ListBucketMultipartUploads"]
-    resources = [aws_s3_bucket.zone["ops"].arn]
+    resources = [aws_s3_bucket.zone["ops"].arn, aws_s3_bucket.zone["truth"].arn]
   }
 
   # Truth is read whole, as the simulator writer writes it whole: it holds nothing else.

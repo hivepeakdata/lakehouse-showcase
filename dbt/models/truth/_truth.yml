@@ -7,185 +7,202 @@ sources:
     only by lhs-reconcile; enabled only under the reconcile targets (D7).
   schema: lhs_truth
   tables:
-  - name: merchants
-    data_tests:
-    - matches_truth:
-        name: truth_merchants_versions
-        arguments:
-          silver: ref('merchants_versions')
-          key: [id]
-          landed: ref('transactions_versions')
-          window_days: 5
-          allowed:
-            name: [case]
-    - matches_truth:
-        name: truth_merchants_current
-        arguments:
-          silver: ref('merchants')
-          key: [id]
-          current: true
-          landed: ref('transactions_versions')
-          window_days: 5
-          allowed:
-            name: [case]
-    - truth_residuals_at_most:
-        name: truth_merchants_name_case_residuals
-        arguments:
-          silver: ref('merchants_versions')
-          key: [id]
-          column: name
-          kind: case
-          max_share: 0.012
-  - name: business_entities
-    data_tests:
-    - matches_truth:
-        name: truth_business_entities_versions
-        arguments:
-          silver: ref('business_entities_versions')
-          key: [id]
-          landed: ref('transactions_versions')
-          window_days: 5
-    - matches_truth:
-        name: truth_business_entities_current
-        arguments:
-          silver: ref('business_entities')
-          key: [id]
-          current: true
-          landed: ref('transactions_versions')
-          window_days: 5
-  - name: accounts
-    data_tests:
-    - matches_truth:
-        name: truth_accounts_versions
-        arguments:
-          silver: ref('accounts_versions')
-          key: [id, updated_at]
-          landed: ref('transactions_versions')
-          window_days: 5
-    - matches_truth:
-        name: truth_accounts_current
-        arguments:
-          silver: ref('accounts')
-          key: [id]
-          current: true
-          landed: ref('transactions_versions')
-          window_days: 5
-  - name: users
-    data_tests:
-    - matches_truth:
-        name: truth_users_versions
-        arguments:
-          silver: ref('users_versions')
-          key: [id, updated_at]
-          landed: ref('transactions_versions')
-          window_days: 5
-          allowed:
-            email: ['null']
-    - matches_truth:
-        name: truth_users_current
-        arguments:
-          silver: ref('users')
-          key: [id]
-          current: true
-          landed: ref('transactions_versions')
-          window_days: 5
-          allowed:
-            email: ['null']
-    - truth_residuals_at_most:
-        name: truth_users_email_null_residuals
-        arguments:
-          silver: ref('users_versions')
-          key: [id, updated_at]
-          column: email
-          kind: 'null'
-          max_share: 0.001
-  - name: account_user_memberships
-    data_tests:
-    - matches_truth:
-        name: truth_account_user_memberships_versions
-        arguments:
-          silver: ref('account_user_memberships_versions')
-          key: [id, updated_at]
-          landed: ref('transactions_versions')
-          window_days: 5
-    - matches_truth:
-        name: truth_account_user_memberships_current
-        arguments:
-          silver: ref('account_user_memberships')
-          key: [id]
-          current: true
-          landed: ref('transactions_versions')
-          window_days: 5
-  - name: budgets
-    data_tests:
-    - matches_truth:
-        name: truth_budgets_versions
-        arguments:
-          silver: ref('budgets_versions')
-          key: [id, updated_at]
-          landed: ref('transactions_versions')
-          window_days: 5
-    - matches_truth:
-        name: truth_budgets_current
-        arguments:
-          silver: ref('budgets')
-          key: [id]
-          current: true
-          landed: ref('transactions_versions')
-          window_days: 5
-  - name: cards
-    data_tests:
-    - matches_truth:
-        name: truth_cards_versions
-        arguments:
-          silver: ref('cards_versions')
-          key: [id, updated_at]
-          landed: ref('transactions_versions')
-          window_days: 5
-    - matches_truth:
-        name: truth_cards_current
-        arguments:
-          silver: ref('cards')
-          key: [id]
-          current: true
-          landed: ref('transactions_versions')
-          window_days: 5
-  - name: transactions
-    data_tests:
-    - matches_truth:
-        name: truth_transactions_versions
-        arguments:
-          silver: ref('transactions_versions')
-          key: [id, updated_at]
-          landed: ref('transactions_versions')
-          window_days: 5
-          allowed:
-            merchant_id: ['null']
-            merchant_name: ['null', case]
-    - matches_truth:
-        name: truth_transactions_current
-        arguments:
-          silver: ref('transactions')
-          key: [id]
-          current: true
-          landed: ref('transactions_versions')
-          window_days: 5
-          allowed:
-            merchant_id: ['null']
-            merchant_name: ['null', case]
-    - truth_residuals_at_most:
-        name: truth_transactions_merchant_id_null_residuals
-        arguments:
-          silver: ref('transactions_versions')
-          key: [id, updated_at]
-          column: merchant_id
-          kind: 'null'
-          max_share: 0.003
-    - truth_residuals_at_most:
-        name: truth_transactions_merchant_name_null_residuals
-        arguments:
-          silver: ref('transactions_versions')
-          key: [id, updated_at]
-          column: merchant_name
-          kind: 'null'
-          max_share: 0.003
+  - {name: merchants}
+  - {name: business_entities}
+  - {name: accounts}
+  - {name: users}
+  - {name: account_user_memberships}
+  - {name: budgets}
+  - {name: cards}
+  - {name: transactions}
+models:
+- name: truth_merchants
+  description: Truth merchants up to the last landing day, copied once per reconcile
+  data_tests:
+  - matches_truth:
+      name: truth_merchants_versions
+      arguments:
+        silver: ref('merchants_versions')
+        key: [id]
+        landed: ref('transactions_versions')
+        window_days: 5
+        allowed:
+          name: [case]
+  - matches_truth:
+      name: truth_merchants_current
+      arguments:
+        silver: ref('merchants')
+        key: [id]
+        current: true
+        landed: ref('transactions_versions')
+        window_days: 5
+        allowed:
+          name: [case]
+  - truth_residuals_at_most:
+      name: truth_merchants_name_case_residuals
+      arguments:
+        silver: ref('merchants_versions')
+        key: [id]
+        column: name
+        kind: case
+        max_share: 0.012
+- name: truth_business_entities
+  description: Truth business_entities up to the last landing day, copied once per reconcile
+  data_tests:
+  - matches_truth:
+      name: truth_business_entities_versions
+      arguments:
+        silver: ref('business_entities_versions')
+        key: [id]
+        landed: ref('transactions_versions')
+        window_days: 5
+  - matches_truth:
+      name: truth_business_entities_current
+      arguments:
+        silver: ref('business_entities')
+        key: [id]
+        current: true
+        landed: ref('transactions_versions')
+        window_days: 5
+- name: truth_accounts
+  description: Truth accounts up to the last landing day, copied once per reconcile
+  data_tests:
+  - matches_truth:
+      name: truth_accounts_versions
+      arguments:
+        silver: ref('accounts_versions')
+        key: [id, updated_at]
+        landed: ref('transactions_versions')
+        window_days: 5
+  - matches_truth:
+      name: truth_accounts_current
+      arguments:
+        silver: ref('accounts')
+        key: [id]
+        current: true
+        landed: ref('transactions_versions')
+        window_days: 5
+- name: truth_users
+  description: Truth users up to the last landing day, copied once per reconcile
+  data_tests:
+  - matches_truth:
+      name: truth_users_versions
+      arguments:
+        silver: ref('users_versions')
+        key: [id, updated_at]
+        landed: ref('transactions_versions')
+        window_days: 5
+        allowed:
+          email: ['null']
+  - matches_truth:
+      name: truth_users_current
+      arguments:
+        silver: ref('users')
+        key: [id]
+        current: true
+        landed: ref('transactions_versions')
+        window_days: 5
+        allowed:
+          email: ['null']
+  - truth_residuals_at_most:
+      name: truth_users_email_null_residuals
+      arguments:
+        silver: ref('users_versions')
+        key: [id, updated_at]
+        column: email
+        kind: 'null'
+        max_share: 0.001
+- name: truth_account_user_memberships
+  description: Truth account_user_memberships up to the last landing day, copied once per reconcile
+  data_tests:
+  - matches_truth:
+      name: truth_account_user_memberships_versions
+      arguments:
+        silver: ref('account_user_memberships_versions')
+        key: [id, updated_at]
+        landed: ref('transactions_versions')
+        window_days: 5
+  - matches_truth:
+      name: truth_account_user_memberships_current
+      arguments:
+        silver: ref('account_user_memberships')
+        key: [id]
+        current: true
+        landed: ref('transactions_versions')
+        window_days: 5
+- name: truth_budgets
+  description: Truth budgets up to the last landing day, copied once per reconcile
+  data_tests:
+  - matches_truth:
+      name: truth_budgets_versions
+      arguments:
+        silver: ref('budgets_versions')
+        key: [id, updated_at]
+        landed: ref('transactions_versions')
+        window_days: 5
+  - matches_truth:
+      name: truth_budgets_current
+      arguments:
+        silver: ref('budgets')
+        key: [id]
+        current: true
+        landed: ref('transactions_versions')
+        window_days: 5
+- name: truth_cards
+  description: Truth cards up to the last landing day, copied once per reconcile
+  data_tests:
+  - matches_truth:
+      name: truth_cards_versions
+      arguments:
+        silver: ref('cards_versions')
+        key: [id, updated_at]
+        landed: ref('transactions_versions')
+        window_days: 5
+  - matches_truth:
+      name: truth_cards_current
+      arguments:
+        silver: ref('cards')
+        key: [id]
+        current: true
+        landed: ref('transactions_versions')
+        window_days: 5
+- name: truth_transactions
+  description: Truth transactions up to the last landing day, copied once per reconcile
+  data_tests:
+  - matches_truth:
+      name: truth_transactions_versions
+      arguments:
+        silver: ref('transactions_versions')
+        key: [id, updated_at]
+        landed: ref('transactions_versions')
+        window_days: 5
+        allowed:
+          merchant_id: ['null']
+          merchant_name: ['null', case]
+  - matches_truth:
+      name: truth_transactions_current
+      arguments:
+        silver: ref('transactions')
+        key: [id]
+        current: true
+        landed: ref('transactions_versions')
+        window_days: 5
+        allowed:
+          merchant_id: ['null']
+          merchant_name: ['null', case]
+  - truth_residuals_at_most:
+      name: truth_transactions_merchant_id_null_residuals
+      arguments:
+        silver: ref('transactions_versions')
+        key: [id, updated_at]
+        column: merchant_id
+        kind: 'null'
+        max_share: 0.003
+  - truth_residuals_at_most:
+      name: truth_transactions_merchant_name_null_residuals
+      arguments:
+        silver: ref('transactions_versions')
+        key: [id, updated_at]
+        column: merchant_name
+        kind: 'null'
+        max_share: 0.003

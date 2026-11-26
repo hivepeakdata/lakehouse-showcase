@@ -468,7 +468,7 @@ shellcheck, dbt run through `uv run --project dbt`), with four subcommands:
 |---|---|---|
 | `day D` | `dbt build` of the pipeline models and their tests (truth tests excluded) for landing day D | `lhs-dbt` |
 | `backfill` | `dbt build --full-refresh` | `lhs-dbt` |
-| `reconcile` | `dbt test --select tag:truth --target reconcile --no-populate-cache` (slice 4) | `lhs-reconcile` |
+| `reconcile` | `dbt test --select tag:truth --target reconcile --no-populate-cache` (slice 4); since ADR 0024, `dbt build`: each truth table is copied once, then the tests read the copies | `lhs-reconcile` |
 | `maintain` | `dbt run-operation maintain` (D6) | `lhs-dbt` |
 
 - **Bounds for `day D`:** each model reads landing days from **min(W+1, D) to D**, where W is

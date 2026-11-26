@@ -67,3 +67,12 @@
         {{ exceptions.raise_compiler_error('unknown residual kind ' ~ kind) }}
     {%- endif -%}
 {%- endmacro %}
+
+{#- One reconcile's copy of a truth table (ADR 0024): its rows up to the last landing day, read
+    once. Truth's partition projection makes every full-history scan LIST each projected day,
+    empty or not, so the tests read this copy instead of the source. -#}
+{% macro truth_snapshot(table) -%}
+select *
+from {{ source('truth', table) }}
+where dt <= cast({{ truth_as_of(ref('transactions_versions')) }} as varchar)
+{%- endmacro %}
