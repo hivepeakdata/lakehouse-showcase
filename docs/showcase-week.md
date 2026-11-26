@@ -51,7 +51,7 @@ first of the month falls in the week, so `lhs-bronze-maintenance` doesn't run (b
 - **The Sunday maintenance ran** on the run that took 11-22, after the marker, with every data
   guard OK. Bronze maintenance correctly didn't run (no 1st of the month).
 - **Cost:** $3.38 gross for 11-18 to 11-24 (11-24 still partial in Cost Explorer), about $0.48 a
-  day, 84% of it S3 requests from a source still unknown. The account's promotional credits net
+  day, 84% of it S3 LIST requests from `reconcile`'s truth queries (found after the week). The account's promotional credits net
   all of it to $0. Within the $25 budget at 14%. Detail in the design doc's Cost section.
 
 ## Hiccups
@@ -141,3 +141,12 @@ Retries, failures, alerts and dropped ticks, from the event log and the emails.
   reported rows and checksum unchanged (D6). Bronze maintenance stayed skipped (monthly).
   Gross costs: 11-22 $0.476 (final), 11-23 $0.484 (estimated, partial); S3 still about $0.40
   a day, maintenance included, so it doesn't explain the requests either.
+- **Found after the week: the S3 requests are `reconcile`'s (corrects the note above).** S3
+  server access logs, turned on 2026-11-24 22:53 UTC (one apply, the owner's OK: 11 added),
+  show 11-25's truth bucket with 82,915 LISTs, all by `lhs-reconcile` through Athena
+  (`AWS_ATHENA` user agent) between 03:25 and 03:27, the `reconcile` step. The truth tables use
+  partition projection on `dt` from 2020-01-01 to NOW, so every full-history query lists all
+  2,521 projected days of a table, empty or not; 20,166 distinct prefixes, each listed 3-6
+  times. The other buckets together had under 140 LISTs. The 11-21 reasoning was wrong: the
+  failed run stopped at `dbt_day` and never reached `reconcile`, so that day had one
+  reconcile like any other. Fix options are in the design doc's "As built: slice 5".

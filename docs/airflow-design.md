@@ -487,7 +487,7 @@ partial when read on 11-24 22:44 UTC).
 
 | Item | Estimated per day | Measured per day | Measured, the week | Why it differs |
 |---|---|---|---|---|
-| S3 | $0.005 | $0.404 | $2.83 | About 77,000 Tier-1 requests ($0.38) and 45,000 Tier-2 a day, nearly the same every day. Not the chain's own writes (about 770 objects a day), and they don't scale with the day runs: 11-21's extra half run doubled Glue but moved S3 by $0.003. Source unknown; finding it needs S3 request metrics or CloudTrail data events |
+| S3 | $0.005 | $0.404 | $2.83 | About 77,000 Tier-1 requests ($0.38) and 45,000 Tier-2 a day, nearly the same every day. **`reconcile`'s Athena reads of the truth tables** (found after the week with S3 access logs): partition projection on `dt` from 2020-01-01 to NOW makes every full-history truth query LIST each projected day of the table, empty or not, about 2,520 a table; the truth tests read the eight tables about 33 times in all, so ~83,000 LISTs in two minutes. It grows with the days simulated, not the scale, which is why the estimate missed it. 11-21's failed run didn't reach `reconcile`, so S3 didn't move that day |
 | MWAA Serverless | $0.031 | $0.032 | $0.22 | As estimated; $0.036-0.038 on 11-21 (the extra run) and 11-23 (`dbt_maintain`) |
 | Glue | $0.03 | $0.020 | $0.14 | Under the $0.44/DPU-hour upper bound; $0.033 on 11-21 (two bronze runs) |
 | Athena | $0.02 | $0.015 | $0.10 | $0.019 on 11-23, so weekly maintenance is about $0.005 of Athena |
@@ -500,7 +500,8 @@ partial when read on 11-24 22:44 UTC).
 
 What the owner can quote, as measured: the lakehouse ran unattended for a week for about $3.40
 gross (14% of the budget), and everything that does the work (Airflow, Glue, Athena, Fargate)
-came to about $0.07 a day; the rest is S3 request charges whose source is still to be traced.
+came to about $0.07 a day; the other $0.40 is S3 LIST requests from reconciliation's partition
+projection over six years of daily truth partitions, a design cost with known fixes.
 
 ## Build slices
 
@@ -950,9 +951,16 @@ and every manual look are in [docs/showcase-week.md](showcase-week.md).
   not changed during the week.
 - **The schedule's ticks fall at 13 minutes past,** phased from the workflow's update, not on
   the hour. Harmless for one day per day; days complete at about 03:30 UTC.
-- **S3 requests are 84% of the cost and 80 times the estimate,** from a steady source that
-  isn't the chain's own work. Tracing it (S3 request metrics or CloudTrail data events, a
-  Terraform change) is the open item for after the week.
+- **S3 requests are 84% of the cost and 80 times the estimate,** and they are `reconcile`'s.
+  S3 server access logs (`terraform/lakehouse/s3_access_logs.tf`, applied 2026-11-24 after the
+  week) show 11-25's 82,915 truth-bucket LISTs all from `lhs-reconcile` via Athena, between
+  03:25 and 03:27 UTC: 20,166 distinct `dt=` prefixes (8 tables × 2,521 days, 2020-01-01 to
+  11-25), each listed 3-6 times. Partition projection enumerates every day in its range, and
+  only 9,479 of those prefixes hold data (`merchants`: 1 of 2,521). An earlier note in the
+  hiccup log called the source "not the chain's work"; that was wrong (11-21's failed run never
+  reached `reconcile`). Fixes, none applied: monthly truth partitions (about 30 times fewer
+  LISTs, changes ADR 0011's layout), registered partitions instead of projection (about half),
+  or reading each truth table once per reconcile (about a quarter).
 - **Step times held steady:** day runs 16 min 14 s to 17 min 13 s, 23 min 27 s with Sunday's
   `dbt_maintain`; no-op runs about a minute.
 
