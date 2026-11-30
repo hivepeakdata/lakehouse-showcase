@@ -69,8 +69,8 @@
 {%- endmacro %}
 
 {#- One reconcile's copy of a truth table (ADR 0024): its rows up to the last landing day, read
-    once. Truth's partition projection makes every full-history scan LIST each projected day,
-    empty or not, so the tests read this copy instead of the source. -#}
+    once. Every full-history scan of the source lists each of its partitions' prefixes (ADR
+    0025), so the tests read this copy instead of the source. -#}
 {% macro truth_snapshot(table) -%}
 select *
 from {{ source('truth', table) }}

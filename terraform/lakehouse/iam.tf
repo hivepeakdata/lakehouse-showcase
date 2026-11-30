@@ -105,10 +105,31 @@ data "aws_iam_policy_document" "simulator_writer" {
   }
 }
 
+# ADR 0025: register the truth tables' partitions after each upload (scripts/truth_partitions.py).
+# Create only: no update or delete, and nothing outside lhs_truth's tables.
+data "aws_iam_policy_document" "simulator_writer_partitions" {
+  statement {
+    sid     = "RegisterTruthPartitions"
+    effect  = "Allow"
+    actions = ["glue:GetTable", "glue:BatchCreatePartition"]
+    resources = [
+      local.glue_catalog_arn,
+      aws_glue_catalog_database.truth.arn,
+      "${local.glue_table_arn}/${local.truth_db}/*",
+    ]
+  }
+}
+
 resource "aws_iam_role_policy" "simulator_writer" {
   name   = "simulator-writer"
   role   = aws_iam_role.simulator_writer.id
   policy = data.aws_iam_policy_document.simulator_writer.json
+}
+
+resource "aws_iam_role_policy" "simulator_writer_partitions" {
+  name   = "simulator-writer-partitions"
+  role   = aws_iam_role.simulator_writer.id
+  policy = data.aws_iam_policy_document.simulator_writer_partitions.json
 }
 
 # --- lhs-bronze (bronze design D7) -------------------------------------------------------------

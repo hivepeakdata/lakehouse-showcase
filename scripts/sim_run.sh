@@ -3,8 +3,11 @@
 #
 #   scripts/sim_run.sh backfill [sim backfill options, e.g. --scale 0.1 --as-of 2026-11-01]
 #   scripts/sim_run.sh day 2026-11-02
+#   scripts/sim_run.sh register    register every truth partition in S3 in Glue (no simulator run:
+#                                  once for a history uploaded before ADR 0025)
 #
-# Order: (day only) pull state, run the simulator, sync landing, sync truth, push state last.
+# Order: (day only) pull state, run the simulator, sync landing, sync truth, register truth's new
+# partitions in Glue (ADR 0025), push state last.
 # If anything fails before the push, S3 still holds the previous state and a rerun repeats the
 # same work. One run at a time: two concurrent runs would race on state.
 #
@@ -28,6 +31,7 @@ PRODUCT="expense_product"
 usage() {
   echo "usage: $0 backfill [sim backfill options...]" >&2
   echo "       $0 day YYYY-MM-DD" >&2
+  echo "       $0 register" >&2
   exit 2
 }
 
@@ -36,6 +40,12 @@ mode="$1"
 shift
 
 sim() { uv run --project "$ROOT/simulator" sim "$@"; }
+
+# Register truth's dt= folders that are in S3 as Glue partitions (all, or one day's with --day).
+register_truth() {
+  uv run --project "$ROOT/simulator" python "$ROOT/scripts/truth_partitions.py" \
+    --account "$account_id" "$@"
+}
 
 # Bucket names are lhs-<account id>-<zone> (ADR 0010); the account id comes from the credentials,
 # so nothing account-specific is stored in git.
@@ -69,6 +79,7 @@ case "$mode" in
     sim backfill --out "$OUT" --truth "$TRUTH" "$@"
     aws s3 sync "$OUT/landing/$PRODUCT" "$landing" --delete --only-show-errors
     aws s3 sync "$TRUTH/$PRODUCT" "$truth" --delete --only-show-errors
+    register_truth
     aws s3 sync "$OUT/state/$PRODUCT" "$state" --delete --only-show-errors
     ;;
   day)
@@ -82,7 +93,12 @@ case "$mode" in
     sim day --date "$day" --out "$OUT" --truth "$TRUTH"
     sync_day "$OUT/landing" "$landing" "$day"
     sync_day "$TRUTH" "$truth" "$day"
+    register_truth --day "$day"
     aws s3 sync "$OUT/state/$PRODUCT" "$state" --delete --only-show-errors
+    ;;
+  register)
+    [[ $# -eq 0 ]] || usage
+    register_truth
     ;;
   *)
     usage

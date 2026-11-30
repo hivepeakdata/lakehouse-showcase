@@ -107,11 +107,12 @@ resource "aws_glue_catalog_database" "truth_copies" {
 }
 
 # --- Truth tables ------------------------------------------------------------------------------
-# Partition projection on dt: Athena computes the partition paths from the table properties, so
-# no crawler or MSCK REPAIR is needed and a day is queryable as soon as it is uploaded. `dt` is a
-# string key with a `date` projection, the pattern AWS documents: the projection type only tells
-# Athena how to build paths. Filter with the same format (`dt >= '2026-11-01'`), not a DATE
-# literal. The range starts at the spec's first day.
+# Partitioned on dt (a yyyy-MM-dd string; filter with the same format, `dt >= '2026-11-01'`).
+# The partitions are registered in Glue by scripts/sim_run.sh after each truth upload (ADR 0025),
+# not projected: projection made Athena list every day since the spec's first day, empty or not,
+# on every full-history read (~2,520 prefixes a table, under half with data). Partitions are
+# catalog data, not Terraform resources: an update here keeps them, a rebuild starts without
+# them and the backfill's upload registers them again.
 
 resource "aws_glue_catalog_table" "truth" {
   for_each = local.truth_tables
@@ -122,13 +123,8 @@ resource "aws_glue_catalog_table" "truth" {
   table_type    = "EXTERNAL_TABLE"
 
   parameters = {
-    EXTERNAL                    = "TRUE"
-    classification              = "parquet"
-    "projection.enabled"        = "true"
-    "projection.dt.type"        = "date"
-    "projection.dt.format"      = "yyyy-MM-dd"
-    "projection.dt.range"       = "${local.spec.defaults.start_date},NOW"
-    "storage.location.template" = "${local.truth_root}/${each.key}/dt=$${dt}/"
+    EXTERNAL       = "TRUE"
+    classification = "parquet"
   }
 
   partition_keys {

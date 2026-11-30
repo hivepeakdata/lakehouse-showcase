@@ -1,7 +1,8 @@
 # ADR 0017: Reconciliation reads truth through a test-only role and dbt target
 
 - Status: Accepted (extends ADR 0010, decisions 3 and 4); decisions 2 and 3 amended by ADR 0024
-  (lhs-reconcile writes its own truth copies; reconcile runs `dbt build --select tag:truth`)
+  (lhs-reconcile writes its own truth copies; reconcile runs `dbt build --select tag:truth`);
+  decision 1's partition projection replaced by registered partitions (ADR 0025)
 - Date: 2026-11-14
 
 ## Context
