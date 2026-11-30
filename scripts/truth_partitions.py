@@ -29,10 +29,11 @@ DT = re.compile(r"dt=(\d{4}-\d{2}-\d{2})/$")
 
 
 def aws(*args: str) -> Any:
-    out = subprocess.run(
-        ["aws", *args, "--output", "json"], check=True, capture_output=True, text=True
-    ).stdout
-    return json.loads(out) if out.strip() else {}
+    cmd = ["aws", *args, "--output", "json"]
+    done = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if done.returncode != 0:
+        sys.exit(f"truth_partitions: aws {' '.join(args[:2])}: {done.stderr.strip()}")
+    return json.loads(done.stdout) if done.stdout.strip() else {}
 
 
 def tables(bucket: str) -> list[str]:
