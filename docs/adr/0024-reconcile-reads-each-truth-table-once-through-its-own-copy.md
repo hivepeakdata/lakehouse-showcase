@@ -64,16 +64,22 @@ it.
 
 ## Consequences
 
-- Expected about 60% fewer LISTs per reconcile: one scan per table instead of 2 to 4. Empty
-  prefixes are still listed about twice by the single scan. To be measured with the access logs.
+- **Measured: 59% fewer LISTs, and the daily cost halved.** S3 access logs, truth bucket: 82,915
+  LISTs and 29,850 GETs on 11-25 (before); 34,657, 34,124 and 33,914 LISTs and about 13,000 GETs
+  on 11-27 to 11-29, the first three scheduled runs on the new image (pinned 2026-11-26 17:00
+  UTC). Cost Explorer, gross: S3 from $0.403 to $0.175 a day, the whole account from about $0.47
+  to $0.24; Athena unchanged at $0.014. The remaining LISTs are the single scan per table, which
+  still lists each empty projected day about twice; Glue-registered partitions (above) would
+  remove most of them.
 - `lhs-reconcile` is no longer read-only. The boundary that matters (the pipeline can't read the
   answer) is unchanged: `lhs-dbt` has no grant on the truth bucket, the copy databases or
   `lhs-reconcile`'s results.
 - A reconcile writes the copies (about 1.7 M transactions rows at scale 0.1) and replaces them
   the next run; storage is a fraction of a cent a month. A failed run can leave files behind,
   which the lifecycle rule removes within a week.
-- Measured on the first run (2026-11-26, from a laptop): 8 copies and 20 tests in 61 s, all
-  passing; the ECS step took about 2.5 minutes before.
+- dbt's own time for reconcile is about 60 s (copies and tests); the ECS step still takes about
+  2.5 minutes (143-156 s on 11-26 to 11-30, as before), because Fargate start-up and dbt's
+  start-up dominate it. The change saves requests, not wall-clock time.
 - The per-test scope is unchanged: the same 20 tests with the same names and assertions, run
   after their table's copy. A copy that fails to build skips its table's tests, and the run
   fails.

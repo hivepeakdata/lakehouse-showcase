@@ -960,7 +960,9 @@ and every manual look are in [docs/showcase-week.md](showcase-week.md).
   hiccup log called the source "not the chain's work"; that was wrong (11-21's failed run never
   reached `reconcile`). Fixes, none applied: monthly truth partitions (about 30 times fewer
   LISTs, changes ADR 0011's layout), registered partitions instead of projection (about half),
-  or reading each truth table once per reconcile (about a quarter).
+  or reading each truth table once per reconcile (about a quarter). **Applied 2026-11-26 as
+  ADR 0024** (each reconcile copies each truth table once): truth LISTs fell from 82,915 to
+  about 34,000 a day and the daily cost from about $0.47 to $0.24 gross (11-27 to 11-29).
 - **Step times held steady:** day runs 16 min 14 s to 17 min 13 s, 23 min 27 s with Sunday's
   `dbt_maintain`; no-op runs about a minute.
 
