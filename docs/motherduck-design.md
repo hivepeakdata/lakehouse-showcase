@@ -1,6 +1,8 @@
 # MotherDuck design (querying silver and gold from MotherDuck and DuckDB)
 
-Status: proposed (2026-11-30), waiting for the owner's review. Nothing here is built.
+Status: decided (2026-11-30): the owner accepted every recommendation below, D6's
+sub-decision included (the cross-engine check is run by hand). Recorded in ADRs 0026-0027.
+D1 holds only if slice 1's gate passes. Nothing here is built yet.
 Depends on: [silver and gold design](silver-gold-design.md) (complete: silver and gold are
 Iceberg v2 tables in the Glue catalog, never views), [S3 landing design](s3-landing-design.md)
 (D5, the region), ADR 0009 (Identity Center for people, roles for workloads, no IAM users or
@@ -380,14 +382,16 @@ before the Airflow slice 5 session's cost fix is finished in that stack.
 | 3 | **The showcase.** Three showcase queries over gold (`motherduck/queries/`), screenshots, measured cost per query on both engines, the Cost section's "as measured" table; README and runbook updates; a teardown drill | Costs come from MotherDuck's usage page and Athena's `DataScannedInBytes`, not estimates; after `destroy` and a rebuild (or, if the owner prefers not to rebuild, after recreating only the role), `setup.sql` is not needed again and one secret refresh makes the `lhs` database work, and the check passes again; the README describes querying from MotherDuck and DuckDB |
 | 4 (optional, D2 E) | A scheduled cross-engine check: an ECS task under `lhs-motherduck` after `reconcile` (or weekly), its MotherDuck token in SSM | Only if the owner asks for it: the check runs unattended in `lhs_daily`, fails the run (or alerts) on a difference, and costs are recorded |
 
-## Proposed ADRs (drafted only after the owner accepts)
+## ADRs
 
-- **0026: Query engines read silver and gold through the Glue Iceberg REST catalog, each with its
-  own read-only role** (D1, D3): the catalog is the contract; one role per engine with a shared
-  read policy; IAM only, Lake Formation deferred to phase 3.
-- **0027: MotherDuck holds only short-lived session credentials** (D2): no IAM user or access
-  key; secrets refreshed from the owner's SSO session; the hourly refresh is the accepted cost;
-  OAuth through AWS Sign-In as the path to revisit. No ADR 0009 exception.
+- [0026](adr/0026-query-engines-read-through-the-glue-iceberg-rest-catalog-with-their-own-roles.md):
+  query engines read silver and gold through the Glue Iceberg REST catalog, each with its own
+  read-only role (D1, D3, D6's check): the catalog is the contract; one role per engine with a
+  shared read policy; IAM only, Lake Formation deferred to phase 3.
+- [0027](adr/0027-motherduck-holds-only-short-lived-session-credentials.md): MotherDuck holds
+  only short-lived session credentials (D2, D5's tokens): no IAM user or access key; secrets
+  refreshed from the owner's SSO session; the hourly refresh is the accepted cost; OAuth through
+  AWS Sign-In as the path to revisit. No ADR 0009 exception.
 
 ## Out of scope for this phase
 
@@ -399,6 +403,9 @@ before the Airflow slice 5 session's cost fix is finished in that stack.
 - A scheduled cross-engine check (slice 4), unless the owner asks.
 
 ## Decisions for the owner
+
+All accepted as recommended by the owner on 2026-11-30 (ADRs 0026-0027), with D6's check run by
+hand.
 
 1. **Before signing up:** create the MotherDuck organization in **AWS US West (Oregon),
    us-west-2**. The region can't be changed afterwards (D4). The Lite plan is enough; the 7-day

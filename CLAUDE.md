@@ -31,6 +31,8 @@ docs/
   silver-gold-design.md  design and build slices for dbt silver and gold on Athena (complete)
   airflow-design.md      design and build slices for orchestration on MWAA Serverless (complete)
   showcase-week.md       the unattended week's hiccup log (Airflow slice 5)
+  motherduck-design.md   design and build slices for querying silver and gold from MotherDuck
+                         and DuckDB (decided, not built; ADRs 0026-0027)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
                          watching and stopping the showcase)
   adr/                   architecture decision records

@@ -12,7 +12,7 @@ An end-to-end lakehouse on AWS built around a simulated expense-management produ
    partition per landing day. [Design](docs/bronze-design.md)
 4. **Silver/Gold**: dbt models build cleaned, conformed and reporting tables, also in Iceberg
 5. **Query anywhere**: Snowflake, Databricks and MotherDuck read the same Iceberg tables.
-   [MotherDuck design](docs/motherduck-design.md) (proposed)
+   [MotherDuck design](docs/motherduck-design.md)
 6. **Orchestration and infra**: Airflow on MWAA Serverless, each step an ECS Fargate task or Glue
    job under its own role, and Terraform. [Design](docs/airflow-design.md)
 
