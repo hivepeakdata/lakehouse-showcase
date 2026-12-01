@@ -75,3 +75,8 @@ output "alerts_topic_arn" {
   description = "SNS topic of the pipeline alerts."
   value       = aws_sns_topic.alerts.arn
 }
+
+output "motherduck_role_arn" {
+  description = "Role the lhs-motherduck CLI profile assumes (MotherDuck and DuckDB read silver and gold, ADR 0027)."
+  value       = aws_iam_role.motherduck.arn
+}

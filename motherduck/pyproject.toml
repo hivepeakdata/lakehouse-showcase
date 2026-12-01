@@ -1,0 +1,28 @@
+[project]
+name = "lhs-motherduck"
+version = "0.1.0"
+description = "Query silver and gold from MotherDuck and DuckDB (docs/motherduck-design.md)"
+requires-python = ">=3.11"
+# Pinned to the newest client MotherDuck supports (D5): persisted Iceberg catalogs need 1.5.2+,
+# and MotherDuck refuses clients newer than its supported range (1.5.6 on 2026-11-30).
+dependencies = ["duckdb==1.5.6"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[tool.ruff]
+line-length = 100
+
+[project.scripts]
+md = "lhs_md.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lhs_md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
