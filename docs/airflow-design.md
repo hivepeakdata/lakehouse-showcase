@@ -963,6 +963,8 @@ and every manual look are in [docs/showcase-week.md](showcase-week.md).
   or reading each truth table once per reconcile (about a quarter). **Applied 2026-11-26 as
   ADR 0024** (each reconcile copies each truth table once): truth LISTs fell from 82,915 to
   about 34,000 a day and the daily cost from about $0.47 to $0.24 gross (11-27 to 11-29).
+  **Then ADR 0025** (registered partitions, deployed 2026-11-30): 9,819 truth LISTs on 12-01,
+  and about $0.13 a day gross (Cost Explorer's estimate).
 - **Step times held steady:** day runs 16 min 14 s to 17 min 13 s, 23 min 27 s with Sunday's
   `dbt_maintain`; no-op runs about a minute.
 

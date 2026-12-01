@@ -54,9 +54,15 @@ daily cost was worth a moderate change.
 
 ## Consequences
 
-- Expected: truth LISTs from about 34,000 to about 10,000 a day (one per real partition per
-  scan), S3 from about $0.175 to about $0.05, the whole account from about $0.24 to about $0.12 a
-  day gross. To be measured with the S3 access logs.
+- **Measured: 71% fewer LISTs, and the daily cost roughly halved again.** S3 access logs, truth
+  bucket: 34,355 LISTs on 11-30 (the last run on projection); 9,504 for a manual reconcile after
+  registering the history (one per registered partition), then 9,819 LISTs and 9,604 GETs on
+  12-01, the first scheduled run on the new image. Expected about 10,000. Cost Explorer, gross
+  (estimated, read at 22:00 UTC on 12-01, after the day's runs): S3 from $0.175 to $0.065 a day,
+  the whole account from about $0.24 to $0.13 (11-30 cost $0.36, from the deploy and the
+  one-off registration). Expected about $0.05 and $0.12.
+- The 12-01 run registered its own day: `transactions`' `dt=2026-11-30` partition was created
+  at 03:16 UTC by the upload step, and reconcile passed (134 s, as before).
 - A day is queryable once registered, not the moment it is uploaded. Registration is part of the
   upload step, which always finishes before `reconcile`.
 - A missed registration fails loudly: silver's rows for an unregistered day have no match in
