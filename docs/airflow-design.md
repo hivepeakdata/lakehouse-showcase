@@ -953,8 +953,8 @@ and every manual look are in [docs/showcase-week.md](showcase-week.md).
   the hour. Harmless for one day per day; days complete at about 03:30 UTC.
 - **S3 requests are 84% of the cost and 80 times the estimate,** and they are `reconcile`'s.
   S3 server access logs (`terraform/lakehouse/s3_access_logs.tf`, applied 2026-11-24 after the
-  week) show 11-25's 82,915 truth-bucket LISTs all from `lhs-reconcile` via Athena, between
-  03:25 and 03:27 UTC: 20,166 distinct `dt=` prefixes (8 tables × 2,521 days, 2020-01-01 to
+  week, kept since as the cost evidence: ADR 0028) show 11-25's 82,915 truth-bucket LISTs all
+  from `lhs-reconcile` via Athena, between 03:25 and 03:27 UTC: 20,166 distinct `dt=` prefixes (8 tables × 2,521 days, 2020-01-01 to
   11-25), each listed 3-6 times. Partition projection enumerates every day in its range, and
   only 9,479 of those prefixes hold data (`merchants`: 1 of 2,521). An earlier note in the
   hiccup log called the source "not the chain's work"; that was wrong (11-21's failed run never

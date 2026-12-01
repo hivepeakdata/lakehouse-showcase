@@ -1,11 +1,11 @@
-# S3 server access logs for every zone bucket, to trace request charges. The showcase week
-# (docs/showcase-week.md) measured ~76,000 ListBucket requests a day, steady whether or not the
-# chain ran, and Cost Explorer can't say which bucket or caller. Access logs can: each line names
+# S3 server access logs for every zone bucket, kept as the evidence for request charges
+# (ADR 0028). The showcase week (docs/showcase-week.md) measured ~76,000 ListBucket requests a
+# day, and Cost Explorer can't say which bucket or caller. Access logs can: each line names
 # the bucket, the requester's ARN, the operation, the key or prefix and the user agent.
 #
 # Why access logs and not CloudTrail data events: log delivery is free (only storage bills, a few
 # MB a day here), while data events at this volume cost about $0.12 a day and need a trail and
-# its bucket. CloudTrail is the fallback if the requester column turns out unclear.
+# its bucket.
 #
 # The logs go to their own bucket, outside local.zones: a bucket can't usefully log to itself
 # (every delivery would be logged again), and this one isn't a data zone. Same name pattern

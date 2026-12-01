@@ -19,7 +19,8 @@ terraform/        AWS infrastructure (S3 landing and bronze complete; silver/gol
   org/                   management account: member account, Identity Center, SCPs, CloudTrail,
                          budget. Never destroyed.
   lakehouse/             member account: buckets, workload roles, Glue databases, bronze jobs,
-                         Athena workgroups, truth tables. Destroyed after demos.
+                         Athena workgroups, truth tables, S3 access logs (ADR 0028).
+                         Destroyed after demos.
 scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011), registering truth's
                   partitions in Glue with truth_partitions.py (ADR 0025); dbt_run.sh (D9);
                   image_push.sh: build and push the ECS task image (ADR 0022)
