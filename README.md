@@ -128,7 +128,15 @@ region = us-west-2
 role_arn = arn:aws:iam::<showcase_account_id>:role/lhs-reconcile
 source_profile = lhs-showcase-admin
 region = us-west-2
+
+[profile lhs-motherduck]
+role_arn = arn:aws:iam::<showcase_account_id>:role/lhs-motherduck
+source_profile = lhs-showcase-admin
+region = us-west-2
 ```
+
+**MotherDuck and DuckDB** read silver and gold through the Glue Iceberg REST catalog as
+`lhs-motherduck`, read-only, with no access keys (ADRs 0026-0027): see [motherduck](motherduck).
 
 If the first `sim_run.sh` after a rebuild fails with `InvalidClientTokenId`, the CLI is reusing
 a cached session for the old writer role (a recreated role gets a new internal id). Delete the

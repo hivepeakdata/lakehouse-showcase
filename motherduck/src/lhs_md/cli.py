@@ -100,31 +100,33 @@ def connect_local(acct: str) -> duckdb.DuckDBPyConnection:
     for ext in ("httpfs", "aws", "iceberg"):
         con.install_extension(ext)
         con.load_extension(ext)
-    con.sql(s3_secret_sql(aws_session(), in_motherduck=False))
-    con.sql(f"ATTACH '{acct}' AS {DATABASE} (TYPE iceberg, ENDPOINT_TYPE glue, SECRET {SECRET})")
+    con.execute(s3_secret_sql(aws_session(), in_motherduck=False))
+    con.execute(
+        f"ATTACH '{acct}' AS {DATABASE} (TYPE iceberg, ENDPOINT_TYPE glue, SECRET {SECRET})"
+    )
     return con
 
 
 def cmd_secret(_: argparse.Namespace) -> None:
     creds = aws_session()
-    connect_motherduck().sql(s3_secret_sql(creds, in_motherduck=True))
+    connect_motherduck().execute(s3_secret_sql(creds, in_motherduck=True))
     print(f"secret {SECRET} stored in MotherDuck; expires {creds['Expiration']}")
 
 
 def cmd_setup(_: argparse.Namespace) -> None:
-    connect_motherduck().sql(setup_sql(account_id()))
+    connect_motherduck().execute(setup_sql(account_id()))
     print(f"database {DATABASE} attached to the Glue catalog")
 
 
 def cmd_counts(args: argparse.Namespace) -> None:
     con = connect_local(account_id()) if args.local else connect_motherduck()
-    tables = con.sql(
+    tables = con.execute(
         f"SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = '{DATABASE}' "
         "ORDER BY 1, 2"
     ).fetchall()
     for schema, table in tables:
         start = time.time()
-        n = con.sql(f'SELECT count(*) FROM {DATABASE}."{schema}"."{table}"').fetchone()[0]
+        n = con.execute(f'SELECT count(*) FROM {DATABASE}."{schema}"."{table}"').fetchone()[0]
         print(f"{schema}.{table} {n} {time.time() - start:.1f}s")
 
 

@@ -1,0 +1,61 @@
+# MotherDuck and DuckDB over silver and gold
+
+Query the lakehouse's `lhs_silver` and `lhs_gold` Iceberg tables from MotherDuck (hosted) and
+plain DuckDB (laptop), through the Glue Iceberg REST catalog
+([design](../docs/motherduck-design.md), ADRs 0026-0027). Read-only: the `lhs-motherduck` role
+has no write grant.
+
+## One-time set-up
+
+1. A MotherDuck organization in **AWS us-west-2** (the region can't be changed later).
+2. A **Read/Write** access token (MotherDuck: Settings → Access Tokens; a Read Scaling token
+   can't create the secret or the database). Copy it from the creation dialog, then put it in
+   the macOS Keychain. `-w "$(pbpaste)"`, not `-w` alone: the interactive prompt cuts input at
+   128 characters, and the token is about 480.
+
+   ```bash
+   security add-generic-password -s motherduck_token -a lhs -w "$(pbpaste)"
+   ```
+
+   (Or export `motherduck_token` in the shell.) Never commit it or paste it into chat.
+3. The `lhs-motherduck` profile in `~/.aws/config` (see the top-level README), after
+   `terraform apply` in `terraform/lakehouse`.
+4. `uv sync`, then, signed in with `aws sso login --sso-session lhs`:
+
+   ```bash
+   uv run md secret    # store lhs-motherduck's session credentials in MotherDuck (≤ 1 hour)
+   uv run md setup     # create the read-only `lhs` database on the Glue catalog (once per org)
+   ```
+
+## Every session
+
+The secret holds role-chained session credentials, valid for at most an hour (ADR 0027). Start
+each session with:
+
+```bash
+aws sso login --sso-session lhs      # if the SSO session has expired
+uv run md secret
+```
+
+Then query `lhs.lhs_gold.*` and `lhs.lhs_silver.*` in the MotherDuck UI, the DuckDB CLI
+(`duckdb md:`) or Python.
+
+```bash
+uv run md counts            # row count of every table, read by MotherDuck
+uv run md counts --local    # the same from plain DuckDB on this machine (nothing stored)
+```
+
+## After `terraform destroy` and a rebuild
+
+Nothing in MotherDuck changes: the `lhs` database points at the same account and database names.
+Run `uv run md secret` once the stack is up again.
+
+## Notes
+
+- DuckDB is pinned to the newest version MotherDuck supports (1.5.6); persisted Iceberg catalogs
+  need 1.5.2 or later.
+- AWS credentials come from `aws configure export-credentials --profile lhs-motherduck`:
+  DuckDB's own credential chain can't follow an assume-role profile whose source is an SSO
+  profile.
+- With Python, use `con.execute(...)`, not `con.sql(...)`, for queries on MotherDuck: a lazy
+  relation left open fails the next query with "transaction in an invalid state".
