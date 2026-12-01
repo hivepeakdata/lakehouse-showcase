@@ -9,9 +9,10 @@ has no write grant.
 
 1. A MotherDuck organization in **AWS us-west-2** (the region can't be changed later).
 2. A **Read/Write** access token (MotherDuck: Settings → Access Tokens; a Read Scaling token
-   can't create the secret or the database). Copy it from the creation dialog, then put it in
-   the macOS Keychain. `-w "$(pbpaste)"`, not `-w` alone: the interactive prompt cuts input at
-   128 characters, and the token is about 480.
+   can't create the secret or the database). Copy it with the creation dialog's copy button: the
+   full token is a JWT of about 480 characters with two dots, and what the token list shows
+   later is not the whole token. Then put it in the macOS Keychain from the clipboard, so it is
+   never typed or kept in shell history:
 
    ```bash
    security add-generic-password -s motherduck_token -a lhs -w "$(pbpaste)"
