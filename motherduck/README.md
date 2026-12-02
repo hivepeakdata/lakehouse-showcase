@@ -49,6 +49,16 @@ uv run md counts            # row count of every table, read by MotherDuck
 uv run md counts --local    # the same from plain DuckDB on this machine (nothing stored)
 ```
 
+**The cross-engine check** (design D6): every silver and gold table's fingerprint (row count and
+an order-independent MD5 checksum of every column) from Athena, MotherDuck and plain DuckDB, all
+at the same Iceberg snapshot. It fails on any difference, and it also shows that it can fail by
+reading `transactions_versions` at an older snapshot. Athena runs as `lhs-dbt`, so the
+`lhs-dbt` profile is needed too. About three minutes:
+
+```bash
+uv run md check                 # also: --no-local, --no-motherduck
+```
+
 ## After `terraform destroy` and a rebuild
 
 Nothing in MotherDuck needs changing: the `lhs` database points at the same account and

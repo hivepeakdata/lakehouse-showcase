@@ -2,8 +2,8 @@
 
 Status: decided (2026-11-30): the owner accepted every recommendation below, D6's
 sub-decision included (the cross-engine check is run by hand). Recorded in ADRs 0026-0027.
-Slice 1 (the gate) is built and passed on 2026-12-02, so D1 holds (see "As built: slice 1"
-below). Slices 2-3 are not built.
+Slice 1 (the gate) and slice 2 (the cross-engine check) are built and passed on 2026-12-02,
+so D1 holds (see the as-built sections below). Slice 3 is not built.
 Depends on: [silver and gold design](silver-gold-design.md) (complete: silver and gold are
 Iceberg v2 tables in the Glue catalog, never views), [S3 landing design](s3-landing-design.md)
 (D5, the region), ADR 0009 (Identity Center for people, roles for workloads, no IAM users or
@@ -431,6 +431,51 @@ not needed. Commits: 1536124 (role and CLI), 9cd5eba, b75a50b, and this section'
   (`motherduck/README.md`).
 
 **Sizes read:** gold 56 MB in 132 objects, silver 186 MB in 735 objects.
+
+## As built: slice 2 (2026-12-02)
+
+`uv run md check` (`motherduck/src/lhs_md/fingerprint.py` and `check.py`) takes the fingerprint
+of every silver and gold table on Athena, MotherDuck and plain DuckDB. All three read each table
+at the same snapshot, and the check fails on any difference. First passing run: 17:43 UTC,
+snapshots taken after the 2026-12-02 03:13 daily run, in about three minutes:
+
+| | Result |
+|---|---|
+| Tables | 25 of 25 equal on all three engines. Each one's row count, checksum and columns (names and type families) agree |
+| Examples | `fct_transactions` 846,184 rows, checksum 1818219618078916; `transactions_versions` 1,690,301 rows, checksum 3627129279148491 (with its position-delete file) |
+| Timings | Athena: 0.6-7.7 s per table, all running at once. MotherDuck: 0.4-3.7 s. Plain DuckDB: 0.4-30 s; the slowest is `transactions_versions`, read into the laptop over the network |
+| Negative proof | `transactions_versions` read at its parent snapshot (855107258726834293: 1,688,410 rows) on MotherDuck and on DuckDB differs from Athena at the current snapshot, so the check can fail |
+| Tests | 29 pytest tests, no network |
+
+**Differences from the design:**
+
+- **The Athena side is Python, not a dbt macro.** Both engines' canonical forms live side by side
+  in `fingerprint.py`. That means one file to read and one test file that checks them together.
+  A Jinja copy of the forms couldn't be tested against the Python ones without running dbt.
+  The Athena queries still run as `lhs-dbt` in workgroup `lhs-dbt`, as D6 says, through boto3
+  (now a dependency of `motherduck/`). `md check` refreshes MotherDuck's secret and database
+  first, so stale credentials can't fail the check.
+- **Doubles are compared as exact binary values, not printed text or decimals.** The first run
+  found 11 rows of `mart_account_monthly_spend.credit_utilization` (the only double column) that
+  differed. The value is 0.11849343749999999287, which lies just below a half-way point at nine
+  decimals. Athena's cast to `decimal(38,9)` correctly gives `0.118493437`. DuckDB's gives
+  `0.118493438`, because it scales in floating point and rounds up. Shortest round-trip text
+  doesn't work either: when two forms exist, the engines can pick different ones. So a double's
+  canonical form is `<odd integer>p<power of two>` (for example `4269176007766793p-55`), built
+  only from operations that are exact in both engines. 12 edge values, from 1e-10 to 1.2e7,
+  powers of two and zero included, give identical text on both. The check found a real
+  difference between the engines, which is what it is for.
+- **Timestamps are text with six fraction digits, not epoch microseconds.** Trino's `cast` of a
+  `timestamp(6)` and DuckDB's `strftime(..., '%Y-%m-%d %H:%M:%S.%f')` print identical text.
+  Both keep every microsecond, and the text is easier to read when debugging.
+- **Types come from each engine.** Athena's from `information_schema.columns`; DuckDB's from
+  `DESCRIBE` on each table, because MotherDuck's `duckdb_columns()` reports `UNKNOWN` for an
+  Iceberg table it hasn't loaded yet. A type with no canonical form stops the check instead of
+  being guessed at.
+- **Snapshots come from Glue as `lhs-motherduck`.** The check reads each table's
+  `metadata_location` and takes `current-snapshot-id` from the metadata file. Both engines then
+  read that snapshot: Athena with `FOR VERSION AS OF`, DuckDB and MotherDuck with
+  `AT (VERSION => ...)`; all three support it.
 
 ## ADRs
 

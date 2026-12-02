@@ -1,4 +1,4 @@
-"""`md secret | counts`: MotherDuck and plain DuckDB over silver and gold (ADRs 0026-0027).
+"""`md secret | counts | check`: MotherDuck and plain DuckDB over silver and gold (ADRs 0026-0027).
 
 AWS credentials are always the lhs-motherduck role's short-lived session credentials, exported by
 the AWS CLI from the owner's SSO session (`aws configure export-credentials`); DuckDB's own
@@ -146,13 +146,33 @@ def cmd_counts(args: argparse.Namespace) -> None:
         print(f"{schema}.{table} {n} {time.time() - start:.1f}s")
 
 
+def cmd_check(args: argparse.Namespace) -> None:
+    import boto3
+
+    from lhs_md.check import check
+
+    acct = account_id()
+    engines = {}
+    if not args.no_motherduck:
+        cmd_secret(args)  # fresh credentials and database, so a stale one can't fail the check
+        engines["motherduck"] = connect_motherduck
+    if not args.no_local:
+        engines["duckdb"] = lambda: connect_local(acct)
+    session = boto3.Session(profile_name=PROFILE, region_name=REGION)
+    if not check(REGION, SCHEMAS, session, engines, DATABASE):
+        sys.exit(1)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="md", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(required=True)
     sub.add_parser("secret", help="store fresh session credentials and recreate the lhs database")
     counts = sub.add_parser("counts", help="row count of every table")
     counts.add_argument("--local", action="store_true", help="plain DuckDB on this machine")
-    for name, fn in (("secret", cmd_secret), ("counts", cmd_counts)):
+    chk = sub.add_parser("check", help="cross-engine fingerprint: Athena vs MotherDuck vs DuckDB")
+    chk.add_argument("--no-motherduck", action="store_true", help="skip MotherDuck")
+    chk.add_argument("--no-local", action="store_true", help="skip plain DuckDB")
+    for name, fn in (("secret", cmd_secret), ("counts", cmd_counts), ("check", cmd_check)):
         sub.choices[name].set_defaults(fn=fn)
     args = parser.parse_args()
     args.fn(args)
