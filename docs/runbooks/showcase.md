@@ -69,6 +69,7 @@ Everything runs as `lhs-showcase-admin` in `us-west-2` unless it says otherwise,
 | Every failure, retry, timeout and dropped tick | `/aws/events/lhs-airflow` (the hiccup log's raw material) |
 | dbt's per-model results | `s3://lhs-<acct>-ops/dbt/<date>/<run id>/run_results.json` |
 | Freshness | alarm `lhs-pipeline-freshness` (no day completed for 30 hours) |
+| The same data from MotherDuck and DuckDB | in `motherduck/`: `uv run md secret` (a full hour of `lhs-motherduck` credentials; after a rebuild too), then `md queries` (the showcase queries on Athena and MotherDuck, same rows required) or `md check` (every silver and gold table fingerprinted on Athena, MotherDuck and plain DuckDB at the same snapshot, about three minutes). See `motherduck/README.md` |
 | The Airflow UI | `AWS_PROFILE=lhs-showcase-admin airflow/local/run.sh`, local Docker Airflow on 127.0.0.1:8080 running the same YAML against the same stack. Don't trigger a run there while `lhs_daily` is scheduled in AWS: the two schedulers don't see each other's runs. Afterwards `docker compose -f airflow/local/docker-compose.yml down && rm airflow/local/.aws.env` |
 
 **What the emails mean.** "task X failed (all attempts)" is one email per failed task, after its
@@ -98,6 +99,9 @@ earlier retry, start `lhs_daily` manually (refused if a run is active).
    What stays and is expected: the account's default VPC (it predates the project) and the
    task-definition revisions, which ECS keeps as INACTIVE after Terraform deregisters them
    (free; ECS deletes INACTIVE revisions only if asked).
+5. **MotherDuck** needs nothing: its `lhs` database is only a pointer to the Glue catalog, and
+   its secret expires within the hour. After the next rebuild, one `md secret` makes it work
+   again (slice 3's drill, with only the role replaced).
 
 ## When something goes wrong
 

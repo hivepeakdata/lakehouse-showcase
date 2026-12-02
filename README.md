@@ -83,7 +83,8 @@ days are caught up one per run.
 - **Alerts** arrive by email without looking: a task that failed all its attempts, and the
   freshness alarm if no day completed for 30 hours. A failed day is retried whole by the next
   run; nothing needs doing unless it keeps failing.
-- **The data:** query `lhs_silver` and `lhs_gold` in Athena, in workgroup `lhs-dbt`.
+- **The data:** query `lhs_silver` and `lhs_gold` in Athena, in workgroup `lhs-dbt`, or from
+  MotherDuck and DuckDB through the same Glue catalog ([motherduck](motherduck)).
 - **The Airflow UI** (MWAA Serverless has none): `airflow/local/run.sh` runs the same workflows in
   local Docker Airflow ([airflow/local](airflow/local)).
 

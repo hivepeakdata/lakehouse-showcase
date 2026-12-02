@@ -49,6 +49,17 @@ uv run md counts            # row count of every table, read by MotherDuck
 uv run md counts --local    # the same from plain DuckDB on this machine (nothing stored)
 ```
 
+**The showcase queries** (`queries/*.sql`, written once in SQL both Trino and DuckDB accept):
+each runs on Athena and on MotherDuck, the rows must be identical, and the output shows Athena's
+bytes scanned and cost next to MotherDuck's execution time from its own query history:
+
+```bash
+uv run md queries               # --show N rows per query
+```
+
+In the MotherDuck UI the same tables are `lhs.lhs_gold.<table>`; the notebook "Lakehouse
+showcase: gold from Iceberg" holds the third query.
+
 **The cross-engine check** (design D6): every silver and gold table's fingerprint (row count and
 an order-independent MD5 checksum of every column) from Athena, MotherDuck and plain DuckDB, all
 at the same Iceberg snapshot. It fails on any difference, and it also shows that it can fail by

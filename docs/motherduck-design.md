@@ -2,8 +2,9 @@
 
 Status: decided (2026-11-30): the owner accepted every recommendation below, D6's
 sub-decision included (the cross-engine check is run by hand). Recorded in ADRs 0026-0027.
-Slice 1 (the gate) and slice 2 (the cross-engine check) are built and passed on 2026-12-02,
-so D1 holds (see the as-built sections below). Slice 3 is not built.
+Slices 1-3 (the gate, the cross-engine check, the showcase) are built and passed on 2026-12-02,
+so D1 holds (see the as-built sections below). Slice 4 (a scheduled check) is optional and not
+built.
 Depends on: [silver and gold design](silver-gold-design.md) (complete: silver and gold are
 Iceberg v2 tables in the Glue catalog, never views), [S3 landing design](s3-landing-design.md)
 (D5, the region), ADR 0009 (Identity Center for people, roles for workloads, no IAM users or
@@ -358,6 +359,34 @@ checked against the bill in slice 3.
 - **Budget:** no change. MotherDuck bills the owner's MotherDuck account, not AWS; the AWS side
   is a fraction of a cent per session.
 
+**As measured (slice 3, 2026-12-02).** Athena numbers are from `DataScannedInBytes`. MotherDuck
+numbers are from its `md_information_schema` (`recent_queries`, `compute_usage`) and its
+billing page.
+
+| Query | Athena: scanned, billed | MotherDuck: execution (its history), sent to the laptop | Rows, both engines |
+|---|---|---|---|
+| 1 monthly spend by category | 0.6 MB, $0.000048 (10 MB minimum) | 0.03-0.27 s, 1.1 KB | 74, identical |
+| 2 budgets over limit | 0.7 MB, $0.000048 | 0.02-0.12 s, 0.9 KB | 20, identical |
+| 3 industry by category (fact and two dimensions) | 1.5 MB, $0.000048 | 0.14-0.15 s, 0.4 KB | 15, identical |
+| The cross-engine check, 25 tables | 25 queries at the 10 MB minimum or more: about $0.002 | 26 queries, 5.8 s of execution in all | all equal |
+
+- **MotherDuck isn't billing per query yet.** The org is on the 7-day **Business trial** (ends
+  around 2026-12-07; its billing page says "5 days remaining"). It runs a **Standard** duckling,
+  which bills uptime at $2.40 an hour, not Pulse CU-seconds. `compute_usage` shows the duckling
+  up for whole hours while a connection stays open. Slice 1's watcher kept one open for a full
+  hour on 2026-12-01. The December invoice draft is $0.00: the $250 platform fee with a 100%
+  trial discount, storage $0.
+- **So the per-query MotherDuck price depends on the plan after the trial.** On **Lite** (Pulse,
+  recommended for this project), each query is billed in CU-seconds with a 1 CU-second minimum
+  ($0.60 per CU-hour, so $0.00017 per CU-second). The three queries and the check come to
+  seconds of execution, well inside Lite's 10 free CU-hours a month. On **Business**, a session
+  costs its duckling's uptime: about $0.10-0.20 for a five-minute session, plus $250 a month.
+  Leaving a connection open costs $2.40 an hour.
+- **What the owner can quote:** "Athena and MotherDuck answer the same three gold queries with
+  identical rows. Athena bills the 10 MB minimum, $0.00005 a query. MotherDuck spends 0.02 to
+  0.3 s of compute per query, free within Lite's monthly allowance. Only about a kilobyte of
+  results leaves AWS."
+
 ## Terraform
 
 All in `terraform/lakehouse` (disposable, ADR 0012), each change with the owner's OK, and not
@@ -476,6 +505,33 @@ snapshots taken after the 2026-12-02 03:13 daily run, in about three minutes:
   `metadata_location` and takes `current-snapshot-id` from the metadata file. Both engines then
   read that snapshot: Athena with `FOR VERSION AS OF`, DuckDB and MotherDuck with
   `AT (VERSION => ...)`; all three support it.
+
+## As built: slice 3 (2026-12-02)
+
+- **Showcase queries:** `motherduck/queries/` has three queries over gold: monthly spend by
+  category, budgets over their limit, and spend by industry and merchant category (the fact
+  table joined with two dimensions). Each is written once, in SQL both Trino and DuckDB accept.
+  `md queries` runs each on Athena and MotherDuck and requires identical rows: 74, 20 and 15
+  rows, all identical. Costs are in the Cost section's "as measured" table.
+- **The MotherDuck UI:** the third query runs in a MotherDuck notebook ("Lakehouse showcase:
+  gold from Iceberg") with default database `lhs`, 15 rows in 4.3 s, the same rows as the CLI.
+  ![The industry-by-category query in a MotherDuck notebook](images/motherduck/notebook-industry-by-category.jpg)
+  The screenshot is 660 × 413, the size of the app's browser pane. A full-size retake, like
+  the Airflow screenshots, is the owner's to take.
+- **Teardown drill (role only, as the owner chose):** `terraform apply
+  -replace=aws_iam_role.motherduck` (2 added, 2 destroyed, owner's OK) recreated the role with
+  the same ARN and a new role id; `plan` was empty afterwards. MotherDuck's stored secret then
+  failed with `Forbidden_403` on the Glue catalog. One `md secret` fixed it, with no other
+  change in MotherDuck, and `md check` passed again on all 25 tables, negative proof included.
+  A full destroy and rebuild wasn't run for this phase. The Airflow slice 4 drill already
+  showed that a rebuild gives the same silver and gold row for row, and the `lhs` database
+  depends only on the role's ARN and the database names.
+- **`md secret` assumes the role itself.** `aws configure export-credentials` returned the
+  CLI's cached credentials with 31 minutes left. `md` now calls `sts:AssumeRole` from the
+  profile's source profile, so every refresh gets the full hour.
+- **Runbook and READMEs:** `docs/runbooks/showcase.md` covers querying from MotherDuck under
+  "Watch" and says nothing is needed in MotherDuck after a destroy. The top-level README points
+  to `motherduck/`.
 
 ## ADRs
 
