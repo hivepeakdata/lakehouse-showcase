@@ -449,7 +449,7 @@ snapshots taken after the 2026-12-02 03:13 daily run, in about three minutes:
 
 **Differences from the design:**
 
-- **The Athena side is Python, not a dbt macro.** Both engines' canonical forms live side by side
+- **The Athena side is Python, not a dbt macro** (accepted by the owner, 2026-12-02). Both engines' canonical forms live side by side
   in `fingerprint.py`. That means one file to read and one test file that checks them together.
   A Jinja copy of the forms couldn't be tested against the Python ones without running dbt.
   The Athena queries still run as `lhs-dbt` in workgroup `lhs-dbt`, as D6 says, through boto3
