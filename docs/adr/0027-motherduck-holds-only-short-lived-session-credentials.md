@@ -63,6 +63,17 @@ D2):
   silver and gold and expires within an hour.
 - MotherDuck can't query the lakehouse unattended; scheduled checks need the ECS variant or a
   change of decision.
+- **Not for BI tools.** A dashboard (Tableau or any other tool connected to MotherDuck) would
+  fail with "security token expired" within an hour of the last refresh. The ECS refresh would
+  keep it alive, but since slice 1 (2026-12-02) `md secret` drops and recreates the `lhs`
+  database: a replaced secret didn't always reach an existing database. Each refresh would then
+  leave a gap of about a second with no `lhs`, plus whatever the drop removes (MotherDuck
+  shares, database-level grants, possibly Read Scaling replicas' view of the catalog; untested).
+  If BI comes into scope, copy gold into MotherDuck's own storage after each `done/<D>` marker
+  (the design's D1 D), or point the tool at Athena. Keep the Iceberg attach for showing that
+  MotherDuck can read the lakehouse directly. Before that, recreate the database only when a
+  query fails with the 403, and ask MotherDuck whether the stale-credential behaviour is a known
+  bug.
 - Revocation is IAM's "revoke active sessions" on `lhs-motherduck`, or `destroy`.
 - After a rebuild, the role comes back with the same ARN; one secret refresh makes MotherDuck's
   `lhs` database work again, with no other MotherDuck change.
