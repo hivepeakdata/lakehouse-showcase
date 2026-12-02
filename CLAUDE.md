@@ -2,7 +2,8 @@
 
 Portfolio project: a lakehouse on AWS for a simulated expense-management product.
 Simulator → S3 landing (parquet) → PySpark bronze (Iceberg) → dbt silver/gold (Iceberg) → queried
-from Snowflake, Databricks and MotherDuck. Orchestrated by Airflow, provisioned by Terraform.
+from MotherDuck and DuckDB (Snowflake and Databricks later). Orchestrated by Airflow,
+provisioned by Terraform.
 
 The owner must be able to explain every design choice in interviews. When you make a non-obvious
 choice, say why in the PR/commit description, and propose an ADR in `docs/adr/` for significant ones.
@@ -33,7 +34,7 @@ docs/
   airflow-design.md      design and build slices for orchestration on MWAA Serverless (complete)
   showcase-week.md       the unattended week's hiccup log (Airflow slice 5)
   motherduck-design.md   design and build slices for querying silver and gold from MotherDuck
-                         and DuckDB (decided, not built; ADRs 0026-0027)
+                         and DuckDB (complete; ADRs 0026-0027)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
                          watching and stopping the showcase)
   adr/                   architecture decision records
@@ -47,6 +48,8 @@ dbt/              dbt project on Athena (uv): staging views, silver, truth tests
                           tests on them, enabled only under reconcile targets
   models/gold/            dims, fct_transactions, marts; business tests in data_tests/gold/
   scripts/gen_silver_yml.py   generates silver/_silver.yml and truth/_truth.yml from platforms.yml
+motherduck/       MotherDuck and DuckDB over silver and gold (uv): `md secret | check | queries`,
+                  the cross-engine fingerprint; queries/ holds the showcase SQL (ADRs 0026-0027)
 airflow/          workflows for MWAA Serverless (uv project, Python 3.12; ADRs 0021-0023)
   workflows/             lhs_daily and lhs_backfill: dag-factory YAML as Terraform templates
   src/lhs_airflow/       code package: resolve_day, mark_done, maintenance gates (boto3 only)
@@ -55,8 +58,9 @@ airflow/          workflows for MWAA Serverless (uv project, Python 3.12; ADRs 0
   gate/                  slice 1's gate templates, kept for the record (not deployed)
 ```
 
-The simulator, S3 landing, bronze, silver and gold (dbt) and Airflow are complete (Airflow's
-slice 5, the unattended week, ran 2026-11-17 to 11-24: `docs/showcase-week.md`).
+The simulator, S3 landing, bronze, silver and gold (dbt), Airflow and MotherDuck are complete:
+phase 1 is done (Airflow's slice 5, the unattended week, ran 2026-11-17 to 11-24:
+`docs/showcase-week.md`; MotherDuck's slices 1-3 passed 2026-12-02).
 Change any of them only to fix a bug or when a later phase needs something, and then follow the
 matching "Working on ..." section below.
 

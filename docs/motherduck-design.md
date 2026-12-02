@@ -14,12 +14,13 @@ ADR 0024 (truth copies live in `lhs-reconcile`'s results)
 
 ## Purpose
 
-Phase 1's last item is "Query anywhere": Snowflake, Databricks and MotherDuck read the **same**
+Phase 1's last item is "Query anywhere": other engines read the **same**
 Iceberg tables that dbt builds on Athena, with no copy and no export. This doc covers the first
 engine, MotherDuck (and plain DuckDB, which is the same engine on a laptop). It is written so
 that the Snowflake and Databricks docs can reuse its access pattern: one read-only role per
 engine, the same read policy, and the Glue catalog as the one source of truth for where each
-table's current metadata is.
+table's current metadata is. (Snowflake and Databricks were moved out of phase 1 on 2026-12-02;
+MotherDuck alone completes it.)
 
 What the phase has to show, in an interview or a post:
 

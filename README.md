@@ -3,21 +3,26 @@
 An end-to-end lakehouse on AWS built around a simulated expense-management product
 (corporate cards, budgets, card transactions).
 
-**Phase 1 (in progress): batch lakehouse**
+**Phase 1 (complete, 2026-12-02): batch lakehouse**
 
 1. **Simulator**: a Python simulator that steps through days and emits realistic, deliberately
    messy daily batches (inserts and updates) as parquet. [Design](docs/simulator-design.md)
 2. **Landing**: parquet in S3, partitioned by table and date. [Design](docs/s3-landing-design.md)
 3. **Bronze**: PySpark (Glue jobs) keeps raw history in Apache Iceberg tables (Glue catalog), one
    partition per landing day. [Design](docs/bronze-design.md)
-4. **Silver/Gold**: dbt models build cleaned, conformed and reporting tables, also in Iceberg
-5. **Query anywhere**: Snowflake, Databricks and MotherDuck read the same Iceberg tables.
+4. **Silver/Gold**: dbt models on Athena build cleaned, conformed and reporting tables, also in
+   Iceberg, reconciled every day against the simulator's truth. [Design](docs/silver-gold-design.md)
+5. **Query anywhere**: MotherDuck and DuckDB read the same Iceberg tables through the Glue
+   catalog, and a cross-engine check proves they get the same answer as Athena.
    [MotherDuck design](docs/motherduck-design.md)
 6. **Orchestration and infra**: Airflow on MWAA Serverless, each step an ECS Fargate task or Glue
    job under its own role, and Terraform. [Design](docs/airflow-design.md)
 
 **Phase 2:** streaming card authorizations through Kafka and Spark Structured Streaming.
 **Phase 3:** CI, data contracts, governance (PII masking), cost write-up.
+**Later:** Snowflake and Databricks on the same tables, reusing MotherDuck's access pattern (one
+read-only role per engine, one shared read policy). Moved out of phase 1 on 2026-12-02: MotherDuck
+already shows an engine outside AWS reading the lakehouse with the same answer as Athena.
 
 Decisions are recorded in [docs/adr](docs/adr).
 
