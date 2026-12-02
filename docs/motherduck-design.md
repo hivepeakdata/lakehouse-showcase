@@ -514,10 +514,11 @@ snapshots taken after the 2026-12-02 03:13 daily run, in about three minutes:
   `md queries` runs each on Athena and MotherDuck and requires identical rows: 74, 20 and 15
   rows, all identical. Costs are in the Cost section's "as measured" table.
 - **The MotherDuck UI:** the third query runs in a MotherDuck notebook ("Lakehouse showcase:
-  gold from Iceberg") with default database `lhs`, 15 rows in 4.3 s, the same rows as the CLI.
-  ![The industry-by-category query in a MotherDuck notebook](images/motherduck/notebook-industry-by-category.jpg)
-  The screenshot is 660 × 413, the size of the app's browser pane. A full-size retake, like
-  the Airflow screenshots, is the owner's to take.
+  gold from Iceberg") with default database `lhs`, 15 rows in 3.6-4.3 s, the same rows as the
+  CLI.
+  ![The industry-by-category query in a MotherDuck notebook](images/motherduck/notebook-industry-by-category.png)
+  The screenshot is 800 × 475, the most the app's browser tool captures (the Airflow ones are
+  2000 × 1250). A native-resolution capture would have to be taken by hand.
 - **Teardown drill (role only, as the owner chose):** `terraform apply
   -replace=aws_iam_role.motherduck` (2 added, 2 destroyed, owner's OK) recreated the role with
   the same ARN and a new role id; `plan` was empty afterwards. MotherDuck's stored secret then
