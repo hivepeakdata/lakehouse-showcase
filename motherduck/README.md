@@ -24,13 +24,13 @@ has no write grant.
 4. `uv sync`, then, signed in with `aws sso login --sso-session lhs`:
 
    ```bash
-   uv run md secret    # store lhs-motherduck's session credentials in MotherDuck (≤ 1 hour)
-   uv run md setup     # create the read-only `lhs` database on the Glue catalog (once per org)
+   uv run md secret    # store the session credentials, create the `lhs` database on Glue
    ```
 
 ## Every session
 
-The secret holds role-chained session credentials, valid for at most an hour (ADR 0027). Start
+The secret holds role-chained session credentials, valid for at most an hour (ADR 0027). Once
+they expire, queries fail with "The security token included in the request is expired". Start
 each session with:
 
 ```bash
@@ -38,7 +38,10 @@ aws sso login --sso-session lhs      # if the SSO session has expired
 uv run md secret
 ```
 
-Then query `lhs.lhs_gold.*` and `lhs.lhs_silver.*` in the MotherDuck UI, the DuckDB CLI
+`md secret` replaces the secret and then drops and recreates the `lhs` database. Replacing the
+secret alone isn't enough: after a night, the old database kept failing with `Forbidden_403` on
+`.../iceberg/v1/config` while a new one worked at once. The database is only a pointer to the
+Glue catalog, so recreating it loses nothing and changes nothing in AWS. Then query `lhs.lhs_gold.*` and `lhs.lhs_silver.*` in the MotherDuck UI, the DuckDB CLI
 (`duckdb md:`) or Python.
 
 ```bash
@@ -48,8 +51,8 @@ uv run md counts --local    # the same from plain DuckDB on this machine (nothin
 
 ## After `terraform destroy` and a rebuild
 
-Nothing in MotherDuck changes: the `lhs` database points at the same account and database names.
-Run `uv run md secret` once the stack is up again.
+Nothing in MotherDuck needs changing: the `lhs` database points at the same account and
+database names. Run `uv run md secret` once the stack is up again.
 
 ## Notes
 

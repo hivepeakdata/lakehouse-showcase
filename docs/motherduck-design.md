@@ -2,7 +2,8 @@
 
 Status: decided (2026-11-30): the owner accepted every recommendation below, D6's
 sub-decision included (the cross-engine check is run by hand). Recorded in ADRs 0026-0027.
-D1 holds only if slice 1's gate passes. Nothing here is built yet.
+Slice 1 (the gate) is built and passed on 2026-12-02, so D1 holds (see "As built: slice 1"
+below). Slices 2-3 are not built.
 Depends on: [silver and gold design](silver-gold-design.md) (complete: silver and gold are
 Iceberg v2 tables in the Glue catalog, never views), [S3 landing design](s3-landing-design.md)
 (D5, the region), ADR 0009 (Identity Center for people, roles for workloads, no IAM users or
@@ -381,6 +382,55 @@ before the Airflow slice 5 session's cost fix is finished in that stack.
 | 2 | **The cross-engine check.** `engine_fingerprint` macro (Athena), the DuckDB side in `motherduck/`, the comparison script, pytest for canonical forms; `motherduck/setup.sql` and `motherduck/README.md` (setup, secret refresh) | pytest passes with no network; ruff clean; the check reports equal fingerprints on all 25 silver and gold tables at pinned snapshots, from MotherDuck and from plain DuckDB; it reports a difference when one side reads an older snapshot; a run is recorded with snapshot ids and timings |
 | 3 | **The showcase.** Three showcase queries over gold (`motherduck/queries/`), screenshots, measured cost per query on both engines, the Cost section's "as measured" table; README and runbook updates; a teardown drill | Costs come from MotherDuck's usage page and Athena's `DataScannedInBytes`, not estimates; after `destroy` and a rebuild (or, if the owner prefers not to rebuild, after recreating only the role), `setup.sql` is not needed again and one secret refresh makes the `lhs` database work, and the check passes again; the README describes querying from MotherDuck and DuckDB |
 | 4 (optional, D2 E) | A scheduled cross-engine check: an ECS task under `lhs-motherduck` after `reconcile` (or weekly), its MotherDuck token in SSM | Only if the owner asks for it: the check runs unattended in `lhs_daily`, fails the run (or alerts) on a difference, and costs are recorded |
+
+## As built: slice 1 (2026-12-01 to 12-02)
+
+The gate passed: MotherDuck reads every silver and gold table on its own servers, with Athena's
+row counts, using only `lhs-motherduck`'s session credentials. D1 B stands and the D fallback is
+not needed. Commits: 1536124 (role and CLI), 9cd5eba, b75a50b, and this section's commit.
+
+**Results against "done when":**
+
+| Check | Result |
+|---|---|
+| `plan` after apply | 2 added, then empty |
+| IAM simulation (with `aws:RequestedRegion=us-west-2`, otherwise the region SCP denies everything) | 23 of 23 as expected. Allowed: `GetCatalog`, plus `GetTable` and `GetObject` on gold and silver. Denied: truth, `lhs_reconcile`, bronze, staging, `_dev`, Glue writes, S3 reads outside silver and gold, `PutObject`/`DeleteObject`, `ListBucket`, Athena |
+| Real reads, plain DuckDB | attach in 0.2 s; all 25 tables equal Athena (2026-12-01: `fct_transactions` 845,059, `transactions_versions` 1,688,410). `transactions_versions` had one position-delete file (628 rows); DuckDB applied it |
+| Real reads, MotherDuck | all 25 tables equal Athena, 0.2-1.3 s per table; again after the 2026-12-02 daily run (`fct_transactions` 846,184, `transactions_versions` 1,690,301) |
+| Remote execution | `EXPLAIN` shows `ICEBERG_SCAN`, `PROJECTION`, `HASH_GROUP_BY` and `DOWNLOAD_SINK` as remote (R); only `DOWNLOAD_SOURCE` is local (L) |
+| Denials from MotherDuck | truth parquet, bronze files and an `INSERT` into gold all fail with "Permission error: Missing or invalid credentials" |
+| `GetDatabases` | lists only `lhs_gold` and `lhs_silver`: Glue filters the listing by the caller's permissions, so D3's "names may be listed" concern doesn't arise |
+| No vended credentials | with IAM only, Glue vends nothing; DuckDB signs S3 reads with the secret's credentials without errors or extra configuration. No `s3:ListBucket` needed |
+| Expiry | two minutes after the secret expired: "The security token included in the request is expired". Replacing the secret fixed it on the same connection a second later |
+| Freshness | a database created after the 2026-12-02 03:13 UTC run read the new day (max `transaction_date` 2026-12-01, Athena's counts). A single connection kept open across a run was not shown: the watcher's six-hour wait ended while the laptop slept, and its SSO session expired overnight. With `md secret` recreating the database each session (below), every session reads current metadata. A run landing mid-session is the one untested case |
+
+**Differences from the design:**
+
+- **Credentials come from the AWS CLI.** DuckDB's credential chain (`CHAIN 'config'`) can't follow
+  an assume-role profile whose source profile is an SSO profile ("Secret Validation Failure").
+  `md` runs `aws configure export-credentials --profile lhs-motherduck` and writes the result into
+  an S3 secret that includes the session token. The credentials are still short-lived and there
+  are still no keys (ADR 0027 unchanged).
+- **The `md` CLI replaces `setup.sql`.** `md secret` stores the secret, then drops and recreates
+  the `lhs` database. `md counts [--local]` counts rows from MotherDuck or from plain DuckDB.
+- **The database is recreated at every refresh.** On 2026-12-02 the database created the evening
+  before failed with `Forbidden_403` on `glue.../iceberg/v1/config`. The secret had just been
+  replaced and the client had detached and reattached. CloudTrail showed no MotherDuck calls, so
+  AWS rejected the signature before authorization. That fits stale credentials. A throwaway
+  database built from a fresh secret worked at once, and so did `lhs` once dropped and recreated.
+  On 2026-12-01, replacing the secret had fixed an expired database. So MotherDuck seems to cache
+  a catalog's credentials somewhere a replaced secret doesn't always reach. Recreating the
+  database is cheap: MotherDuck stores only the pointer, and nothing in AWS changes.
+- **`read_only true` is not enforced.** `duckdb_databases()` reports `lhs` as writable, and the
+  `INSERT` got as far as an S3 write, which IAM refused. IAM is the guarantee, as ADR 0026 says.
+- **Python on MotherDuck must use `con.execute()`.** `con.sql()` leaves a lazy relation open, and
+  the next statement fails with "transaction in an invalid state 'REMOTE_BIND'".
+- **The token must be a Read/Write token.** A Read Scaling token can't create the secret or the
+  database. Copy it from the creation dialog, because a token taken from elsewhere came out
+  shortened. It is kept in the macOS Keychain (`motherduck_token`, account `lhs`), never in git
+  (`motherduck/README.md`).
+
+**Sizes read:** gold 56 MB in 132 objects, silver 186 MB in 735 objects.
 
 ## ADRs
 

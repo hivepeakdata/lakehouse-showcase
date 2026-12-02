@@ -1,4 +1,4 @@
-"""`md secret | setup | counts`: MotherDuck and plain DuckDB over silver and gold (ADRs 0026-0027).
+"""`md secret | counts`: MotherDuck and plain DuckDB over silver and gold (ADRs 0026-0027).
 
 AWS credentials are always the lhs-motherduck role's short-lived session credentials, exported by
 the AWS CLI from the owner's SSO session (`aws configure export-credentials`); DuckDB's own
@@ -84,9 +84,10 @@ def s3_secret_sql(creds: dict[str, str], *, in_motherduck: bool) -> str:
 
 
 def setup_sql(acct: str) -> str:
-    # Attaches the existing Glue catalog; read_only on top of the role's lack of write grants.
+    # Attaches the existing Glue catalog. read_only is not enforced by MotherDuck 1.5.6 (slice 1:
+    # an INSERT reached S3); the role's lack of write grants is the guarantee.
     return (
-        f"CREATE DATABASE IF NOT EXISTS {DATABASE} (TYPE ICEBERG, endpoint_type 'glue', "
+        f"CREATE DATABASE {DATABASE} (TYPE ICEBERG, endpoint_type 'glue', "
         f"warehouse '{acct}', \"secret\" {SECRET}, default_schema 'lhs_gold', read_only true)"
     )
 
@@ -107,15 +108,30 @@ def connect_local(acct: str) -> duckdb.DuckDBPyConnection:
     return con
 
 
+def refresh_sql(creds: dict[str, str], acct: str) -> list[str]:
+    """Replace the secret, then recreate the database so it signs with the new credentials.
+
+    Slice 1: after a night, the existing database kept failing with 403 on the catalog's
+    /v1/config even after the secret was replaced and the client reattached, while a database
+    created from the same new secret worked at once. The database is only a pointer to the Glue
+    catalog (MotherDuck stores no table data for it), so recreating it costs nothing and
+    drops nothing in AWS.
+    """
+    return [
+        s3_secret_sql(creds, in_motherduck=True),
+        f"DROP DATABASE IF EXISTS {DATABASE}",
+        setup_sql(acct),
+    ]
+
+
 def cmd_secret(_: argparse.Namespace) -> None:
     creds = aws_session()
-    connect_motherduck().execute(s3_secret_sql(creds, in_motherduck=True))
-    print(f"secret {SECRET} stored in MotherDuck; expires {creds['Expiration']}")
-
-
-def cmd_setup(_: argparse.Namespace) -> None:
-    connect_motherduck().execute(setup_sql(account_id()))
-    print(f"database {DATABASE} attached to the Glue catalog")
+    con = connect_motherduck()
+    for sql in refresh_sql(creds, account_id()):
+        con.execute(sql)
+    print(
+        f"secret {SECRET} stored and database {DATABASE} recreated; expires {creds['Expiration']}"
+    )
 
 
 def cmd_counts(args: argparse.Namespace) -> None:
@@ -133,11 +149,10 @@ def cmd_counts(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="md", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(required=True)
-    sub.add_parser("secret", help="store lhs-motherduck's session credentials in MotherDuck")
-    sub.add_parser("setup", help="create the persisted Iceberg database (once per MotherDuck org)")
+    sub.add_parser("secret", help="store fresh session credentials and recreate the lhs database")
     counts = sub.add_parser("counts", help="row count of every table")
     counts.add_argument("--local", action="store_true", help="plain DuckDB on this machine")
-    for name, fn in (("secret", cmd_secret), ("setup", cmd_setup), ("counts", cmd_counts)):
+    for name, fn in (("secret", cmd_secret), ("counts", cmd_counts)):
         sub.choices[name].set_defaults(fn=fn)
     args = parser.parse_args()
     args.fn(args)
