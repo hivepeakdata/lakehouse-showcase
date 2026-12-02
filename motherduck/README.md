@@ -68,8 +68,9 @@ database names. Run `uv run md secret` once the stack is up again.
 
 - DuckDB is pinned to the newest version MotherDuck supports (1.5.6); persisted Iceberg catalogs
   need 1.5.2 or later.
-- AWS credentials come from `aws configure export-credentials --profile lhs-motherduck`:
-  DuckDB's own credential chain can't follow an assume-role profile whose source is an SSO
-  profile.
+- `md` assumes `lhs-motherduck` itself from the profile's source profile, so each refresh gets
+  a full hour. (`aws configure export-credentials` returns the CLI's cached credentials,
+  sometimes with only minutes left.) DuckDB's own credential chain can't follow an assume-role
+  profile whose source is an SSO profile.
 - With Python, use `con.execute(...)`, not `con.sql(...)`, for queries on MotherDuck: a lazy
   relation left open fails the next query with "transaction in an invalid state".

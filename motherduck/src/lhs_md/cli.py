@@ -1,8 +1,8 @@
-"""`md secret | counts | check`: MotherDuck and plain DuckDB over silver and gold (ADRs 0026-0027).
+"""`md secret | counts | check | queries`: MotherDuck and plain DuckDB over silver and gold (ADRs 0026-0027).
 
-AWS credentials are always the lhs-motherduck role's short-lived session credentials, exported by
-the AWS CLI from the owner's SSO session (`aws configure export-credentials`); DuckDB's own
-credential chain can't follow an assume-role profile whose source is an SSO profile (slice 1).
+AWS credentials are always the lhs-motherduck role's short-lived session credentials, assumed
+from the owner's SSO session (aws_session); DuckDB's own credential chain can't follow an
+assume-role profile whose source is an SSO profile (slice 1).
 The MotherDuck token is the owner's: `motherduck_token` in the environment, else the macOS
 Keychain item `motherduck_token` (account `lhs`). It is never printed or written anywhere.
 """
@@ -10,7 +10,6 @@ Keychain item `motherduck_token` (account `lhs`). It is never printed or written
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import subprocess
 import sys
@@ -26,14 +25,28 @@ SCHEMAS = ("lhs_gold", "lhs_silver")
 
 
 def aws_session() -> dict[str, str]:
-    """lhs-motherduck's session credentials (role chaining: valid for at most an hour)."""
-    out = subprocess.run(
-        ["aws", "configure", "export-credentials", "--profile", PROFILE, "--format", "process"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    return json.loads(out)
+    """Fresh lhs-motherduck session credentials, valid for the full hour role chaining allows.
+
+    The role is assumed here from the profile's source profile (the owner's SSO admin session)
+    rather than taken from `aws configure export-credentials`, which returns the CLI's cached
+    credentials, sometimes with only minutes left (slice 3). DuckDB's own credential chain can't
+    follow an assume-role profile whose source is an SSO profile (slice 1), so the credentials
+    are handed to it explicitly.
+    """
+    import boto3
+    import botocore.session
+
+    config = botocore.session.Session(profile=PROFILE).get_scoped_config()
+    sts = boto3.Session(profile_name=config["source_profile"], region_name=REGION).client("sts")
+    creds = sts.assume_role(
+        RoleArn=config["role_arn"], RoleSessionName="lhs-md", DurationSeconds=3600
+    )["Credentials"]
+    return {
+        "AccessKeyId": creds["AccessKeyId"],
+        "SecretAccessKey": creds["SecretAccessKey"],
+        "SessionToken": creds["SessionToken"],
+        "Expiration": creds["Expiration"].isoformat(),
+    }
 
 
 def account_id() -> str:
@@ -163,6 +176,13 @@ def cmd_check(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def cmd_queries(args: argparse.Namespace) -> None:
+    from lhs_md.queries import run
+
+    if not run(connect_motherduck(), REGION, DATABASE, args.show):
+        sys.exit(1)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="md", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(required=True)
@@ -172,7 +192,14 @@ def main() -> None:
     chk = sub.add_parser("check", help="cross-engine fingerprint: Athena vs MotherDuck vs DuckDB")
     chk.add_argument("--no-motherduck", action="store_true", help="skip MotherDuck")
     chk.add_argument("--no-local", action="store_true", help="skip plain DuckDB")
-    for name, fn in (("secret", cmd_secret), ("counts", cmd_counts), ("check", cmd_check)):
+    qs = sub.add_parser("queries", help="showcase queries on Athena and MotherDuck, with cost")
+    qs.add_argument("--show", type=int, default=5, help="rows to print per query")
+    for name, fn in (
+        ("secret", cmd_secret),
+        ("counts", cmd_counts),
+        ("check", cmd_check),
+        ("queries", cmd_queries),
+    ):
         sub.choices[name].set_defaults(fn=fn)
     args = parser.parse_args()
     args.fn(args)
