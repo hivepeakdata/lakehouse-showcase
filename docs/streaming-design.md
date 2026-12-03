@@ -79,7 +79,16 @@ window of a few hours and torn down afterwards (ADR 0012).
 
 Always on, the two cost roughly $1,000 a month (MSK Serverless about $0.75 a cluster-hour,
 a 2-DPU Glue 6.0 streaming job about $0.62 an hour; both checked in slice 1), forty times the
-budget. A window costs about $1.50 an hour (D9).
+budget. A window costs about $1.50 an hour (D9). Nearly all of that is uptime: the cluster
+and the job bill by the hour whether events arrive or not, and this data (under 1 MB a day at
+scale 0.1) adds well under a cent a month in throughput and storage.
+
+**Why stream at all (owner, 2026-12-02).** For this product's needs, frequent batch would do:
+the same Spark code on an `availableNow` trigger every few minutes, billed for minutes, is what
+most teams the owner has worked with run, and it is the honest answer to "would you stream
+this in production?". The phase streams anyway because the project exists to show the
+technology: Kafka, consumer offsets, checkpoints, watermarks and exactly-once delivery to
+Iceberg. The windows keep that affordable.
 
 **Alternatives considered:** local Docker Kafka and Spark first (free to iterate, but the AWS
 story arrives last), and one self-managed broker on Fargate (cents an hour, but you run Kafka
