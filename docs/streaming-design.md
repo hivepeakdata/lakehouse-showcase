@@ -303,6 +303,56 @@ by Terraform (as in bronze).
    from an unfinished batch takes two job starts (slice 3's finding). Worth a try in the window:
    `--user-jars-first true`, to see whether Spark's own Kafka source avoids that restart failure.
 
+   **Slice 4 plan (approved by the owner, 2026-12-03).** Landing in S3 ends at
+   2026-12-02, the last streamed day; `lhs_daily` (every 4 hours, D at most yesterday) adds
+   2026-12-03 after 00:00 UTC on 12-04 and 2026-12-04 after 00:00 UTC on 12-05. No new data is
+   generated for the slice: the daily pipeline brings the days, already in bronze.
+
+   *Built first (no AWS):*
+   - **`--stop-when-idle SECONDS`** for the streaming job (a helper in `lhs_stream.job`, a flag in
+     `stream_entry.py`): once the query has read data, it stops after that many seconds without
+     new input, and the Glue run ends SUCCEEDED. Why: Airflow's `GlueJobOperator` can then wait
+     for the stream like any job, and the code package still doesn't call Glue (its tasks reach
+     S3 and Logs only, CLAUDE.md). Without the flag the job runs until stopped, as today. Tested
+     with the file source.
+   - **`lhs_stream_window`** (manual; parameters `first`, `last`, `speed`, `shuffle_seconds`):
+     `resolve_stream_days` → `create_topic` (ECS) → `stream` (Glue, waits, `--stop-when-idle
+     120`) beside `replay` (ECS) → `check` (Glue, `--run-mode check`) → `mark_streamed`.
+     `resolve_stream_days` defaults `first` to the day after the latest `streamed/<D>` marker in
+     `s3://lhs-<acct>-ops/airflow/` and `last` to the latest `done/<D>`, and refuses a range that
+     starts on or before a streamed day, ends after the latest done day, or is longer than the
+     stream task's 3600 s limit allows at the given speed. `mark_streamed` writes `streamed/<D>`
+     only after the check passed (ADR 0023's pattern; it guards ADR 0034's never-reset
+     watermark). Retries carry slice 3's quirks: `stream` retries once after 30 s (the second
+     start after an unfinished batch, and `ConcurrentRunsExceededException`), `check` twice
+     after 30 s (it starts seconds after the stream run stops). Opening and closing the window
+     stay Terraform applies with the owner's OK; the workflow only runs inside a window.
+   - **Terraform:** the workflow and its template variables; `lhs-airflow` may start, watch and
+     stop `lhs-stream-transactions`, run the producer task definition, pass
+     `lhs-stream-producer`, and read the producer's log group. The Glue code ships through
+     Terraform's upload, so no image push.
+   - **Runbook `docs/runbooks/streaming.md`:** open (edit `terraform.tfvars`, plan, apply), run
+     (the workflow, or the manual steps: create-topic, start the job, replay, wait, stop, check),
+     recover (the two starts, the 12 s wait), close (apply, delete the checkpoint, empty plan),
+     what it cost.
+   - Seeded once by hand, with the owner's OK: `streamed/2026-11-26` to `streamed/2026-12-02`
+     (slice 3's days), so the resolver knows where the watermark stands.
+
+   *The one AWS window* (about 45 minutes, about $1), on 2026-12-05 after `lhs_daily` has done
+   2026-12-04: open; run `lhs_stream_window` for 2026-12-03 at `--speed 288` (a day in five
+   minutes, so the screenshots catch rows arriving: Glue's streaming metrics, an Athena count
+   re-run as rows land); then 2026-12-04 by the runbook's manual steps with `--user-jars-first
+   true`: which Kafka jar loads (driver log), a kill mid-replay and one restart, then stop and
+   check; close; delete the checkpoint.
+
+   *Cost:* the window's bill by service from Cost Explorer (slices 1 and 3 should show for
+   2026-12-03 by now), divided by the window's hours.
+
+   *Done when:* `stream check` passes for both days (one through the workflow, one through the
+   runbook); the jar result is in ADR 0031's amendment; screenshots in `docs/images/streaming/`;
+   the window closed and the next `plan` empty; the cost per hour measured; the as-built section,
+   the README and CLAUDE.md say phase 2 is complete.
+
 ## As built: slice 1 (2026-12-03)
 
 One window, 14:12 to 14:29 UTC (about 17 minutes, MSK for 14 of them). Code: commit `de057e1`
