@@ -5,6 +5,8 @@ description = "Expense-management data simulator for the lakehouse showcase"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "aws-msk-iam-sasl-signer-python>=1.0",
+    "confluent-kafka>=2.6",
     "faker>=30",
     "numpy>=2.0",
     "polars>=1.0",

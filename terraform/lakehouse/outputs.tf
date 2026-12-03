@@ -80,3 +80,16 @@ output "motherduck_role_arn" {
   description = "Role the lhs-motherduck CLI profile assumes (MotherDuck and DuckDB read silver and gold, ADR 0027)."
   value       = aws_iam_role.motherduck.arn
 }
+
+output "msk_bootstrap" {
+  description = "MSK Serverless bootstrap address (SASL/IAM), or \"none\" when no streaming window is open."
+  value       = local.msk_bootstrap
+}
+
+output "stream_producer_network" {
+  description = "Network for `aws ecs run-task` of the stream producer: subnets and its security group."
+  value = {
+    subnets        = [for s in aws_subnet.public : s.id]
+    security_group = aws_security_group.stream_producer.id
+  }
+}

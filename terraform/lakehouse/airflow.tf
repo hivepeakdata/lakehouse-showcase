@@ -240,10 +240,13 @@ resource "aws_iam_role" "ecs_execution" {
 
 data "aws_iam_policy_document" "ecs_execution" {
   statement {
-    sid       = "WriteTaskLogs"
-    effect    = "Allow"
-    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-    resources = [for g in aws_cloudwatch_log_group.pipeline : "${g.arn}:log-stream:*"]
+    sid     = "WriteTaskLogs"
+    effect  = "Allow"
+    actions = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = concat(
+      [for g in aws_cloudwatch_log_group.pipeline : "${g.arn}:log-stream:*"],
+      ["${aws_cloudwatch_log_group.stream_producer.arn}:log-stream:*"],
+    )
   }
 
   # GetAuthorizationToken is account-wide (it takes no resource); the pulls name the repository.

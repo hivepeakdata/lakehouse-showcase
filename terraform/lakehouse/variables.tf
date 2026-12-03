@@ -34,3 +34,9 @@ variable "daily_schedule" {
     error_message = "daily_schedule must be a five-field cron expression (not rate()), or null."
   }
 }
+
+variable "streaming_enabled" {
+  type        = bool
+  default     = false
+  description = "Opens a streaming window (ADR 0029): MSK Serverless, the Glue VPC connection, interface endpoints and the 8-hour guard, about $1.50 an hour. Set true in terraform.tfvars to open, false to close; each is an apply."
+}
