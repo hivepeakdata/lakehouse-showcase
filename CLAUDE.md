@@ -146,7 +146,7 @@ matching "Working on ..." section below.
 
 ## Working on streaming (phase 2)
 
-- Read `docs/streaming-design.md` and ADRs 0029-0033 first. One build slice at a time; decisions
+- Read `docs/streaming-design.md` and ADRs 0029-0034 first. One build slice at a time; decisions
   recorded there are settled; if one looks wrong, say so instead of working around it.
 - Streaming runs only in windows: everything that bills by the hour (MSK Serverless, the Glue
   VPC connection, interface endpoints) sits behind `streaming_enabled` in `terraform/lakehouse`,

@@ -1,9 +1,9 @@
 # Streaming design (card authorizations through Kafka and Spark Structured Streaming)
 
 Status: decided (2026-12-02): D1 by the owner (AWS, in demo windows); the owner accepted every
-recommendation in D2-D9 the same day. Recorded in ADRs 0029-0033. Slices 1 (the AWS gate) and
-2 (the producer, local) and 3 (the streaming job, local and one AWS window) passed on
-2026-12-03 (see their as-built sections); slice 4 (the showcase) is next.
+recommendation in D2-D9 the same day. Recorded in ADRs 0029-0033 (and 0034, from slice 3).
+Slices 1 (the AWS gate) and 2 (the producer, local) and 3 (the streaming job, local and one AWS
+window) passed on 2026-12-03 (see their as-built sections); slice 4 (the showcase) is next.
 Depends on: [simulator design](simulator-design.md) (ADR 0001: the same event source drives
 streaming), [bronze design](bronze-design.md) (ADRs 0013-0014: engine-neutral PySpark on Glue
 6.0, bronze is raw), [Airflow design](airflow-design.md) (ADR 0022: steps run as ECS tasks and
@@ -446,7 +446,7 @@ uv run stream check --region us-west-2 --warehouse s3://lhs-<acct>-lakehouse/war
 # on Glue instead: start lhs-stream-transactions with --run-mode check --days FIRST:LAST
 ```
 
-How the job works (ADR 0034, proposed): one query, `foreachBatch` every 30 s; each batch appends
+How the job works (ADR 0034): one query, `foreachBatch` every 30 s; each batch appends
 to `transaction_events` and MERGEs into `spend_by_minute`. The watermark is the job's own
 (Spark's rule, kept by hand because `withWatermark` can't serve a sink that also writes the raw
 rows), stored in the snapshot summary of each append. A window's counts are read back from
@@ -517,8 +517,8 @@ Findings:
 After the window, with the owner's OK, both checkpoints (`lhs_stream/`, 24 objects, and slice 1's
 `gate/`, 10) were deleted from `s3://lhs-<acct>-ops/streaming/checkpoints/` (D2: their offsets
 mean nothing against a new cluster). Still open: maintenance for `lhs_stream` (ADR 0018), which
-must keep the newest stream snapshot (ADR 0034); the window's cost on the bill; ADR 0034's
-acceptance.
+must keep the newest stream snapshot (ADR 0034); the window's cost on the bill. ADR 0034 was
+accepted by the owner the same day.
 
 ## ADRs
 
@@ -533,7 +533,7 @@ acceptance.
 - [0033](adr/0033-the-stream-is-proven-against-the-batch-row-for-row.md): the stream is
   proven against the batch, row for row (D7).
 - [0034](adr/0034-the-aggregate-keeps-its-own-watermark-in-the-snapshot-summary.md)
-  (proposed in slice 3): the aggregate keeps its own watermark, in the snapshot summary (D5).
+  (slice 3): the aggregate keeps its own watermark, in the snapshot summary (D5).
 
 ## Out of scope for this phase
 

@@ -1,6 +1,6 @@
 # ADR 0034: The aggregate keeps its own watermark, in the snapshot summary
 
-- Status: Proposed, 2026-12-03 (slice 3)
+- Status: Accepted by the owner, 2026-12-03 (proposed in slice 3)
 - Date: 2026-12-03
 
 ## Context
