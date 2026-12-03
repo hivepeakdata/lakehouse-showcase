@@ -456,3 +456,83 @@ def test_stream_entry_parses_days():
     module_spec.loader.exec_module(entry)
     assert entry.parse_days("2026-10-15:2026-10-17")[-1] == date(2026, 10, 17)
     assert entry.parse_days("2026-10-15,2026-10-20") == [date(2026, 10, 15), date(2026, 10, 20)]
+
+
+# ---------------------------------------------------------------- stop when idle (slice 4)
+
+
+class FakeQuery:
+    """`awaitTermination` advances a fake clock; `script` gives the status per poll."""
+
+    def __init__(self, writer, clock, script):
+        self.writer, self.clock, self.script = writer, clock, list(script)
+        self.stopped = False
+        self.status = {}
+
+    def awaitTermination(self, timeout=None):  # noqa: N802 (Spark's name)
+        if self.stopped or timeout is None:
+            return True
+        self.clock[0] += timeout
+        if not self.script:
+            return True  # ended on its own
+        rows, self.status = self.script.pop(0)
+        if rows:
+            self.writer.results.append(type("R", (), {"rows": rows})())
+        return False
+
+    def stop(self):
+        self.stopped = True
+
+
+def _idle(script, idle=10.0, grace=600.0):
+    from lhs_stream.job import run_until_idle
+
+    writer = type("W", (), {"results": []})()
+    clock = [0.0]
+    query = FakeQuery(writer, clock, script)
+    stopped = run_until_idle(
+        query, writer, idle, poll_seconds=5, clock=lambda: clock[0], first_event_grace=grace
+    )
+    return stopped, query, clock[0]
+
+
+def test_idle_stop_waits_for_the_first_event():
+    quiet = [(0, {})] * 6  # 30 s with nothing: the producer hasn't started
+    stopped, query, t = _idle(quiet + [(10, {})] + [(0, {})] * 3)
+    assert stopped and query.stopped and t == 45  # the event at 35 s, then 10 s idle
+
+
+def test_idle_stop_ends_a_run_that_never_sees_an_event():
+    stopped, query, t = _idle([(0, {})] * 20, grace=60)
+    assert stopped and query.stopped and t == 60
+
+
+def test_idle_stop_never_stops_during_a_batch_or_with_data_waiting():
+    script = [(10, {}), (0, {"isDataAvailable": True}), (0, {}), (0, {"isTriggerActive": True})]
+    script += [(0, {}), (0, {})]
+    stopped, query, t = _idle(script)
+    # Data waiting at 10 s resets the clock; idle 10 s at 20 s, but a trigger is active then.
+    assert stopped and t == 25
+
+
+def test_idle_stop_returns_false_when_the_query_ends_on_its_own():
+    stopped, query, _ = _idle([(5, {}), (0, {})])
+    assert not stopped and not query.stopped
+
+
+def test_a_stream_stops_itself_once_drained(spark, spec, landing_root, tmp_path):
+    from lhs_stream.job import run_until_idle
+
+    catalog = stream_catalog(spark, tmp_path / "wh", spec)
+    source_dir = tmp_path / "source"
+    messages = list(sm.landing_day(sm.Topic(), landing_root, PLATFORM, DAY))
+    for i, chunk in enumerate(sm.chunks(messages, BATCH)):
+        sm.write_batch(chunk, source_dir / f"{i:04d}.parquet", mtime=1e9 + i)
+    source = spark.readStream.schema(sm.KAFKA_DDL).parquet(str(source_dir))
+    query, writer = start(
+        spark, source, catalog, spec, str(tmp_path / "cp"), "run", {"processingTime": "1 second"}
+    )
+    assert run_until_idle(query, writer, idle_seconds=2, poll_seconds=0.5)
+    assert not query.isActive
+    spark.sql(f"REFRESH TABLE {table_ident(catalog, EVENTS)}")  # the query's own session wrote it
+    assert spark.table(table_ident(catalog, EVENTS)).count() == len(messages)

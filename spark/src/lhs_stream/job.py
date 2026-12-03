@@ -44,6 +44,8 @@ the same offsets:
 from __future__ import annotations
 
 import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from pyspark.sql import Column, DataFrame, SparkSession
@@ -449,3 +451,42 @@ def start(
     )
     writer.bind(str(query.id))
     return query, writer
+
+
+def run_until_idle(
+    query: StreamingQuery,
+    writer: StreamWriter,
+    idle_seconds: float,
+    poll_seconds: float = 5.0,
+    clock: Callable[[], float] = time.monotonic,
+    first_event_grace: float = 600.0,
+) -> bool:
+    """Wait on the query; stop it once it has read events and then `idle_seconds` pass with none.
+
+    For a window run by a workflow (slice 4): the replay ends, the query drains what is left and
+    stops itself, so the run ends SUCCEEDED and an orchestrator can wait for it like any job. It
+    waits up to `first_event_grace` seconds for the first event (the producer may start after the
+    job; a retried run may find everything already read, and then it ends instead of hanging),
+    and never stops while a batch runs or the source reports data, so a stop never leaves an
+    unfinished batch. Returns
+    True when it stopped for idleness, False when the query ended on its own; a failed query
+    raises from `awaitTermination`.
+    """
+    seen, last, started = 0, None, clock()
+    while True:
+        if query.awaitTermination(poll_seconds):
+            return False
+        rows, now = sum(r.rows for r in writer.results), clock()
+        status = query.status
+        if rows != seen or (seen and status.get("isDataAvailable")):
+            seen, last = rows, now  # new events, or more waiting: not idle
+            continue
+        # An idle trigger is briefly active too (it asks Kafka for offsets): wait, don't reset.
+        if status.get("isTriggerActive"):
+            continue
+        idle = now - (started if last is None else last)
+        if idle >= (first_event_grace if last is None else idle_seconds):
+            print(f"lhs_stream: {seen} events, idle {idle:.0f} s: stopping", flush=True)
+            query.stop()
+            query.awaitTermination()
+            return True

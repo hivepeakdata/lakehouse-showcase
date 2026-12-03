@@ -15,9 +15,12 @@ Job arguments (Terraform's defaults, terraform/lakehouse/streaming.tf):
   --spec          s3://lhs-<acct>-ops/jobs/.../platforms.yml     --platform  expense_product
   --region        us-west-2
   --days          check only: YYYY-MM-DD[,YYYY-MM-DD...] or FIRST:LAST
+  --stop-when-idle  stream only: seconds without new events, after the first, before the query
+                  stops itself and the run ends SUCCEEDED (lhs_stream_window); 0 = never (default)
   --JOB_RUN_ID    added by Glue; stamped on rows as `_run_id`
 
-The stream runs until the job is stopped (`aws glue batch-stop-job-run`) or its timeout. The
+The stream runs until the job is stopped (`aws glue batch-stop-job-run`), its timeout, or, with
+--stop-when-idle, until the replay has drained. The
 topic must exist before it starts (`stream_produce.sh create-topic`; slice 1's finding).
 """
 
@@ -31,7 +34,7 @@ from pyspark.sql import SparkSession
 
 from lhs_bronze.spec import load_spec
 from lhs_stream.cli import days_from, run_checks
-from lhs_stream.job import start
+from lhs_stream.job import run_until_idle, start
 
 CATALOG = "lhs"  # configured by the job's --conf (terraform/lakehouse/streaming.tf)
 
@@ -64,6 +67,7 @@ def main(argv: list[str]) -> None:
     p.add_argument("--platform", default="expense_product")
     p.add_argument("--region", required=True)
     p.add_argument("--days", default="")
+    p.add_argument("--stop-when-idle", type=float, default=0)
     p.add_argument("--JOB_RUN_ID", default="unknown")
     # Glue adds its own arguments (--JOB_NAME, --TempDir, ...); ignore what isn't ours.
     args, _ = p.parse_known_args(argv)
@@ -92,9 +96,12 @@ def main(argv: list[str]) -> None:
         .options(**IAM_OPTIONS)
         .load()
     )
-    query, _ = start(spark, source, CATALOG, spec, args.checkpoint, args.JOB_RUN_ID)
+    query, writer = start(spark, source, CATALOG, spec, args.checkpoint, args.JOB_RUN_ID)
     print(f"lhs_stream: {args.topic} -> {CATALOG}.lhs_stream, query {query.id}", flush=True)
-    query.awaitTermination()
+    if args.stop_when_idle > 0:
+        run_until_idle(query, writer, args.stop_when_idle)
+    else:
+        query.awaitTermination()
 
 
 if __name__ == "__main__":
