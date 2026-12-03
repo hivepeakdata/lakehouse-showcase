@@ -5,8 +5,11 @@
 # the Glue database, roles, security groups, log groups, job code and the job and task
 # definitions.
 #
-# Slice 1 (the gate) runs spark/glue/stream_gate.py and scripts/stream_gate_produce.py: 1,000
-# messages from a producer task, through MSK with IAM auth, into lhs_stream.gate_events.
+# Slice 1 (the gate) ran spark/glue/stream_gate.py: 1,000 messages from a producer task, through
+# MSK with IAM auth, into lhs_stream.gate_events; its job stays defined for the record.
+# Slice 3: the producer task runs scripts/stream_produce.sh (`sim stream`, ADR 0030), and the job
+# lhs-stream-transactions runs spark/glue/stream_entry.py (`lhs_stream`, ADRs 0031, 0033, 0034)
+# into lhs_stream.transaction_events and lhs_stream.spend_by_minute.
 
 locals {
   stream_on           = var.streaming_enabled
@@ -212,7 +215,7 @@ resource "aws_scheduler_schedule" "stream_guard" {
   target {
     arn      = aws_sns_topic.alerts.arn
     role_arn = aws_iam_role.stream_guard.arn
-    input    = "lhs streaming: the window (MSK Serverless lhs-stream, about $1.50 an hour) has been open for 8 hours. Close it: streaming_enabled = false in terraform/lakehouse/terraform.tfvars, then terraform apply. Stop the Glue job lhs-stream-gate first if it is running."
+    input    = "lhs streaming: the window (MSK Serverless lhs-stream, about $1.50 an hour) has been open for 8 hours. Close it: stop the Glue job lhs-stream-transactions (or lhs-stream-gate) if it is running, then streaming_enabled = false in terraform/lakehouse/terraform.tfvars and terraform apply."
   }
 
   lifecycle {
@@ -238,6 +241,30 @@ resource "aws_s3_object" "stream_jar" {
   # Not etag: the two ~10 MB jars go up in parts, so S3's ETag is never their MD5 and every plan
   # would show a change. source_hash is compared locally.
   source_hash = filemd5("${local.stream_jar_dir}/${each.key}")
+}
+
+# Slice 3: the job's entry point, the spark/src zip (lhs_bronze and lhs_stream; the same archive
+# as the bronze jobs', copied under the stream prefix so the stream role reads only its own
+# code) and the spec it builds the message schema from (ADR 0030).
+resource "aws_s3_object" "stream_entry" {
+  bucket = aws_s3_bucket.zone["ops"].id
+  key    = "${local.stream_jobs_prefix}/stream_entry.py"
+  source = "${local.repo}/spark/glue/stream_entry.py"
+  etag   = filemd5("${local.repo}/spark/glue/stream_entry.py")
+}
+
+resource "aws_s3_object" "stream_code" {
+  bucket = aws_s3_bucket.zone["ops"].id
+  key    = "${local.stream_jobs_prefix}/lhs_spark.zip"
+  source = data.archive_file.lhs_bronze.output_path
+  etag   = data.archive_file.lhs_bronze.output_md5
+}
+
+resource "aws_s3_object" "stream_spec" {
+  bucket = aws_s3_bucket.zone["ops"].id
+  key    = "${local.stream_jobs_prefix}/platforms.yml"
+  source = "${local.repo}/simulator/config/platforms.yml"
+  etag   = filemd5("${local.repo}/simulator/config/platforms.yml")
 }
 
 resource "aws_cloudwatch_log_group" "stream" {
@@ -292,6 +319,52 @@ resource "aws_glue_job" "stream_gate" {
   depends_on = [aws_cloudwatch_log_group.stream]
 }
 
+# --- The Glue streaming job (slice 3: lhs_stream) ---------------------------------------------
+# Runs until stopped (`aws glue batch-stop-job-run`) or the 6-hour timeout. Start it only after
+# the topic exists (`stream_produce.sh create-topic`; slice 1's finding). `--run-mode check
+# --days FIRST:LAST` runs `stream check` instead and ends.
+
+resource "aws_glue_job" "stream" {
+  name              = "lhs-stream-transactions"
+  description       = "lhs.transactions.v1 from MSK Serverless to lhs_stream.transaction_events and spend_by_minute"
+  role_arn          = aws_iam_role.stream_glue.arn
+  glue_version      = "6.0"
+  worker_type       = "G.1X"
+  number_of_workers = 2   # the minimum (2 DPU)
+  timeout           = 360 # minutes: ends a forgotten job (ADR 0029)
+  max_retries       = 0
+  connections       = local.stream_on ? [aws_glue_connection.stream[0].name] : []
+
+  execution_property {
+    max_concurrent_runs = 1 # one query per checkpoint
+  }
+
+  command {
+    name            = "gluestreaming"
+    script_location = "s3://${aws_s3_object.stream_entry.bucket}/${aws_s3_object.stream_entry.key}"
+    python_version  = "3"
+  }
+
+  default_arguments = {
+    "--job-language"           = "python"
+    "--datalake-formats"       = "iceberg"
+    "--conf"                   = local.stream_spark_conf
+    "--extra-jars"             = join(",", [for j in aws_s3_object.stream_jar : "s3://${j.bucket}/${j.key}"])
+    "--extra-py-files"         = "s3://${aws_s3_object.stream_code.bucket}/${aws_s3_object.stream_code.key}"
+    "--custom-logGroup-prefix" = local.stream_log_dir
+    "--job-bookmark-option"    = "job-bookmark-disable"
+    "--run-mode"               = "stream"
+    "--bootstrap"              = local.msk_bootstrap
+    "--topic"                  = "lhs.transactions.v1"
+    "--checkpoint"             = "s3://${local.bucket_names["ops"]}/${local.stream_checkpoints}/lhs_stream"
+    "--group-prefix"           = local.stream_group_prefix
+    "--spec"                   = "s3://${aws_s3_object.stream_spec.bucket}/${aws_s3_object.stream_spec.key}"
+    "--region"                 = var.region
+  }
+
+  depends_on = [aws_cloudwatch_log_group.stream]
+}
+
 # --- The producer task --------------------------------------------------------------------------
 
 resource "aws_ecs_task_definition" "stream_producer" {
@@ -315,7 +388,9 @@ resource "aws_ecs_task_definition" "stream_producer" {
       name      = local.pipeline_container
       image     = "${aws_ecr_repository.pipeline.repository_url}@${var.pipeline_image_digest}"
       essential = true
-      command   = ["uv", "run", "--project", "simulator", "python", "scripts/stream_gate_produce.py", "--help"]
+      # The default creates the topic; a replay overrides the command:
+      # ["scripts/stream_produce.sh", "replay", "2026-10-15", "2026-10-21", "--speed", "0"].
+      command = ["scripts/stream_produce.sh", "create-topic"]
       environment = [
         { name = "AWS_REGION", value = var.region },
         { name = "AWS_DEFAULT_REGION", value = var.region },
@@ -448,6 +523,39 @@ data "aws_iam_policy_document" "stream_glue" {
     resources = ["${aws_s3_bucket.zone["ops"].arn}/${local.stream_jobs_prefix}/*"]
   }
 
+  # `stream check` compares with bronze's transactions (ADR 0033): read that one table, nothing
+  # else of bronze, nothing of truth (ADR 0017).
+  statement {
+    sid       = "ListBronzeTransactions"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.zone["lakehouse"].arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["${local.bronze_prefix}/transactions", "${local.bronze_prefix}/transactions/*"]
+    }
+  }
+
+  statement {
+    sid       = "ReadBronzeTransactions"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.zone["lakehouse"].arn}/${local.bronze_prefix}/transactions/*"]
+  }
+
+  statement {
+    sid     = "BronzeTransactionsCatalog"
+    effect  = "Allow"
+    actions = ["glue:GetDatabase", "glue:GetTable"]
+    resources = [
+      local.glue_catalog_arn,
+      aws_glue_catalog_database.bronze.arn,
+      "arn:aws:glue:${var.region}:${var.showcase_account_id}:table/${local.bronze_db}/transactions",
+    ]
+  }
+
   # Iceberg's Glue catalog in lhs_stream, and the job's VPC connection.
   statement {
     sid    = "StreamCatalog"
@@ -553,6 +661,35 @@ data "aws_iam_policy_document" "stream_producer" {
     ]
     resources = ["${local.kafka_arn_base}:topic/${local.msk_cluster_name}/*/${local.stream_topic_prefix}*"]
   }
+}
+
+data "aws_iam_policy_document" "stream_producer_landing" {
+  # `sim stream` reads the landing days it replays (slice 2's finding): transactions only.
+  statement {
+    sid       = "ListLandingTransactions"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.zone["landing"].arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["expense_product/transactions/*"]
+    }
+  }
+
+  statement {
+    sid       = "ReadLandingTransactions"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.zone["landing"].arn}/expense_product/transactions/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "stream_producer_landing" {
+  name   = "stream-producer-landing"
+  role   = aws_iam_role.stream_producer.id
+  policy = data.aws_iam_policy_document.stream_producer_landing.json
 }
 
 resource "aws_iam_role_policy" "stream_producer" {
