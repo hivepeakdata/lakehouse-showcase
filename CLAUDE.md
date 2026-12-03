@@ -39,7 +39,7 @@ docs/
   motherduck-design.md   design and build slices for querying silver and gold from MotherDuck
                          and DuckDB (complete; ADRs 0026-0027)
   streaming-design.md    phase 2: Kafka (MSK Serverless) and Spark Structured Streaming in
-                         demo windows (ADRs 0029-0033; slices 1-2 passed)
+                         demo windows (ADRs 0029-0034; slices 1-3 passed)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
                          watching and stopping the showcase)
   adr/                   architecture decision records

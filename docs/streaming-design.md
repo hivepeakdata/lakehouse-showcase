@@ -2,8 +2,8 @@
 
 Status: decided (2026-12-02): D1 by the owner (AWS, in demo windows); the owner accepted every
 recommendation in D2-D9 the same day. Recorded in ADRs 0029-0033. Slices 1 (the AWS gate) and
-2 (the producer, local) passed on 2026-12-03 (see their as-built sections); slice 3 (the
-streaming job) is built and tested locally; its AWS window is next.
+2 (the producer, local) and 3 (the streaming job, local and one AWS window) passed on
+2026-12-03 (see their as-built sections); slice 4 (the showcase) is next.
 Depends on: [simulator design](simulator-design.md) (ADR 0001: the same event source drives
 streaming), [bronze design](bronze-design.md) (ADRs 0013-0014: engine-neutral PySpark on Glue
 6.0, bronze is raw), [Airflow design](airflow-design.md) (ADR 0022: steps run as ECS tasks and
@@ -424,6 +424,94 @@ Choices made in the slice, not spelled out by the ADR:
   day, so `spend_by_minute` will count them as late, and the check must expect that.
 - Kafka timestamps are milliseconds. The value keeps `updated_at` to the microsecond, and
   `stream check` should compare the value, not the Kafka timestamp.
+
+## As built: slice 3 (2026-12-03)
+
+Code: `spark/src/lhs_stream/` (`schema.py`, `job.py`, `check.py`, `cli.py`),
+`spark/glue/stream_entry.py`, `spark/tests/test_stream.py` and `stream_messages.py` (commit
+`f73af19`); Terraform in `streaming.tf` (commit `cb10425`) and `engines.tf` (this commit). One
+window, 17:09:57 to 17:36:38 UTC (26.7 minutes from the start of the opening apply to the end of
+the closing one), image `cb1042584ab5`.
+
+```bash
+cd spark
+uv run stream check --region us-west-2 --warehouse s3://lhs-<acct>-lakehouse/warehouse \
+    --from 2026-11-26 --to 2026-12-02          # read-only credentials, 55 s on a laptop
+# on Glue instead: start lhs-stream-transactions with --run-mode check --days FIRST:LAST
+```
+
+How the job works (ADR 0034, proposed): one query, `foreachBatch` every 30 s; each batch appends
+to `transaction_events` and MERGEs into `spend_by_minute`. The watermark is the job's own
+(Spark's rule, kept by hand because `withWatermark` can't serve a sink that also writes the raw
+rows), stored in the snapshot summary of each append. A window's counts are read back from
+`transaction_events` in the batch whose watermark closes it; later events for it are its
+`late_events`. Each append records the query id and batch id and is skipped when already there;
+each spend row records the micro-batch that last changed it.
+
+**Local (part A):** 21 tests in `spark/tests/test_stream.py` (no Kafka, no network; messages
+built by `sim stream`'s own encoder, a file source as Kafka), whole spark suite 58 passed.
+
+**AWS (part B):**
+
+| Check | Result |
+|---|---|
+| Terraform (`apply`, 9 added, 2 changed, 4 replaced) | Pass: Glue job `lhs-stream-transactions`; producer reads landing transactions; `lhs-stream-glue` reads `lhs_bronze.transactions`; the three batch task definitions repinned to the new image |
+| Open the window (`apply`, 8 added, 2 changed, 1 replaced) | Pass, 3 min 31 s (MSK 3 min 19 s, endpoints 33-64 s) |
+| Topic (`stream_produce.sh create-topic` on Fargate) | Pass: `lhs.transactions.v1` created with `retention.ms=-1`, then the job started (query up 2 min 14 s after `start-job-run`) |
+| Replay (`stream_produce.sh replay 2026-11-26 2026-12-02 --shuffle-seconds 300`, speed 1440) | Pass: 14,152/14,152 delivered in 420.5 s, 0 failed; the producer read `s3://` landing through pyarrow with the task role (slice 2's open question) |
+| Latency, producer's day complete to its last row in Iceberg | 16 s for 2026-11-26 and for 11-27 (30 s trigger). The Kafka timestamp is event time, so it can't measure latency |
+| Kill mid-replay (`batch-stop-job-run` at 17:20:42, during day 3) | The kill landed between batch 7's two commits: its append was in, its MERGE wasn't. Run 2 skipped the append (`replayed: append skipped`) and redid only the MERGE (798 rows) |
+| Restart | Two needed (finding below): run 2 failed after committing batch 7; run 3 (17:24:34) read the backlog in one batch of 6,843 events |
+| Rows in Iceberg, read by Athena | Pass: 14,152 rows, 14,152 distinct (partition, offset), all 6 partitions, 0 parse errors; `spend_by_minute` 14,030 counted + 109 late = 14,139 = 14,152 − 13 still open |
+| `stream check` for the 7 days | Pass for every day: rows equal bronze (2,580 / 2,622 / 1,746 / 1,375 / 1,933 / 1,894 / 2,002), checksums equal, 0 re-reads, 0 parse errors, every closed window equal to its events; 13 events of 2026-12-02 in windows still open |
+| MotherDuck and local DuckDB (`lhs-motherduck`, Glue Iceberg REST) | Pass after `lhs_stream` was added to the engine read policy (`apply`, 1 changed): both read 14,152 rows, amounts 1,816,221.44 and the same spend totals as Athena; 1.0 s and 3.6 s |
+| Close the window (`apply`, 1 added, 2 changed, 8 destroyed) | Pass, 2 min 30 s (MSK 1 min 57 s, endpoints 2 min 24 s); the next `plan` showed no changes |
+| Glue time | 1,127 DPU-seconds over three runs (0.31 DPU-hours) |
+
+**Cost of the window, estimated** from the measured times and D9's prices (the bill shows it in
+about a day): MSK 26 min, about $0.33; endpoints 8 endpoint-AZs for 26 min, about $0.04; Glue
+0.31 DPU-hours, about $0.10; producer task, under $0.01. **About $0.47 for the window**, in line
+with D9's $1.50 an hour with the job running throughout.
+
+Findings:
+
+- **Two column names from D5 clash.** Landing already has a `_batch_id` (the simulator's daily
+  batch), so the micro-batch is `_micro_batch_id`; Iceberg reserves `_partition` and refuses
+  DELETE, UPDATE and MERGE on a table with such a column (slice 1's append-only gate never hit
+  it), so the partition is `_kafka_partition`. D5 and ADR 0031 amended; a schema guard fails on
+  either kind of clash.
+- **Glue 6.0's own Kafka source fails the first batch after a restart when that batch is a
+  replay.** The stack shows Glue loads `spark-sql-kafka-0-10_2.13-4.1.1-amzn-0`, its own build,
+  ahead of the jar in `--extra-jars` (slice 1's "no classpath conflict" is right, but ours isn't
+  the one used). `KafkaMicroBatchStream.metrics` throws a NullPointerException while building the
+  progress report, because the run replayed a batch from the offset log without fetching the
+  latest offsets. It happens after the batch's sink writes and its commit-log entry, so a second
+  restart starts a new batch and runs normally. Exactly once holds (the batch-id guards make a
+  repeated replay harmless), but recovery from an unfinished batch takes two restarts. The
+  slice 4 runbook must say so, and an Airflow window workflow can retry the start once.
+- **Restarting right after a stop:** `start-job-run` within seconds of the run reaching STOPPED
+  fails with `ConcurrentRunsExceededException`; a retry 12 s later worked.
+- **Spark 4.1 can't plan a MERGE whose source still reads an Iceberg table** (`No plan for
+  TableReference`): the spend source is cut with `localCheckpoint()` first.
+- **Long-lived sessions cache Iceberg metadata,** and the streaming query commits through its
+  own cloned session: `stream check` refreshes the tables before reading.
+- **PySpark reads a naive `datetime` literal in the Python process's local zone,** which shifted
+  the check's day by the laptop's offset: the check compares UTC dates and refuses a non-UTC
+  session.
+- **Spark's Iceberg catalog writes `warehouse/<db>.db/`, dbt writes `warehouse/<db>/`:** the
+  engine read policy maps each database to its own prefix.
+- **A day replayed in two different windows is not harmless, against D2.** A new cluster starts
+  offsets at 0 again, so the check's "remove re-reads of the same partition and offset" doesn't
+  match one day's messages across two windows, and the check fails on the extra rows (correctly
+  reporting them). Within a window, including restarts, it is exact. Replay each day once, or
+  key re-reads on (`_landing_date`, `_event_seq`) if re-replays are wanted.
+- **The image push** took 25 minutes uploading layers; a first attempt hung for 39 minutes in
+  the local builder (OrbStack) before running a step and was stopped.
+
+Still open: deleting the checkpoint `s3://lhs-<acct>-ops/streaming/checkpoints/lhs_stream/`
+before the next window (D2: its offsets mean nothing against a new cluster), with the owner's OK;
+maintenance for `lhs_stream` (ADR 0018), which must keep the newest stream snapshot (ADR 0034);
+the window's cost on the bill; ADR 0034's acceptance.
 
 ## ADRs
 
