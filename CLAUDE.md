@@ -13,8 +13,10 @@ choice, say why in the PR/commit description, and propose an ADR in `docs/adr/` 
 ```
 simulator/        Python data simulator (uv project), complete
   config/platforms.yml   the spec: tables, columns, volumes, distributions (source of truth)
-  src/expense_sim/       package
+  src/expense_sim/       package; stream.py is `sim stream`, the Kafka replay (ADR 0030)
   tests/                 spec tests + invariant tests
+  kafka/                 local single-broker Kafka (docker compose) and check_order.py for an
+                         end-to-end `sim stream` run; not part of pytest
 terraform/        AWS infrastructure (S3 landing and bronze complete; silver/gold add to lakehouse/)
   bootstrap/             management account: the Terraform state bucket. Never destroyed.
   org/                   management account: member account, Identity Center, SCPs, CloudTrail,
@@ -24,7 +26,8 @@ terraform/        AWS infrastructure (S3 landing and bronze complete; silver/gol
                          Destroyed after demos.
 scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011), registering truth's
                   partitions in Glue with truth_partitions.py (ADR 0025); dbt_run.sh (D9);
-                  image_push.sh: build and push the ECS task image (ADR 0022)
+                  image_push.sh: build and push the ECS task image (ADR 0022);
+                  stream_produce.sh: create the topic, replay landing days to Kafka (ADR 0030)
 Dockerfile        the pipeline task image (sim_run.sh and dbt_run.sh on ECS Fargate)
 docs/
   simulator-design.md    design and build slices for the simulator
@@ -36,7 +39,7 @@ docs/
   motherduck-design.md   design and build slices for querying silver and gold from MotherDuck
                          and DuckDB (complete; ADRs 0026-0027)
   streaming-design.md    phase 2: Kafka (MSK Serverless) and Spark Structured Streaming in
-                         demo windows (ADRs 0029-0033; slice 1 passed)
+                         demo windows (ADRs 0029-0033; slices 1-2 passed)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
                          watching and stopping the showcase)
   adr/                   architecture decision records
@@ -147,12 +150,17 @@ matching "Working on ..." section below.
   the owner to close a window when the work in it is done (ADR 0029).
 - Messages are landing rows of `transactions`, JSON, keyed by transaction id, replayed by
   `sim stream`; the consumer's schema comes from `platforms.yml`, never hand-copied (ADR 0030).
+  Timestamps are ISO UTC strings with microseconds and `Z`; decimals are strings.
+- The topic is created by `sim stream --create-only` (`stream_produce.sh create-topic`) with
+  `retention.ms=-1`, before the Glue job starts: messages carry event time, so the default
+  7-day retention would delete a replayed day within minutes (slice 2).
 - `lhs_stream` (in `spark/`) is plain PySpark with Spark's own Kafka source; only
   `spark/glue/stream_entry.py` knows about Glue and Kafka options. `transaction_events` is raw
   like bronze: no dedup, no renames (ADRs 0014, 0031).
 - Kafka authentication is IAM only; no SASL/SCRAM secrets, no keys (ADR 0009).
 - `stream check` must pass for every replayed day: the stream equals bronze row for row (ADR 0033).
-- Tests: no Kafka, no network (`MemoryStream` or a file source, local Iceberg).
+- Tests: no Kafka, no network (`MemoryStream` or a file source, local Iceberg; a fake sink for
+  the producer).
 
 ## Working on Terraform and AWS
 
@@ -206,6 +214,12 @@ uv run sim validate                       # validate the spec
 uv run pytest                             # all tests
 uv run ruff check . && uv run ruff format .
 uv run sim backfill --scale 0.01 --as-of 2026-11-01 --out output
+# replay landing days to Kafka (streaming slice 2), here to the local broker in kafka/
+docker compose -f kafka/docker-compose.yml up -d
+uv run sim stream --bootstrap 127.0.0.1:9092 --auth plaintext --create-only
+uv run sim stream --bootstrap 127.0.0.1:9092 --auth plaintext --from 2026-10-15 --speed 0
+uv run python kafka/check_order.py --day 2026-10-15 --landing output/landing
+docker compose -f kafka/docker-compose.yml down -v
 ```
 
 ```bash

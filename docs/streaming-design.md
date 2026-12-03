@@ -1,8 +1,9 @@
 # Streaming design (card authorizations through Kafka and Spark Structured Streaming)
 
 Status: decided (2026-12-02): D1 by the owner (AWS, in demo windows); the owner accepted every
-recommendation in D2-D9 the same day. Recorded in ADRs 0029-0033. Slice 1 (the AWS gate) passed
-on 2026-12-03 (see its as-built section); slice 2 (the producer) is next.
+recommendation in D2-D9 the same day. Recorded in ADRs 0029-0033. Slices 1 (the AWS gate) and
+2 (the producer, local) passed on 2026-12-03 (see their as-built sections); slice 3 (the
+streaming job) is next.
 Depends on: [simulator design](simulator-design.md) (ADR 0001: the same event source drives
 streaming), [bronze design](bronze-design.md) (ADRs 0013-0014: engine-neutral PySpark on Glue
 6.0, bronze is raw), [Airflow design](airflow-design.md) (ADR 0022: steps run as ECS tasks and
@@ -324,6 +325,102 @@ Findings for later slices:
 Still open: a batch run (`lhs_daily`) while a window is open (its STS and Logs calls then go
 through the endpoints; the endpoint group admits `lhs-ecs-tasks`); the `us-west-2` prices
 against the pricing pages; the window's cost on the bill (it takes about a day to appear).
+
+## As built: slice 2 (2026-12-03)
+
+Local only: no AWS, no Terraform. Code: `simulator/src/expense_sim/stream.py` (wired into
+`cli.py` as `sim stream`), `simulator/tests/test_stream.py`, `scripts/stream_produce.sh`, and a
+local broker in `simulator/kafka/` (`docker-compose.yml`, `check_order.py`).
+
+```bash
+cd simulator
+uv run sim stream --bootstrap <servers> --create-only           # the topic, nothing published
+uv run sim stream --bootstrap <servers> --from 2026-10-15 --to 2026-10-21 \
+    --landing s3://lhs-<acct>-landing [--speed 1440] [--shuffle-seconds 300 --shuffle-share 0.1]
+scripts/stream_produce.sh create-topic                          # what the ECS task runs
+scripts/stream_produce.sh replay 2026-10-15 2026-10-21 --shuffle-seconds 300
+```
+
+What it does, as ADR 0030 says: reads `landing/expense_product/transactions/dt=D/` (a local path
+or `s3://`, through pyarrow's filesystem), orders each day by `updated_at` then `id`, and
+publishes one JSON message per row to `lhs.transactions.v1` (6 partitions): key the `id`, value
+the landing columns as they are plus `_landing_date` and `_event_seq`, timestamp `updated_at`.
+`confluent-kafka` with AWS's IAM signer (OAUTHBEARER, as slice 1's gate producer), idempotent,
+`acks=all`. A day without a landing folder publishes nothing and the replay goes on. The Kafka
+client is behind a small `Sink` interface; the tests use a fake.
+
+Choices made in the slice, not spelled out by the ADR:
+
+- **JSON encoding:** timestamps as ISO 8601 UTC strings with microseconds and `Z`, decimals as
+  strings (`"50.41"`), dates as `YYYY-MM-DD`, nulls as `null`. Decimals as strings because no
+  JSON consumer can then read money as a float. Spark 4.1.1's `from_json` reads all three
+  exactly into `timestamp`, `decimal(18,2)` and `date` (checked locally). The value is built
+  vectorized (polars casts, then `write_ndjson`), not row by row.
+- **Pacing clock clamped to the landing day's midnight.** About 1% of a landing day is late rows
+  1-5 days old (ADR 0008). Ordered by `updated_at` they come first, and pacing on their raw gaps
+  would make a day take up to six minutes at `--speed 1440`, mostly waiting. Each row's release
+  time is `max(updated_at, D 00:00)`. The order is unchanged; the late rows go out at the start
+  of their landing day, which is when the batch path sees them. One replay clock runs across
+  all the days of a run. The pacer measures from the first release, not the last message, so
+  sleep overshoot doesn't add up, and it sleeps at most 1 s at a time so the client can serve
+  callbacks and IAM token refreshes.
+- **The shuffle:** `--shuffle-share` (default 10%) of the rows are released up to
+  `--shuffle-seconds` later. The randomness comes from `RunRng(seed).for_key("stream_shuffle",
+  "transactions", day)`, keyed by day as in ADR 0002, so a day shuffles the same alone or inside
+  a range. `--seed` defaults to the spec's seed. `_event_seq` is the position in the publish
+  order, so a delayed event has a larger `_event_seq` than events that happened after it.
+- **Partitioner `murmur2_random`** (the Java client's) instead of librdkafka's default
+  `consistent_random`, so a key lands on the partition a Java or Spark producer would choose.
+- **`--create-only`** creates the topic and exits (slice 1: the Glue job fails if it starts
+  first). Every replay also ensures the topic exists. An existing topic is left as it is.
+- **`--auth plaintext`** is for the local broker. On AWS the default is `iam`.
+
+**Measured:**
+
+| Check | Result |
+|---|---|
+| pytest `simulator/tests/test_stream.py`, fake sink, no network | 18 tests, each under 0.2 s (they share the session's cached scale-0.01 run). They cover ordering, keys, timestamps, the value columns (both sides of the 2024-07-01 rename), exact round-trips of decimals and timestamps, pacing on an injected clock, the seeded shuffle, missing days, the CLI and the topic config |
+| Whole simulator suite | 238 passed |
+| Local Kafka 4.1.1 (KRaft, one broker), 2026-10-15 at `--speed 0` | 228/228 delivered in 0.1 s. `check_order.py` read them back in event-time order on all 6 partitions (32-46 each): `_event_seq` increasing, key = `id`, Kafka timestamp = `updated_at`, every transaction on one partition. 227 transactions for 228 messages: a landing duplicate, kept |
+| Seven days (2026-10-15 to 21) through `stream_produce.sh`, `--shuffle-seconds 300` | 1,224/1,224 delivered in 0.1 s. Every day complete. 25 events (2%) arrived behind a later event, median 65 s behind |
+| 2026-10-22 at the default `--speed 1440` | 217/217 delivered in 59.7 s: a day in a minute |
+| Retention (the finding below) | First run, default 7-day `retention.ms`: the broker deleted 12 of 2026-10-22's 217 messages during the run, along with the earlier days. With `retention.ms=-1`, all 1,441 messages of the eight days were still there after the broker's next retention pass. In the same pass, a control topic with the default retention lost all 228 messages of 2026-10-15 ("Deleting segment ... due to retention time") |
+
+**Findings for slice 3:**
+
+- **Event-time timestamps and time-based retention don't mix.** A segment is deleted once its
+  newest timestamp is older than `retention.ms`, measured against the broker's clock. A replayed
+  day is months or years old, so under the default 7 days the broker deletes it at its next
+  retention pass (every 5 minutes on Apache Kafka), maybe before the job has read it. The
+  producer creates the topic with `retention.ms=-1` (MSK Serverless allows it: "Unlimited; set
+  it to -1"). The topic dies with the window's cluster, so this costs nothing. Two consequences:
+  the topic must be created by `create-topic`, not by anything else with default settings; and
+  keeping `updated_at` as the timestamp (ADR 0030) is what makes this necessary. The
+  alternative, `message.timestamp.type=LogAppendTime`, would lose event time from the Kafka
+  timestamp; the value would still carry it.
+- **Terraform change (slice 3):**
+  - `lhs-stream-producer` needs `s3:ListBucket` on the landing bucket (condition `s3:prefix`
+    `expense_product/transactions/*`) and `s3:GetObject` on
+    `expense_product/transactions/*`. The buckets use SSE-S3, so no KMS grant.
+  - Creating the topic with a config needs only `kafka-cluster:CreateTopic`, which the role has
+    (MSK's topic-operations table).
+  - The producer task definition's command becomes `scripts/stream_produce.sh` (today it is the
+    gate script with `--help`).
+  - The image must be rebuilt from this commit and pushed.
+- **Unverified until AWS:** reading `s3://` through pyarrow with the ECS task role. pyarrow's
+  S3 filesystem uses the AWS C++ SDK's default credential chain, which includes container
+  credentials. If it fails, `stream_produce.sh` can `aws s3 sync` the days to local disk first.
+  The IAM path through `KafkaSink` is the same as slice 1's gate producer, which passed.
+- **Lateness is global, ordering per partition.** Spark's watermark is the maximum event time
+  seen across all partitions minus the delay, so the shuffled events are late against the whole
+  stream. Within one partition they rarely look late (at most one per day per partition here).
+  At scale 0.01 events are minutes apart, so a 300 s shuffle reorders only 2% of events. Use
+  scale 0.1 days, or a larger `--shuffle-seconds`, for a convincing late-data demo.
+- **Late landing rows are very late for the aggregate.** Rows 1-5 days old go out at the start
+  of their landing day. That is behind any 10-minute watermark carried over from the previous
+  day, so `spend_by_minute` will count them as late, and the check must expect that.
+- Kafka timestamps are milliseconds. The value keeps `updated_at` to the microsecond, and
+  `stream check` should compare the value, not the Kafka timestamp.
 
 ## ADRs
 
