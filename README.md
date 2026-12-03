@@ -18,13 +18,17 @@ An end-to-end lakehouse on AWS built around a simulated expense-management produ
 6. **Orchestration and infra**: Airflow on MWAA Serverless, each step an ECS Fargate task or Glue
    job under its own role, and Terraform. [Design](docs/airflow-design.md)
 
-**Phase 2:** streaming card authorizations through Kafka and Spark Structured Streaming.
-**Phase 3:** CI, data contracts, governance (PII masking), cost write-up.
-**Later:** Snowflake and Databricks on the same tables, reusing MotherDuck's access pattern (one
-read-only role per engine, one shared read policy). Moved out of phase 1 on 2026-12-02: MotherDuck
-already shows an engine outside AWS reading the lakehouse with the same answer as Athena.
+- **Phase 2:** streaming card authorizations through Kafka and Spark Structured Streaming.
+- **Phase 3:** CI, data contracts, governance (PII masking), cost write-up.
+- **Later:** Snowflake and Databricks on the same tables, reusing MotherDuck's access pattern (one
+  read-only role per engine, one shared read policy). Moved out of phase 1 on 2026-12-02:
+  MotherDuck already shows an engine outside AWS reading the lakehouse with the same answer as
+  Athena.
 
 Decisions are recorded in [docs/adr](docs/adr).
+
+Built with Claude Code as a pair programmer. I set the requirements, made the design decisions
+recorded in the ADRs, and reviewed and ran every step against real AWS.
 
 ## Running the showcase
 
