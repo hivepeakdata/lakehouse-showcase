@@ -508,9 +508,9 @@ Findings:
 - **The image push** took 25 minutes uploading layers; a first attempt hung for 39 minutes in
   the local builder (OrbStack) before running a step and was stopped.
 
-Still open: deleting the checkpoint `s3://lhs-<acct>-ops/streaming/checkpoints/lhs_stream/`
-before the next window (D2: its offsets mean nothing against a new cluster), with the owner's OK;
-maintenance for `lhs_stream` (ADR 0018), which must keep the newest stream snapshot (ADR 0034);
+After the window, with the owner's OK, both checkpoints (`lhs_stream/`, 24 objects, and slice 1's
+`gate/`, 10) were deleted from `s3://lhs-<acct>-ops/streaming/checkpoints/` (D2: their offsets mean
+nothing against a new cluster). Still open: maintenance for `lhs_stream` (ADR 0018), which must keep the newest stream snapshot (ADR 0034);
 the window's cost on the bill; ADR 0034's acceptance.
 
 ## ADRs
