@@ -1,0 +1,48 @@
+# ADR 0031: The streaming job is engine-neutral PySpark with Spark's own Kafka source
+
+- Status: Accepted by the owner, 2026-12-02 (extends ADR 0013 to streaming)
+- Date: 2026-12-02
+
+## Context
+
+Bronze runs as Glue 6.0 jobs whose code is plain PySpark; only the entry point knows about Glue
+(ADR 0013). The streaming job reads Kafka (MSK Serverless, IAM authentication) and writes Iceberg
+tables in the Glue catalog ([streaming design](../streaming-design.md) D5).
+
+## Decision
+
+1. **A new package `lhs_stream` in the `spark/` uv project,** with its own entry point
+   `spark/glue/stream_entry.py`, sharing bronze's pinned versions (pyspark 4.1, Iceberg 1.11),
+   jar cache and test set-up. The job takes a `SparkSession` and a streaming source DataFrame.
+2. **Source: Spark's Kafka source** (`spark-sql-kafka`, the Scala 2.13 build for Spark 4.1) with
+   the MSK IAM auth jar, configured in the entry point; not Glue's `GlueContext` Kafka connector.
+3. **Sink: `foreachBatch`, a 30-second trigger.** Each micro-batch appends to
+   `lhs_stream.transaction_events` and merges closed windows into `lhs_stream.spend_by_minute`.
+   Each write is idempotent on the batch id, so a batch replayed after a crash is skipped.
+4. **`transaction_events` is raw,** like bronze (ADR 0014): the parsed columns plus Kafka lineage
+   (`_topic`, `_partition`, `_offset`, `_kafka_ts`), `_ingested_at`, `_batch_id`, `_run_id`,
+   `_parse_error` and `_raw`; partitioned by `_landing_date`; no deduplication, no renames.
+5. **`spend_by_minute`** counts and sums authorizations per account and one-minute event-time
+   window, by status, with a 10-minute watermark on `updated_at`. Events behind the watermark are
+   kept in `transaction_events` and counted by the check, not silently lost.
+6. **Checkpoints in `s3://lhs-<acct>-ops/streaming/checkpoints/<query>/`.** The job maintains
+   its own tables (ADR 0018).
+7. **Tests use a `MemoryStream` (or file source) and local Iceberg,** no Kafka and no network.
+
+## Alternatives considered
+
+- **Glue's DynamicFrame Kafka connector:** less configuration, but Glue-only code, against
+  ADR 0013.
+- **Glue 6.0 real-time mode:** sub-second latency for stateless jobs; this job is stateful and
+  doesn't need it.
+- **EMR Serverless:** another service and role for no gain at this size.
+- **Amazon Data Firehose to Iceberg:** no Spark, so it wouldn't show what the phase is about.
+- **The Iceberg streaming sink without `foreachBatch`:** simpler for one table, but one query
+  can't write two tables, and the merge into the aggregate needs batch semantics.
+
+## Consequences
+
+- The same code runs on a laptop, on Glue, or on another Spark (EMR, Databricks) with a new
+  entry point.
+- Glue 6.0 needs the Kafka and IAM jars through `--extra-jars`; slice 1 proves the combination.
+- The job owns two more Iceberg tables to compact and expire.

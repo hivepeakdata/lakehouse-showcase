@@ -36,7 +36,7 @@ docs/
   motherduck-design.md   design and build slices for querying silver and gold from MotherDuck
                          and DuckDB (complete; ADRs 0026-0027)
   streaming-design.md    phase 2: Kafka (MSK Serverless) and Spark Structured Streaming in
-                         demo windows (draft; D1 decided)
+                         demo windows (decided; ADRs 0029-0033; nothing built)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
                          watching and stopping the showcase)
   adr/                   architecture decision records
@@ -136,6 +136,23 @@ matching "Working on ..." section below.
   `retry_delay` <= 300 s, `execution_timeout` <= 3600 s, cron not `rate()`.
 - `lhs_daily` is scheduled only through `daily_schedule` in the owner's `terraform.tfvars`.
 - Code must be committed before `scripts/image_push.sh` (it builds from `git archive`).
+
+## Working on streaming (phase 2)
+
+- Read `docs/streaming-design.md` and ADRs 0029-0033 first. One build slice at a time; decisions
+  recorded there are settled; if one looks wrong, say so instead of working around it.
+- Streaming runs only in windows: everything that bills by the hour (MSK Serverless, the Glue
+  VPC connection, interface endpoints) sits behind `streaming_enabled` in `terraform/lakehouse`,
+  default `false`. Opening and closing a window are applies, each with the owner's OK; remind
+  the owner to close a window when the work in it is done (ADR 0029).
+- Messages are landing rows of `transactions`, JSON, keyed by transaction id, replayed by
+  `sim stream`; the consumer's schema comes from `platforms.yml`, never hand-copied (ADR 0030).
+- `lhs_stream` (in `spark/`) is plain PySpark with Spark's own Kafka source; only
+  `spark/glue/stream_entry.py` knows about Glue and Kafka options. `transaction_events` is raw
+  like bronze: no dedup, no renames (ADRs 0014, 0031).
+- Kafka authentication is IAM only; no SASL/SCRAM secrets, no keys (ADR 0009).
+- `stream check` must pass for every replayed day: the stream equals bronze row for row (ADR 0033).
+- Tests: no Kafka, no network (`MemoryStream` or a file source, local Iceberg).
 
 ## Working on Terraform and AWS
 

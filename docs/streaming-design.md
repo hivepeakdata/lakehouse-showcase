@@ -1,7 +1,8 @@
 # Streaming design (card authorizations through Kafka and Spark Structured Streaming)
 
-Status: draft (2026-12-02). D1 is decided (owner, 2026-12-02: AWS, in demo windows). D2-D9 are
-recommendations awaiting the owner. Nothing is built.
+Status: decided (2026-12-02): D1 by the owner (AWS, in demo windows); the owner accepted every
+recommendation in D2-D9 the same day. Recorded in ADRs 0029-0033. Nothing is built; slice 1 (the
+AWS gate) is next.
 Depends on: [simulator design](simulator-design.md) (ADR 0001: the same event source drives
 streaming), [bronze design](bronze-design.md) (ADRs 0013-0014: engine-neutral PySpark on Glue
 6.0, bronze is raw), [Airflow design](airflow-design.md) (ADR 0022: steps run as ECS tasks and
@@ -96,7 +97,9 @@ yourself and it isn't production-shaped). Local Kafka still has a place in tests
 
 ### D2. How the window is switched on and off
 
-**Recommendation: a `streaming_enabled` variable in `terraform/lakehouse` (default `false`),
+**Decided (owner, 2026-12-02).**
+
+**A `streaming_enabled` variable in `terraform/lakehouse` (default `false`),
 with every streaming resource behind `count`/`for_each` on it.** A window is one apply with
 `streaming_enabled = true` and one with `false`, each with the owner's OK as usual. Always
 present (they cost nothing idle): the `lhs_stream` Glue database, the two roles, the Glue job
@@ -114,7 +117,9 @@ topic, because a checkpoint's offsets mean nothing against a new cluster (D6).
 
 ### D3. What a Kafka message looks like
 
-**Recommendation:** one message per landing row of `transactions` (an insert or an update),
+**Decided (owner, 2026-12-02).**
+
+One message per landing row of `transactions` (an insert or an update),
 JSON, on topic `lhs.transactions.v1`:
 
 - **key:** the transaction `id`, so every event of a transaction lands on one partition, in order;
@@ -139,7 +144,9 @@ bronze D5), and a message that doesn't parse is kept, not dropped: it goes to
 
 ### D4. The producer
 
-**Recommendation: a `sim stream` command in the simulator package**, run as an ECS task from the
+**Decided (owner, 2026-12-02).**
+
+**A `sim stream` command in the simulator package**, run as an ECS task from the
 existing image (`scripts/stream_produce.sh`, like `sim_run.sh`). It reads one or more landing
 days from S3, orders each day's rows by `updated_at` (ties by `id`), and publishes them with the
 gaps between events divided by `--speed` (default 1440: a day in a minute; `--speed 0` publishes
@@ -156,7 +163,9 @@ idempotent production and `acks=all`.
 
 ### D5. The streaming job
 
-**Recommendation: a new package `lhs_stream` in the `spark/` project, with its own Glue entry
+**Decided (owner, 2026-12-02).**
+
+**A new package `lhs_stream` in the `spark/` project, with its own Glue entry
 point `spark/glue/stream_entry.py`**, reusing the bronze project's pinned versions (pyspark 4.1,
 Iceberg 1.11), jar cache and test set-up. The job code takes a `SparkSession` and a streaming
 source DataFrame; only the entry point knows about Glue and Kafka options (ADR 0013).
@@ -187,12 +196,12 @@ source DataFrame; only the entry point knows about Glue and Kafka options (ADR 0
 
 - **MSK Serverless lives in the existing VPC's two subnets** with its own security group allowing
   9098 (IAM) from the producer's and the Glue job's security groups only.
-- **The Glue job needs a NETWORK connection into the VPC.** Glue's interfaces get no public IP,
-  so in public subnets without a NAT they reach nothing beyond the VPC. **Recommendation:
+- **The Glue job needs a NETWORK connection into the VPC.** Glue's interfaces get no public IP, so
+  in public subnets without a NAT they reach nothing beyond the VPC. **Decided (owner, 2026-12-02):
   interface endpoints for `glue`, `sts`, `logs` and `monitoring`, created only with the window**
   (about $0.01 an hour each per AZ), plus the existing S3 gateway endpoint. A NAT gateway (about
-  $0.045 an hour plus data) would also work; endpoints are cheaper and keep traffic private.
-  Slice 1 finds out whether the list is complete.
+  $0.045 an hour plus data) would also work; endpoints are cheaper and keep traffic private. Slice 1
+  finds out whether the list is complete.
 - **Roles (least privilege, `aws_iam_policy_document`):**
   - `lhs-stream-producer` (ECS task role): `kafka-cluster:Connect`, `DescribeTopic`,
     `WriteData` on the one topic, `CreateTopic` on it only; read on
@@ -208,8 +217,10 @@ source DataFrame; only the entry point knows about Glue and Kafka options (ADR 0
 
 ### D7. The stream-vs-batch check
 
-**Recommendation: `stream check --day D`** (in `lhs_stream`, run locally with the read-only
-profile or as a Glue job run), which for each replayed landing day compares
+**Decided (owner, 2026-12-02).**
+
+**`stream check --day D`** (in `lhs_stream`, run locally with
+the read-only profile or as a Glue job run), which for each replayed landing day compares
 `lhs_stream.transaction_events` with `lhs_bronze.transactions` where `_landing_date = D`:
 
 - row counts equal, after removing replays of the same Kafka offset (a window that re-reads a
@@ -248,10 +259,11 @@ measured from the bill afterwards.
 | Producer task | Fargate, 0.25 vCPU, minutes per window | about $0.01 |
 | **Total** | | **about $1.50** |
 
-A 4-hour demo window is about $6; two a month fit the $25 budget beside the daily batch runs.
-Two guards: a 6-hour timeout on the Glue job ends a forgotten job, and a CloudWatch alarm on
-the MSK cluster's existence past 8 hours emails the owner. What the owner can quote, once measured: "an hour of streaming costs about
-$1.50; left on, it would cost forty times our monthly budget, so it runs when someone watches."
+A 4-hour demo window is about $6; two a month fit the $25 budget beside the daily batch runs. Two
+guards: a 6-hour timeout on the Glue job ends a forgotten job, and a CloudWatch alarm on the MSK
+cluster's existence past 8 hours emails the owner. What the owner can quote, once measured: "an hour
+of streaming costs about $1.50; left on, it would cost forty times our monthly budget, so it runs
+when someone watches."
 
 ## Terraform
 
@@ -281,14 +293,18 @@ by Terraform (as in bronze).
    query seeing rows arrive), measured cost per hour, the write-up, and a runbook in
    `docs/runbooks/streaming.md` for opening and closing a window.
 
-## ADRs to write once decided
+## ADRs
 
-- Streaming runs in windows, switched by a Terraform variable (D1, D2).
-- Kafka messages are landing rows, keyed by transaction id, as JSON (D3).
-- The streaming job is engine-neutral PySpark on Glue 6.0 with Spark's own Kafka source, writing
-  through `foreachBatch` (D5).
-- Glue reaches the VPC through interface endpoints, not a NAT (D6).
-- The stream is proven against the batch, row for row (D7).
+- [0029](adr/0029-streaming-runs-in-windows-switched-by-a-terraform-variable.md): streaming
+  runs in windows, switched by a Terraform variable (D1, D2, D9).
+- [0030](adr/0030-kafka-messages-are-landing-rows-keyed-by-transaction-id-as-json.md): Kafka
+  messages are landing rows, keyed by transaction id, as JSON, replayed by `sim stream` (D3, D4).
+- [0031](adr/0031-streaming-job-is-engine-neutral-pyspark-with-sparks-kafka-source.md): the
+  streaming job is engine-neutral PySpark on Glue 6.0 with Spark's own Kafka source (D5).
+- [0032](adr/0032-glue-reaches-the-vpc-through-interface-endpoints-not-a-nat.md): Glue
+  reaches the VPC through interface endpoints, not a NAT (D6).
+- [0033](adr/0033-the-stream-is-proven-against-the-batch-row-for-row.md): the stream is
+  proven against the batch, row for row (D7).
 
 ## Out of scope for this phase
 
@@ -299,6 +315,8 @@ by Terraform (as in bronze).
 - Throughput tests and scale 1.
 
 ## Decisions for the owner
+
+All accepted by the owner on 2026-12-02.
 
 1. D2: the window switch is a variable in `terraform/lakehouse`, not a separate root.
 2. D3: JSON messages that are landing rows, keyed by transaction id; Avro and the registry wait
