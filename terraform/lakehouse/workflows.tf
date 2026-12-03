@@ -1,5 +1,5 @@
 # The pipeline's workflows and their alerting (docs/airflow-design.md D4-D8, slice 3; ADRs
-# 0021-0023): lhs_daily and lhs_backfill on MWAA Serverless, rendered from airflow/workflows and
+# 0021-0023): lhs_daily, lhs_backfill and lhs_stream_window (streaming slice 4) on MWAA Serverless, rendered from airflow/workflows and
 # run with the airflow/src code package; failure events and a freshness alarm to SNS email.
 
 locals {
@@ -10,7 +10,7 @@ locals {
   # time; the day tasks keep the task definitions' 0.5 vCPU / 1 GB (As built: slice 3).
   backfill_task = { cpu = "2048", memory = "4096" }
 
-  # Template variables of both workflows; airflow/tests renders the templates with the same keys.
+  # Template variables of the workflows; airflow/tests renders the templates with the same keys.
   workflow_vars = {
     ops_bucket          = local.bucket_names["ops"]
     ops_prefix          = local.ops_airflow
@@ -30,12 +30,23 @@ locals {
     region              = var.region
     backfill_cpu        = local.backfill_task.cpu
     backfill_memory     = local.backfill_task.memory
+    # lhs_stream_window: names, so the workflow exists between windows (it runs only inside one).
+    job_stream                = aws_glue_job.stream.name
+    family_stream_producer    = local.stream_producer_family
+    log_group_stream_producer = aws_cloudwatch_log_group.stream_producer.name
+    stream_security_groups    = jsonencode([aws_security_group.stream_producer.id])
     # null (manual only) until the owner starts the showcase week; jsonencode gives YAML null
     # or a quoted cron string.
     schedule = jsonencode(var.daily_schedule)
   }
 
-  workflows = toset(["lhs_daily", "lhs_backfill"])
+  workflows = toset(["lhs_daily", "lhs_backfill", "lhs_stream_window"])
+
+  workflow_descriptions = {
+    lhs_daily         = "The next landing day, simulator to reconciliation (ADR 0023)"
+    lhs_backfill      = "Rebuild every layer from a fresh simulator history (manual)"
+    lhs_stream_window = "Replay landing days through Kafka and Glue streaming, then stream check (manual, inside a window)"
+  }
 
   workflow_yaml = {
     for w in local.workflows :
@@ -74,7 +85,7 @@ resource "awscc_mwaaserverless_workflow" "pipeline" {
   for_each = local.workflows
 
   name        = each.key
-  description = each.key == "lhs_daily" ? "The next landing day, simulator to reconciliation (ADR 0023)" : "Rebuild every layer from a fresh simulator history (manual)"
+  description = local.workflow_descriptions[each.key]
   role_arn    = aws_iam_role.airflow.arn
 
   definition_s3_location = {
@@ -168,7 +179,7 @@ resource "aws_sns_topic_policy" "alerts" {
 # A run that fails without a failed task is caught by the freshness alarm.
 resource "aws_cloudwatch_event_rule" "airflow_alerts" {
   name        = "lhs-airflow-alerts"
-  description = "Failed tasks of lhs_daily and lhs_backfill, to the alert email"
+  description = "Failed tasks of the lhs workflows, to the alert email"
 
   event_pattern = jsonencode({
     source      = ["aws.airflow-serverless"]

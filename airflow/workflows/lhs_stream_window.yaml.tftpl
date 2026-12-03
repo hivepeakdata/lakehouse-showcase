@@ -1,0 +1,161 @@
+# lhs_stream_window: replay landing days through Kafka and the streaming job, then prove them
+# (docs/streaming-design.md, slice 4; ADRs 0029-0034).
+#
+#   resolve_stream_days ─► create_topic ─┬► stream ─┬► check ─► mark_streamed
+#                                        └► replay ─┘
+#
+# Manual only, and only inside an open window (streaming_enabled = true, an apply with the owner's
+# OK; docs/runbooks/streaming.md). Start it with override parameters, e.g.
+# {"speed": "288"} or {"first": "2026-12-03", "last": "2026-12-04", "speed": "1440"}.
+# first defaults to the day after the latest streamed/<D> marker, last to the latest done/<D>:
+# the watermark is never reset (ADR 0034) and a day streamed twice fails the check.
+#
+# stream runs the Glue streaming job with --stop-when-idle, so it ends by itself once the replay
+# has drained; it starts beside replay (the topic keeps every message, retention.ms=-1, and the
+# job reads from the earliest offset). Retries carry slice 3's findings: a run killed mid-batch
+# needs two more starts (Glue's Kafka source fails the first batch after a restart when it is a
+# replay), and a start seconds after a stop is refused (ConcurrentRunsExceededException), hence
+# stream's and check's two retries 30 s apart. replay never retries: a second replay would put
+# every message on the topic twice, and the check would fail on the extra rows.
+#
+# Rendered by Terraform (templatefile): dollar-brace is Terraform, double braces are Airflow Jinja.
+lhs_stream_window:
+  dag_id: lhs_stream_window
+  description: "Lakehouse showcase: replay landing days through Kafka and Glue streaming, then stream check"
+  schedule: null
+  catchup: false
+  max_active_runs: 1
+  tags: [lhs, streaming]
+  params:
+    first: ""               # first landing day; empty = the day after the latest streamed/ marker
+    last: ""                # last landing day; empty = the latest done/ marker
+    speed: "1440"           # sim stream --speed: 1440 = a day in a minute, 0 = as fast as possible
+    shuffle_seconds: "300"  # sim stream --shuffle-seconds: late events for the watermark
+  default_args:
+    owner: lhs
+    retries: 0
+  tasks:
+    resolve_stream_days:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: lhs_airflow.tasks.resolve_stream_days
+      op_kwargs:
+        bucket: ${ops_bucket}
+        prefix: ${ops_prefix}
+        first: "{{ params.first }}"
+        last: "{{ params.last }}"
+        speed: "{{ params.speed }}"
+      retries: 2
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 60
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 300
+    create_topic:
+      operator: airflow.providers.amazon.aws.operators.ecs.EcsRunTaskOperator
+      cluster: ${cluster}
+      task_definition: ${family_stream_producer}
+      launch_type: FARGATE
+      container_name: ${container}
+      reattach: true
+      overrides:
+        containerOverrides:
+          - name: ${container}
+            command: ["scripts/stream_produce.sh", "create-topic"]
+      network_configuration:
+        awsvpcConfiguration:
+          subnets: ${subnets}
+          securityGroups: ${stream_security_groups}
+          assignPublicIp: ENABLED
+      awslogs_group: ${log_group_stream_producer}
+      awslogs_stream_prefix: stream-producer/${container}
+      awslogs_region: ${region}
+      retries: 1
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 60
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 600
+      dependencies: [resolve_stream_days]
+    stream:
+      operator: airflow.providers.amazon.aws.operators.glue.GlueJobOperator
+      job_name: ${job_stream}
+      script_args:
+        "--stop-when-idle": "120"
+      wait_for_completion: true
+      stop_job_run_on_kill: true
+      verbose: false
+      retries: 2
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 30
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 3600
+      dependencies: [create_topic]
+    replay:
+      operator: airflow.providers.amazon.aws.operators.ecs.EcsRunTaskOperator
+      cluster: ${cluster}
+      task_definition: ${family_stream_producer}
+      launch_type: FARGATE
+      container_name: ${container}
+      reattach: true
+      overrides:
+        containerOverrides:
+          - name: ${container}
+            command:
+              - scripts/stream_produce.sh
+              - replay
+              - "{{ ti.xcom_pull(task_ids='resolve_stream_days')['first'] }}"
+              - "{{ ti.xcom_pull(task_ids='resolve_stream_days')['last'] }}"
+              - --speed
+              - "{{ params.speed }}"
+              - --shuffle-seconds
+              - "{{ params.shuffle_seconds }}"
+      network_configuration:
+        awsvpcConfiguration:
+          subnets: ${subnets}
+          securityGroups: ${stream_security_groups}
+          assignPublicIp: ENABLED
+      awslogs_group: ${log_group_stream_producer}
+      awslogs_stream_prefix: stream-producer/${container}
+      awslogs_region: ${region}
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 3600
+      dependencies: [create_topic]
+    check:
+      operator: airflow.providers.amazon.aws.operators.glue.GlueJobOperator
+      job_name: ${job_stream}
+      script_args:
+        "--run-mode": check
+        "--days": "{{ ti.xcom_pull(task_ids='resolve_stream_days')['first'] }}:{{ ti.xcom_pull(task_ids='resolve_stream_days')['last'] }}"
+      wait_for_completion: true
+      stop_job_run_on_kill: true
+      verbose: false
+      retries: 2
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 30
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 1800
+      dependencies: [stream, replay]
+    mark_streamed:
+      operator: airflow.providers.standard.operators.python.PythonOperator
+      python_callable: lhs_airflow.tasks.mark_streamed
+      op_kwargs:
+        bucket: ${ops_bucket}
+        prefix: ${ops_prefix}
+        first: "{{ ti.xcom_pull(task_ids='resolve_stream_days')['first'] }}"
+        last: "{{ ti.xcom_pull(task_ids='resolve_stream_days')['last'] }}"
+        run_id: "{{ run_id }}"
+      retries: 2
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 60
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 300
+      dependencies: [check]

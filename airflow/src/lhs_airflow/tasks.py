@@ -1,11 +1,13 @@
-"""The workflows' own tasks: the chain's watermark and the maintenance gates (ADR 0023, D4, D8).
+"""The workflows' own tasks: the chain's watermark and the maintenance gates (ADR 0023, D4, D8),
+and lhs_stream_window's day range (streaming design, slice 4).
 
-Everything else in lhs_daily and lhs_backfill starts an ECS task or a Glue job; these run inside
-MWAA Serverless, whose Python tasks reach S3 and CloudWatch Logs only, so they use boto3 and S3
-alone (pre-installed there). State is a set of markers under s3://<ops>/airflow/:
+Everything else in the workflows starts an ECS task or a Glue job; these run inside MWAA
+Serverless, whose Python tasks reach S3 and CloudWatch Logs only, so they use boto3 and S3 alone
+(pre-installed there). State is a set of markers under s3://<ops>/airflow/:
 
     done/<D>           the whole chain completed day D (written after reconcile passed)
     backfill-running   lhs_backfill is replacing the history; lhs_daily skips meanwhile
+    streamed/<D>       lhs_stream_window replayed day D and `stream check` passed for it
 
 Every task takes the bucket and the prefix from the workflow (Terraform renders them), and the
 day by XCom from resolve_day or start_backfill.
@@ -20,6 +22,7 @@ import boto3
 from airflow.exceptions import AirflowSkipException
 
 DONE = "done/"
+STREAMED = "streamed/"
 BACKFILL_RUNNING = "backfill-running"
 
 # The line mark_done and finish_backfill log for a completed day. A metric filter on the workflow
@@ -48,17 +51,22 @@ def _day(value: str) -> dt.date:
         raise ValueError(f"not a day (YYYY-MM-DD): {value!r}") from None
 
 
-def done_days(s3: Any, bucket: str, prefix: str) -> list[dt.date]:
-    """Days with a done/ marker, oldest first. Keys that aren't days are ignored."""
-    done = _key(prefix, DONE)
+def marker_days(s3: Any, bucket: str, prefix: str, kind: str = DONE) -> list[dt.date]:
+    """Days with a marker of a kind (done/, streamed/), oldest first. Other keys are ignored."""
+    folder = _key(prefix, kind)
     days = []
-    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=done):
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=folder):
         for obj in page.get("Contents", []):
             try:
-                days.append(dt.date.fromisoformat(obj["Key"][len(done) :]))
+                days.append(dt.date.fromisoformat(obj["Key"][len(folder) :]))
             except ValueError:
                 continue
     return sorted(days)
+
+
+def done_days(s3: Any, bucket: str, prefix: str) -> list[dt.date]:
+    """Days with a done/ marker, oldest first."""
+    return marker_days(s3, bucket, prefix, DONE)
 
 
 def backfill_running(s3: Any, bucket: str, prefix: str) -> bool:
@@ -160,3 +168,93 @@ def finish_backfill(bucket: str, prefix: str, as_of: str, run_id: str = "", **_:
     _write_done(s3, bucket, prefix, day, run_id)
     s3.delete_object(Bucket=bucket, Key=_key(prefix, BACKFILL_RUNNING))
     print(f"finish_backfill: done/{day} written, {BACKFILL_RUNNING} removed")
+
+
+# --- lhs_stream_window (streaming slice 4) -------------------------------------------------------
+
+# The replay must fit the stream task's execution_timeout (3600 s, Serverless's limit) with the
+# job's start (about 2 min), the drain and --stop-when-idle (about 3 min) around it.
+MAX_REPLAY_MINUTES = 45
+
+
+def replay_minutes(days: int, speed: float) -> float:
+    """Minutes `sim stream` takes for whole days at a speed (0 = as fast as it can)."""
+    return 0.0 if speed == 0 else days * 24 * 60 / speed
+
+
+def stream_range(
+    first: dt.date | None,
+    last: dt.date | None,
+    streamed: list[dt.date],
+    done: list[dt.date],
+    speed: float,
+) -> tuple[dt.date, dt.date]:
+    """The days a window replays, or ValueError saying why not.
+
+    The stream's watermark is never reset (ADR 0034), and a day streamed in two windows fails
+    `stream check` (slice 3), so the range starts after the latest streamed day; `stream check`
+    compares with bronze, so it ends at the latest done day at the latest.
+    """
+    if speed < 0:
+        raise ValueError(f"speed must be 0 (as fast as possible) or more, not {speed}")
+    if not done:
+        raise ValueError("no done/ marker: no landing day has been through the batch chain yet")
+    if first is None:
+        if not streamed:
+            raise ValueError("no streamed/ marker yet: give the first day (parameter first)")
+        first = streamed[-1] + dt.timedelta(days=1)
+    last = last or done[-1]
+    if streamed and first <= streamed[-1]:
+        raise ValueError(
+            f"first {first} is not after the latest streamed day {streamed[-1]}: its events would "
+            "all be late for the never-reset watermark (ADR 0034), and a day streamed twice fails "
+            "stream check"
+        )
+    if last > done[-1]:
+        raise ValueError(f"last {last} is after the latest done day {done[-1]}: not in bronze yet")
+    if last < first:
+        raise ValueError(f"nothing to replay: {first} to {last} is empty")
+    n = (last - first).days + 1
+    if replay_minutes(n, speed) > MAX_REPLAY_MINUTES:
+        raise ValueError(
+            f"{n} days at speed {speed} take {replay_minutes(n, speed):.0f} min to replay, more "
+            f"than {MAX_REPLAY_MINUTES}: raise the speed or shorten the range"
+        )
+    return first, last
+
+
+def _speed(value: str) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"speed must be a number, not {value!r}") from None
+
+
+def resolve_stream_days(
+    bucket: str, prefix: str, first: str = "", last: str = "", speed: str = "1440", **_: Any
+) -> dict[str, str]:
+    """First task of lhs_stream_window: the range to replay, by XCom ({"first", "last"}).
+
+    first defaults to the day after the latest streamed/ marker, last to the latest done/ marker.
+    """
+    s3 = _s3()
+    day_first, day_last = stream_range(
+        _day(first) if first else None,
+        _day(last) if last else None,
+        marker_days(s3, bucket, prefix, STREAMED),
+        marker_days(s3, bucket, prefix, DONE),
+        _speed(speed),
+    )
+    print(f"resolve_stream_days: replaying {day_first} to {day_last} at speed {speed}")
+    return {"first": day_first.isoformat(), "last": day_last.isoformat()}
+
+
+def mark_streamed(bucket: str, prefix: str, first: str, last: str, run_id: str = "", **_: Any):
+    """After `stream check` passed: streamed/<D> for every day of the range."""
+    s3, day, end = _s3(), _day(first), _day(last)
+    while day <= end:
+        s3.put_object(
+            Bucket=bucket, Key=_key(prefix, STREAMED + day.isoformat()), Body=run_id.encode()
+        )
+        print(f"mark_streamed: streamed/{day} written")
+        day += dt.timedelta(days=1)

@@ -21,6 +21,8 @@ locals {
   msk_cluster_name    = "lhs-stream"
   stream_topic_prefix = "lhs." # every topic of the showcase: lhs.gate.v1, lhs.transactions.v1
   stream_group_prefix = "lhs-stream"
+  # A name, so lhs-airflow's policy doesn't depend on the task definition existing (pipeline.tf).
+  stream_producer_family = "lhs-stream-producer"
 
   # Spark's Kafka source for Spark 4.1.1 (Scala 2.13) and its dependencies, plus the MSK IAM auth
   # library; fetched by spark/scripts/fetch_stream_jars.sh, which pins the same versions.
@@ -370,7 +372,7 @@ resource "aws_glue_job" "stream" {
 resource "aws_ecs_task_definition" "stream_producer" {
   count = var.pipeline_image_digest == null ? 0 : 1
 
-  family                   = "lhs-stream-producer"
+  family                   = local.stream_producer_family
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
   cpu                      = "256"

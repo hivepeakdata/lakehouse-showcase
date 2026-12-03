@@ -168,3 +168,68 @@ def test_finish_backfill_replaces_the_markers_then_clears_the_backfill_marker(s3
     s3.add_response("delete_object", {}, {"Bucket": BUCKET, "Key": f"{PREFIX}/backfill-running"})
     tasks.finish_backfill(BUCKET, PREFIX, "2026-11-11")
     assert f"{tasks.DONE_EVENT} day=2026-11-11" in capsys.readouterr().out
+
+
+# --- lhs_stream_window (streaming slice 4) -------------------------------------------------------
+
+D = dt.date
+
+
+def streamed(*days):
+    return [f"{PREFIX}/streamed/{d}" for d in days]
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "expected"),
+    [
+        (None, None, (D(2026, 12, 3), D(2026, 12, 4))),  # after the latest streamed, to done
+        (D(2026, 12, 4), None, (D(2026, 12, 4), D(2026, 12, 4))),  # a gap is allowed
+        (None, D(2026, 12, 3), (D(2026, 12, 3), D(2026, 12, 3))),
+    ],
+)
+def test_stream_range_runs_after_the_streamed_days_up_to_the_done_ones(first, last, expected):
+    got = tasks.stream_range(first, last, [D(2026, 12, 1), D(2026, 12, 2)], [D(2026, 12, 4)], 288)
+    assert got == expected
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "streamed_days", "done_days", "speed", "match"),
+    [
+        (D(2026, 12, 2), None, [D(2026, 12, 2)], [D(2026, 12, 4)], 1440, "not after the latest"),
+        (None, D(2026, 12, 5), [D(2026, 12, 2)], [D(2026, 12, 4)], 1440, "not in bronze"),
+        (None, None, [D(2026, 12, 4)], [D(2026, 12, 4)], 1440, "nothing to replay"),
+        (None, None, [], [D(2026, 12, 4)], 1440, "give the first day"),
+        (D(2026, 12, 3), None, [], [], 1440, "no done/ marker"),
+        (D(2026, 10, 1), None, [], [D(2026, 12, 4)], 1440, "take 65 min"),  # 65 days
+        (D(2026, 12, 3), None, [], [D(2026, 12, 4)], -1, "speed"),
+    ],
+)
+def test_stream_range_refuses(first, last, streamed_days, done_days, speed, match):
+    with pytest.raises(ValueError, match=match):
+        tasks.stream_range(first, last, streamed_days, done_days, speed)
+
+
+def test_stream_range_at_full_speed_has_no_time_limit():
+    assert tasks.stream_range(D(2026, 1, 1), None, [], [D(2026, 12, 4)], 0)[0] == D(2026, 1, 1)
+
+
+def test_resolve_stream_days_reads_both_kinds_of_marker(s3):
+    listing(s3, f"{PREFIX}/streamed/", streamed("2026-12-02", "2026-11-30"))
+    listing(s3, f"{PREFIX}/done/", done("2026-12-04", "2026-12-03"))
+    got = tasks.resolve_stream_days(BUCKET, PREFIX, speed="288")
+    assert got == {"first": "2026-12-03", "last": "2026-12-04"}
+
+
+def test_resolve_stream_days_rejects_a_bad_speed(s3):
+    listing(s3, f"{PREFIX}/streamed/", [])
+    listing(s3, f"{PREFIX}/done/", done("2026-12-04"))
+    with pytest.raises(ValueError, match="speed"):
+        tasks.resolve_stream_days(BUCKET, PREFIX, first="2026-12-03", speed="fast")
+
+
+def test_mark_streamed_writes_a_marker_per_day(s3):
+    for d in ("2026-12-03", "2026-12-04"):
+        s3.add_response(
+            "put_object", {}, {"Bucket": BUCKET, "Key": f"{PREFIX}/streamed/{d}", "Body": b"r"}
+        )
+    tasks.mark_streamed(BUCKET, PREFIX, "2026-12-03", "2026-12-04", run_id="r")

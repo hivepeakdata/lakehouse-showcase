@@ -15,7 +15,7 @@ from lhs_airflow import tasks
 
 from .render import AIRFLOW_TF, VALUES, VAR, WORKFLOWS_TF, render, template, terraform_vars
 
-NAMES = ["lhs_daily", "lhs_backfill"]
+NAMES = ["lhs_daily", "lhs_backfill", "lhs_stream_window"]
 ECS = "EcsRunTaskOperator"
 GLUE = "GlueJobOperator"
 PYTHON = "PythonOperator"
@@ -59,6 +59,22 @@ BACKFILL = {
     "finish_backfill": (PYTHON, 2, 60, 300, None),
 }
 BACKFILL_ORDER = list(BACKFILL)
+STREAM = {
+    "resolve_stream_days": (PYTHON, 2, 60, 300, None),
+    "create_topic": (ECS, 1, 60, 600, "lhs-stream-producer"),
+    "stream": (GLUE, 2, 30, 3600, "lhs-stream-transactions"),
+    "replay": (ECS, 0, 0, 3600, "lhs-stream-producer"),
+    "check": (GLUE, 2, 30, 1800, "lhs-stream-transactions"),
+    "mark_streamed": (PYTHON, 2, 60, 300, None),
+}
+STREAM_EDGES = {
+    ("resolve_stream_days", "create_topic"),
+    ("create_topic", "stream"),
+    ("create_topic", "replay"),
+    ("stream", "check"),
+    ("replay", "check"),
+    ("check", "mark_streamed"),
+}
 
 
 @pytest.fixture(scope="module")
@@ -91,6 +107,7 @@ def test_schedule_renders_as_null_or_a_quoted_cron():
     cron = render("lhs_daily", schedule=json.dumps("0 */4 * * *"))
     assert yaml.safe_load(cron)["lhs_daily"]["schedule"] == "0 */4 * * *"
     assert yaml.safe_load(render("lhs_backfill"))["lhs_backfill"]["schedule"] is None
+    assert yaml.safe_load(render("lhs_stream_window"))["lhs_stream_window"]["schedule"] is None
 
 
 def test_done_line_matches_the_metric_filter():
@@ -105,6 +122,16 @@ def test_task_definition_families_and_jobs_match_terraform():
         assert f'family    = "{family}"' in tf
     assert 'name              = "lhs-bronze-${each.key}"' in tf
     assert 'ops_airflow       = "airflow"' in AIRFLOW_TF.read_text()
+    stream = (WORKFLOWS_TF.parent / "streaming.tf").read_text()
+    assert 'name              = "lhs-stream-transactions"' in stream
+    assert 'stream_producer_family = "lhs-stream-producer"' in stream
+    assert 'name              = "/lhs/ecs/stream-producer"' in stream
+
+
+def test_the_window_waits_on_a_stream_that_stops_itself():
+    # --stop-when-idle is the stream entry point's flag (spark/glue/stream_entry.py).
+    entry = (WORKFLOWS_TF.parents[2] / "spark" / "glue" / "stream_entry.py").read_text()
+    assert '"--stop-when-idle"' in entry and '"--run-mode"' in entry and '"--days"' in entry
 
 
 # --- Loaded DAGs ---------------------------------------------------------------------------------
@@ -135,7 +162,10 @@ def test_backfill_is_one_line_in_order(dags):
     assert dag.params["scale"] == "0.1" and dag.params["as_of"] == ""
 
 
-@pytest.mark.parametrize(("name", "spec"), [("lhs_daily", DAILY), ("lhs_backfill", BACKFILL)])
+@pytest.mark.parametrize(
+    ("name", "spec"),
+    [("lhs_daily", DAILY), ("lhs_backfill", BACKFILL), ("lhs_stream_window", STREAM)],
+)
 def test_retries_and_timeouts_match_d5_within_serverless_limits(dags, name, spec):
     for task_id, (op, retries, delay, timeout, target) in spec.items():
         task = dags[name].get_task(task_id)
@@ -169,8 +199,8 @@ def test_ecs_tasks_reattach_and_log_to_their_steps_group(dags, name):
         assert net["assignPublicIp"] == "ENABLED" and net["subnets"] and net["securityGroups"]
         (override,) = task.overrides["containerOverrides"]
         assert override["name"] == "pipeline"
-        script = "scripts/sim_run.sh" if step == "sim" else "scripts/dbt_run.sh"
-        assert override["command"][0] == script
+        scripts = {"sim": "sim_run.sh", "stream-producer": "stream_produce.sh"}
+        assert override["command"][0] == f"scripts/{scripts.get(step, 'dbt_run.sh')}"
 
 
 def command(dag, task_id):
@@ -207,3 +237,28 @@ def test_python_tasks_call_the_code_package(dags, name):
         if type(task).__name__ == PYTHON:
             assert task.python_callable.__module__ == "lhs_airflow.tasks"
             assert task.op_kwargs.get("bucket", VALUES["ops_bucket"]) == VALUES["ops_bucket"]
+
+
+def test_stream_window_is_the_designed_graph(dags):
+    dag = dags["lhs_stream_window"]
+    assert set(dag.task_ids) == set(STREAM)
+    assert edges(dag) == STREAM_EDGES
+    assert dag.params["speed"] == "1440" and dag.params["first"] == ""
+
+
+def test_stream_window_commands_take_the_resolved_range(dags):
+    dag = dags["lhs_stream_window"]
+    first = "{{ ti.xcom_pull(task_ids='resolve_stream_days')['first'] }}"
+    last = "{{ ti.xcom_pull(task_ids='resolve_stream_days')['last'] }}"
+    assert command(dag, "create_topic") == ["scripts/stream_produce.sh", "create-topic"]
+    assert command(dag, "replay") == [
+        "scripts/stream_produce.sh", "replay", first, last,
+        "--speed", "{{ params.speed }}", "--shuffle-seconds", "{{ params.shuffle_seconds }}",
+    ]  # fmt: skip
+    assert dag.get_task("stream").script_args == {"--stop-when-idle": "120"}
+    assert dag.get_task("check").script_args == {"--run-mode": "check", "--days": f"{first}:{last}"}
+    mark = dag.get_task("mark_streamed").op_kwargs
+    assert (mark["first"], mark["last"]) == (first, last)
+    for task_id in ("create_topic", "replay"):
+        net = dag.get_task(task_id).network_configuration["awsvpcConfiguration"]
+        assert net["securityGroups"] == ["sg-0d"]  # the producer's group, which MSK admits

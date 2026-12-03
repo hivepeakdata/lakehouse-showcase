@@ -15,8 +15,13 @@ locals {
     root       = "lakehouse"
   }
 
-  # Glue jobs lhs-airflow may start and watch (D3).
-  airflow_glue_jobs = [for j in aws_glue_job.bronze : j.arn]
+  # Glue jobs lhs-airflow may start and watch (D3), and the streaming job (lhs_stream_window).
+  airflow_glue_jobs = concat([for j in aws_glue_job.bronze : j.arn], [aws_glue_job.stream.arn])
+
+  # Task definitions lhs-airflow may run: the pipeline's and the stream producer's.
+  airflow_family_arns = concat(local.pipeline_family_arns, [
+    "arn:aws:ecs:${var.region}:${var.showcase_account_id}:task-definition/${local.stream_producer_family}:*",
+  ])
 }
 
 # --- Logs ---------------------------------------------------------------------------------------
@@ -124,7 +129,7 @@ data "aws_iam_policy_document" "airflow" {
     sid       = "RunTasks"
     effect    = "Allow"
     actions   = ["ecs:RunTask"]
-    resources = local.pipeline_family_arns
+    resources = local.airflow_family_arns
 
     condition {
       test     = "ArnEquals"
@@ -159,7 +164,7 @@ data "aws_iam_policy_document" "airflow" {
     effect  = "Allow"
     actions = ["iam:PassRole"]
     resources = concat(
-      [aws_iam_role.ecs_execution.arn],
+      [aws_iam_role.ecs_execution.arn, aws_iam_role.stream_producer.arn],
       [for s in local.pipeline_steps : s.task_role.arn],
     )
 
@@ -171,17 +176,20 @@ data "aws_iam_policy_document" "airflow" {
   }
 
   statement {
-    sid       = "ReadTaskLogs"
-    effect    = "Allow"
-    actions   = ["logs:GetLogEvents"]
-    resources = [for g in aws_cloudwatch_log_group.pipeline : "${g.arn}:log-stream:*"]
+    sid     = "ReadTaskLogs"
+    effect  = "Allow"
+    actions = ["logs:GetLogEvents"]
+    resources = concat(
+      [for g in aws_cloudwatch_log_group.pipeline : "${g.arn}:log-stream:*"],
+      ["${aws_cloudwatch_log_group.stream_producer.arn}:log-stream:*"],
+    )
   }
 
   # GlueJobOperator: get_job (MWAA Serverless's build checks the job exists before starting it,
   # unlike the public provider 9.38 source; slice 1 finding), start_job_run, get_job_run
   # (polling), get_job_runs (resuming on retry), batch_stop_job_run (on kill). No UpdateJob.
   statement {
-    sid    = "RunBronzeJobs"
+    sid    = "RunGlueJobs"
     effect = "Allow"
     actions = [
       "glue:GetJob",
