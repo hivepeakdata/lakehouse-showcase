@@ -1,10 +1,10 @@
 [project]
 name = "lhs-bronze"
 version = "0.1.0"
-description = "Bronze layer: landing parquet to Iceberg tables, run on Glue 6.0 (ADR 0013)"
+description = "Bronze (landing parquet to Iceberg) and the streaming job (Kafka to Iceberg), on Glue 6.0 (ADRs 0013, 0031)"
 requires-python = ">=3.13,<3.14"
 # Glue 6.0 runs Spark 4.1.1 on Python 3.13; the local pin matches so tests mean the same thing.
-# pyspark is a dev dependency: Glue supplies Spark, so the job zip ships only lhs_bronze.
+# pyspark is a dev dependency: Glue supplies Spark, so the job zip ships only our packages.
 dependencies = [
     "pyarrow>=17",
     "pyyaml>=6.0",
@@ -12,6 +12,7 @@ dependencies = [
 
 [project.scripts]
 bronze = "lhs_bronze.cli:main"
+stream = "lhs_stream.cli:main"
 
 [dependency-groups]
 dev = [
@@ -29,7 +30,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/lhs_bronze"]
+packages = ["src/lhs_bronze", "src/lhs_stream"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

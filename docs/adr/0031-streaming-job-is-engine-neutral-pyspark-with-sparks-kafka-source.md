@@ -20,8 +20,10 @@ tables in the Glue catalog ([streaming design](../streaming-design.md) D5).
    `lhs_stream.transaction_events` and merges closed windows into `lhs_stream.spend_by_minute`.
    Each write is idempotent on the batch id, so a batch replayed after a crash is skipped.
 4. **`transaction_events` is raw,** like bronze (ADR 0014): the parsed columns plus Kafka lineage
-   (`_topic`, `_partition`, `_offset`, `_kafka_ts`), `_ingested_at`, `_batch_id`, `_run_id`,
-   `_parse_error` and `_raw`; partitioned by `_landing_date`; no deduplication, no renames.
+   (`_topic`, `_kafka_partition`, `_offset`, `_kafka_ts`), `_ingested_at`, `_micro_batch_id`,
+   `_run_id`, `_parse_error` and `_raw`; partitioned by `_landing_date`; no deduplication, no
+   renames. (Amended 2026-12-03, slice 3: first `_partition` and `_batch_id`; landing already has
+   a `_batch_id` column, and Iceberg reserves `_partition`.)
 5. **`spend_by_minute`** counts and sums authorizations per account and one-minute event-time
    window, by status, with a 10-minute watermark on `updated_at`. Events behind the watermark are
    kept in `transaction_events` and counted by the check, not silently lost.

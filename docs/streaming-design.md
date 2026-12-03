@@ -3,7 +3,7 @@
 Status: decided (2026-12-02): D1 by the owner (AWS, in demo windows); the owner accepted every
 recommendation in D2-D9 the same day. Recorded in ADRs 0029-0033. Slices 1 (the AWS gate) and
 2 (the producer, local) passed on 2026-12-03 (see their as-built sections); slice 3 (the
-streaming job) is next.
+streaming job) is built and tested locally; its AWS window is next.
 Depends on: [simulator design](simulator-design.md) (ADR 0001: the same event source drives
 streaming), [bronze design](bronze-design.md) (ADRs 0013-0014: engine-neutral PySpark on Glue
 6.0, bronze is raw), [Airflow design](airflow-design.md) (ADR 0022: steps run as ECS tasks and
@@ -176,17 +176,20 @@ source DataFrame; only the entry point knows about Glue and Kafka options (ADR 0
   Keeps the code engine-neutral, as bronze is.
 - **Sink:** `foreachBatch`, each micro-batch an Iceberg append to `transaction_events`, plus a
   `MERGE` of closed windows into `spend_by_minute`. Trigger every 30 seconds.
-- **`transaction_events`:** the parsed columns plus Kafka lineage (`_topic`, `_partition`,
-  `_offset`, `_kafka_ts`), `_ingested_at`, `_batch_id`, `_run_id`. Partitioned by
+- **`transaction_events`:** the parsed columns plus Kafka lineage (`_topic`, `_kafka_partition`,
+  `_offset`, `_kafka_ts`), `_ingested_at`, `_micro_batch_id`, `_run_id`. Partitioned by
   `_landing_date`. Raw like bronze: no dedup, no renames (ADR 0014's rule, applied to a second
-  bronze).
+  bronze). *Amended in slice 3:* first written `_partition` and `_batch_id`, but landing rows
+  already have a `_batch_id` (the simulator's daily batch, a spec metadata column, which the raw
+  table must keep), and Iceberg reserves `_partition` for a metadata column and refuses DELETE,
+  UPDATE and MERGE on a table with a column of that name.
 - **`spend_by_minute`:** per account and one-minute event-time window, the count and amount of
   authorizations, split by status, with a 10-minute watermark on `updated_at`. An event older
   than the watermark is not lost (it is in `transaction_events`); it just doesn't update a closed
   window, and a counter in the check reports how many did so. This is the part that shows
   watermarks, state and late data.
 - **Exactly once:** the checkpoint holds offsets and state; Iceberg commits are atomic, and each
-  `foreachBatch` write is idempotent on `_batch_id` (a replayed batch after a crash is detected
+  `foreachBatch` write is idempotent on the batch id (a replayed batch after a crash is detected
   through the snapshot summary and skipped). Slice 3 kills the job mid-window to prove it.
 - **Alternatives considered:** Glue's DynamicFrame Kafka connector (ties the code to Glue, against
   ADR 0013); Glue 6.0's real-time mode (for stateless, sub-second work; this job is stateful and
@@ -434,6 +437,8 @@ Choices made in the slice, not spelled out by the ADR:
   reaches the VPC through interface endpoints, not a NAT (D6).
 - [0033](adr/0033-the-stream-is-proven-against-the-batch-row-for-row.md): the stream is
   proven against the batch, row for row (D7).
+- [0034](adr/0034-the-aggregate-keeps-its-own-watermark-in-the-snapshot-summary.md)
+  (proposed in slice 3): the aggregate keeps its own watermark, in the snapshot summary (D5).
 
 ## Out of scope for this phase
 

@@ -43,9 +43,12 @@ docs/
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
                          watching and stopping the showcase)
   adr/                   architecture decision records
-spark/            PySpark bronze job (uv project)
+spark/            PySpark bronze job and the streaming job (uv project)
   src/lhs_bronze/        package: day and backfill jobs, `bronze check`
+  src/lhs_stream/        package: the streaming job (foreachBatch to transaction_events and
+                         spend_by_minute) and `stream check` (ADRs 0031, 0033, 0034)
   glue/bronze_entry.py   Glue entry point, the only Glue-aware file (ADR 0013)
+  glue/stream_entry.py   the streaming job's Glue entry point, the only file with Kafka options
   tests/                 local Spark and Iceberg, no network
 dbt/              dbt project on Athena (uv): staging views, silver, truth tests, gold
   data_tests/            dbt generic tests;  tests/ is pytest (no AWS)
@@ -235,6 +238,9 @@ uv run bronze day --date 2026-11-02 --landing ../simulator/output/landing --ware
 eval "$(aws configure export-credentials --profile lhs-showcase-readonly --format env)"
 uv run bronze check --region us-west-2 --landing s3://lhs-<acct>-landing \
     --warehouse s3://lhs-<acct>-lakehouse/warehouse
+# streamed landing days vs bronze, row for row (ADR 0033), same credentials:
+uv run stream check --region us-west-2 --warehouse s3://lhs-<acct>-lakehouse/warehouse \
+    --from 2026-10-15 --to 2026-10-21
 ```
 
 ```bash
