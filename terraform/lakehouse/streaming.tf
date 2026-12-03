@@ -235,7 +235,9 @@ resource "aws_s3_object" "stream_jar" {
   bucket = aws_s3_bucket.zone["ops"].id
   key    = "${local.stream_jobs_prefix}/jars/${each.key}"
   source = "${local.stream_jar_dir}/${each.key}"
-  etag   = filemd5("${local.stream_jar_dir}/${each.key}")
+  # Not etag: the two ~10 MB jars go up in parts, so S3's ETag is never their MD5 and every plan
+  # would show a change. source_hash is compared locally.
+  source_hash = filemd5("${local.stream_jar_dir}/${each.key}")
 }
 
 resource "aws_cloudwatch_log_group" "stream" {

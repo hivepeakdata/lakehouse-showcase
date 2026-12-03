@@ -1,6 +1,7 @@
 # ADR 0032: Glue reaches the VPC through interface endpoints, not a NAT
 
-- Status: Accepted by the owner, 2026-12-02 (to be confirmed by slice 1)
+- Status: Accepted by the owner, 2026-12-02; confirmed by slice 1 on 2026-12-03 (the four
+  endpoints were enough)
 - Date: 2026-12-02
 
 ## Context

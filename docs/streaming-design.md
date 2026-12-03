@@ -1,8 +1,8 @@
 # Streaming design (card authorizations through Kafka and Spark Structured Streaming)
 
 Status: decided (2026-12-02): D1 by the owner (AWS, in demo windows); the owner accepted every
-recommendation in D2-D9 the same day. Recorded in ADRs 0029-0033. Nothing is built; slice 1 (the
-AWS gate) is next.
+recommendation in D2-D9 the same day. Recorded in ADRs 0029-0033. Slice 1 (the AWS gate) passed
+on 2026-12-03 (see its as-built section); slice 2 (the producer) is next.
 Depends on: [simulator design](simulator-design.md) (ADR 0001: the same event source drives
 streaming), [bronze design](bronze-design.md) (ADRs 0013-0014: engine-neutral PySpark on Glue
 6.0, bronze is raw), [Airflow design](airflow-design.md) (ADR 0022: steps run as ECS tasks and
@@ -292,6 +292,38 @@ by Terraform (as in bronze).
    a range of days, wait, stop job, run the check), screenshots (the Glue streaming metrics, a
    query seeing rows arrive), measured cost per hour, the write-up, and a runbook in
    `docs/runbooks/streaming.md` for opening and closing a window.
+
+## As built: slice 1 (2026-12-03)
+
+One window, 14:12 to 14:29 UTC (about 17 minutes, MSK for 14 of them). Code: commit `de057e1`
+(`terraform/lakehouse/streaming.tf`, `spark/glue/stream_gate.py`,
+`scripts/stream_gate_produce.py`, `spark/scripts/fetch_stream_jars.sh`).
+
+| Check | Result |
+|---|---|
+| Open the window (`apply`, 40 added, 1 changed, 3 replaced) | Pass, 2 min 27 s. MSK Serverless took 2 min 18 s; the four endpoints 43-63 s. The 3 replaced were the batch task definitions, repinned to the new image (it adds `confluent-kafka` and `aws-msk-iam-sasl-signer-python` to the simulator environment) |
+| Producer on Fargate, IAM auth (OAUTHBEARER through AWS's signer) | Pass: created `lhs.gate.v1` (6 partitions), 1,000/1,000 delivered in 0.1 s, idempotent, `acks=all`. Run twice |
+| Glue 6.0, Spark's Kafka source and the MSK IAM jar (D5) | Pass with the jars at the versions Spark 4.1.1's pom names (`spark-sql-kafka-0-10_2.13` 4.1.1, `kafka-clients` 3.9.1, `commons-pool2` 2.12.1, `aws-msk-iam-auth` 2.4.0 `all`): no classpath conflict with Glue's own libraries |
+| Glue in the VPC without a NAT (D6, ADR 0032) | Pass: `glue`, `sts`, `logs` and `monitoring` endpoints plus the S3 gateway; no timeouts, unknown hosts or access-denied errors in the job's logs. Whether all four are needed was not tested |
+| Rows in Iceberg, read by Athena | Pass: `lhs_stream.gate_events` 2,000 rows, 2,000 distinct (partition, offset), all 6 partitions |
+| Latency (Kafka timestamp to the micro-batch's `_ingested_at`) | 18.8 s for every event of the second run (one micro-batch, 30 s trigger) |
+| Close the window (`apply`, 1 added, 6 changed, 8 destroyed) | Pass, 2 min 38 s (MSK 10 s, endpoints 2 min 12-33 s); the next `plan` showed no changes |
+| Glue time | 822 DPU-seconds over two runs (0.23 DPU-hours) |
+
+Findings for later slices:
+
+- **The topic must exist before the job starts.** The first run started before the producer had
+  created the topic and failed after Spark's offset retries (`UnknownTopicOrPartitionException`,
+  89 s). The connection and IAM were fine: the error came from the broker. Slice 3 creates the
+  topic first (the producer's `--create-only`, or Terraform) and the runbook orders it.
+- **Big S3 objects need `source_hash`, not `etag`:** the two ~10 MB jars were uploaded in parts,
+  so their ETag is not an MD5 and every plan showed a change. Fixed in `streaming.tf`.
+- **`terraform.tfvars` is the switch.** The window was opened with `-var` on the command line;
+  the next plain `apply` would have closed it. Windows are opened by editing the file.
+
+Still open: a batch run (`lhs_daily`) while a window is open (its STS and Logs calls then go
+through the endpoints; the endpoint group admits `lhs-ecs-tasks`); the `us-west-2` prices
+against the pricing pages; the window's cost on the bill (it takes about a day to appear).
 
 ## ADRs
 
