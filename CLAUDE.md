@@ -56,8 +56,9 @@ dbt/              dbt project on Athena (uv): staging views, silver, truth tests
                           tests on them, enabled only under reconcile targets
   models/gold/            dims, fct_transactions, marts; business tests in data_tests/gold/
   scripts/gen_silver_yml.py   generates silver/_silver.yml and truth/_truth.yml from platforms.yml
-motherduck/       MotherDuck and DuckDB over silver and gold (uv): `md secret | check | queries`,
-                  the cross-engine fingerprint; queries/ holds the showcase SQL (ADRs 0026-0027)
+motherduck/       MotherDuck and DuckDB over silver, gold and lhs_stream (uv):
+                  `md secret | check | queries`, the cross-engine fingerprint; queries/ holds the
+                  showcase SQL (ADRs 0026-0027)
 airflow/          workflows for MWAA Serverless (uv project, Python 3.12; ADRs 0021-0023)
   workflows/             lhs_daily and lhs_backfill: dag-factory YAML as Terraform templates
   src/lhs_airflow/       code package: resolve_day, mark_done, maintenance gates (boto3 only)

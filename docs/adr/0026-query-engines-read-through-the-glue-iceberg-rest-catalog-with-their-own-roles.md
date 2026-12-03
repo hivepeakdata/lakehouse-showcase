@@ -76,3 +76,12 @@ Iceberg layer is maintained by the engine that writes it.
 - `GetDatabases` may list every database's name to an engine; names are not data, and opening
   anything outside the two databases is denied.
 - Database-level grain only, until phase 3.
+
+## Amendment (2026-12-03, streaming slice 3)
+
+The engine read policy also covers `lhs_stream` (`transaction_events`, `spend_by_minute`, and
+slice 1's `gate_events`), so MotherDuck and DuckDB read the stream's tables as they read silver
+and gold (streaming slice 3's done-when; [streaming design](../streaming-design.md)). Same
+decision, one more database: read-only, prod only, no truth, bronze, landing or ops. Spark's
+Iceberg catalog keeps that database's files under `warehouse/lhs_stream.db/`, so the policy maps
+each database to its own prefix (`terraform/lakehouse/engines.tf`).

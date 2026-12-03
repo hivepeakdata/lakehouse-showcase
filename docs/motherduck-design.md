@@ -4,7 +4,8 @@ Status: decided (2026-11-30): the owner accepted every recommendation below, D6'
 sub-decision included (the cross-engine check is run by hand). Recorded in ADRs 0026-0027.
 Slices 1-3 (the gate, the cross-engine check, the showcase) are built and passed on 2026-12-02,
 so D1 holds (see the as-built sections below). Slice 4 (a scheduled check) is optional and not
-built.
+built. Since streaming slice 3 (2026-12-03) the engine roles also read `lhs_stream`, the
+streaming tables (ADR 0026's amendment).
 Depends on: [silver and gold design](silver-gold-design.md) (complete: silver and gold are
 Iceberg v2 tables in the Glue catalog, never views), [S3 landing design](s3-landing-design.md)
 (D5, the region), ADR 0009 (Identity Center for people, roles for workloads, no IAM users or

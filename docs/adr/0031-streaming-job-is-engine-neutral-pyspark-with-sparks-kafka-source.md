@@ -46,5 +46,10 @@ tables in the Glue catalog ([streaming design](../streaming-design.md) D5).
 
 - The same code runs on a laptop, on Glue, or on another Spark (EMR, Databricks) with a new
   entry point.
-- Glue 6.0 needs the Kafka and IAM jars through `--extra-jars`; slice 1 proves the combination.
+- Glue 6.0 needs the MSK IAM jar through `--extra-jars`; slice 1 proved the combination.
+  (Amended 2026-12-03, slice 3: Glue 6.0 ships its own build of Spark's Kafka source,
+  `spark-sql-kafka-0-10_2.13-4.1.1-amzn-0`, and loads it ahead of the uploaded one, so the job
+  runs on Glue's build. That build fails the first batch after a restart when the batch is a
+  replay, after the batch has committed; a second start recovers. `--user-jars-first true` would
+  load the uploaded jar instead; untested.)
 - The job owns two more Iceberg tables to compact and expire.

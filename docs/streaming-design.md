@@ -296,6 +296,12 @@ by Terraform (as in bronze).
    a range of days, wait, stop job, run the check), screenshots (the Glue streaming metrics, a
    query seeing rows arrive), measured cost per hour, the write-up, and a runbook in
    `docs/runbooks/streaming.md` for opening and closing a window.
+   Two constraints from slice 3: the watermark lives in `transaction_events` and is never reset
+   (ADR 0034), and it stands near the end of 2026-12-02, so a window must replay only landing
+   days after the last one streamed (earlier days would all count as late, and a day streamed
+   twice fails `stream check`), unless both `lhs_stream` tables are dropped first; and recovery
+   from an unfinished batch takes two job starts (slice 3's finding). Worth a try in the window:
+   `--user-jars-first true`, to see whether Spark's own Kafka source avoids that restart failure.
 
 ## As built: slice 1 (2026-12-03)
 
@@ -307,7 +313,7 @@ One window, 14:12 to 14:29 UTC (about 17 minutes, MSK for 14 of them). Code: com
 |---|---|
 | Open the window (`apply`, 40 added, 1 changed, 3 replaced) | Pass, 2 min 27 s. MSK Serverless took 2 min 18 s; the four endpoints 43-63 s. The 3 replaced were the batch task definitions, repinned to the new image (it adds `confluent-kafka` and `aws-msk-iam-sasl-signer-python` to the simulator environment) |
 | Producer on Fargate, IAM auth (OAUTHBEARER through AWS's signer) | Pass: created `lhs.gate.v1` (6 partitions), 1,000/1,000 delivered in 0.1 s, idempotent, `acks=all`. Run twice |
-| Glue 6.0, Spark's Kafka source and the MSK IAM jar (D5) | Pass with the jars at the versions Spark 4.1.1's pom names (`spark-sql-kafka-0-10_2.13` 4.1.1, `kafka-clients` 3.9.1, `commons-pool2` 2.12.1, `aws-msk-iam-auth` 2.4.0 `all`): no classpath conflict with Glue's own libraries |
+| Glue 6.0, Spark's Kafka source and the MSK IAM jar (D5) | Pass with the jars at the versions Spark 4.1.1's pom names (`spark-sql-kafka-0-10_2.13` 4.1.1, `kafka-clients` 3.9.1, `commons-pool2` 2.12.1, `aws-msk-iam-auth` 2.4.0 `all`): no classpath conflict with Glue's own libraries. *Corrected in slice 3:* Glue loads its own build of the Kafka source (`spark-sql-kafka-0-10_2.13-4.1.1-amzn-0`) ahead of ours, so the job ran on Glue's, not on the jar in `--extra-jars` |
 | Glue in the VPC without a NAT (D6, ADR 0032) | Pass: `glue`, `sts`, `logs` and `monitoring` endpoints plus the S3 gateway; no timeouts, unknown hosts or access-denied errors in the job's logs. Whether all four are needed was not tested |
 | Rows in Iceberg, read by Athena | Pass: `lhs_stream.gate_events` 2,000 rows, 2,000 distinct (partition, offset), all 6 partitions |
 | Latency (Kafka timestamp to the micro-batch's `_ingested_at`) | 18.8 s for every event of the second run (one micro-batch, 30 s trigger) |
@@ -509,9 +515,10 @@ Findings:
   the local builder (OrbStack) before running a step and was stopped.
 
 After the window, with the owner's OK, both checkpoints (`lhs_stream/`, 24 objects, and slice 1's
-`gate/`, 10) were deleted from `s3://lhs-<acct>-ops/streaming/checkpoints/` (D2: their offsets mean
-nothing against a new cluster). Still open: maintenance for `lhs_stream` (ADR 0018), which must keep the newest stream snapshot (ADR 0034);
-the window's cost on the bill; ADR 0034's acceptance.
+`gate/`, 10) were deleted from `s3://lhs-<acct>-ops/streaming/checkpoints/` (D2: their offsets
+mean nothing against a new cluster). Still open: maintenance for `lhs_stream` (ADR 0018), which
+must keep the newest stream snapshot (ADR 0034); the window's cost on the bill; ADR 0034's
+acceptance.
 
 ## ADRs
 
