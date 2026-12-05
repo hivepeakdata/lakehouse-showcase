@@ -656,7 +656,7 @@ Findings:
 - **MSK Serverless creation time varies:** 56 s here, 2 min 18 s in slice 1, 3 min 19 s in slice 3.
 
 After the window the checkpoint (`lhs_stream/`, 46 objects in
-`s3://lhs-<acct>-ops/streaming/checkpoints/`) awaits deletion with the owner's OK (D2). Still
+`s3://lhs-<acct>-ops/streaming/checkpoints/`) was deleted with the owner's OK (D2). Still
 open: the window's line on the bill;
 maintenance for `lhs_stream` (ADR 0018), which must keep the newest stream snapshot (ADR 0034);
 a batch run while a window is open (slice 1's open item; this window ended before `lhs_daily`'s
