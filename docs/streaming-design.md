@@ -3,7 +3,8 @@
 Status: decided (2026-12-02): D1 by the owner (AWS, in demo windows); the owner accepted every
 recommendation in D2-D9 the same day. Recorded in ADRs 0029-0033 (and 0034, from slice 3).
 Slices 1 (the AWS gate) and 2 (the producer, local) and 3 (the streaming job, local and one AWS
-window) passed on 2026-12-03 (see their as-built sections); slice 4 (the showcase) is next.
+window) passed on 2026-12-03, and slice 4 (the showcase: `lhs_stream_window`, the runbook, the
+measured cost) on 2026-12-05 (see their as-built sections). Phase 2 is complete.
 Depends on: [simulator design](simulator-design.md) (ADR 0001: the same event source drives
 streaming), [bronze design](bronze-design.md) (ADRs 0013-0014: engine-neutral PySpark on Glue
 6.0, bronze is raw), [Airflow design](airflow-design.md) (ADR 0022: steps run as ECS tasks and
@@ -569,6 +570,98 @@ After the window, with the owner's OK, both checkpoints (`lhs_stream/`, 24 objec
 mean nothing against a new cluster). Still open: maintenance for `lhs_stream` (ADR 0018), which
 must keep the newest stream snapshot (ADR 0034); the window's cost on the bill. ADR 0034 was
 accepted by the owner the same day.
+
+## As built: slice 4 (2026-12-05)
+
+Code: `--stop-when-idle` (`spark/src/lhs_stream/job.py` `run_until_idle`, commit `a67e2dd`), the
+workflow `airflow/workflows/lhs_stream_window.yaml.tftpl` with `resolve_stream_days` and
+`mark_streamed` in `airflow/src/lhs_airflow/tasks.py` and its Terraform (`135b9c6`), the runbook
+[docs/runbooks/streaming.md](runbooks/streaming.md) (`73a2cb9`), and three fixes found in the
+window (`199e2e8`, `417c463`, `adb1240`). One window, 17:57:37 to 19:31:44 UTC (94 minutes from
+the start of the opening apply to the end of the closing one; about 40 of them waiting on the
+owner's OK for the two fix applies and the close), image `cb1042584ab5` (unchanged: the job's
+code ships through Terraform's upload). The days were swapped against the plan: 2026-12-03 by
+the runbook's manual steps, while the workflow's first fix waited for its apply, and 2026-12-04
+through the workflow.
+
+| Check | Result |
+|---|---|
+| Terraform (`apply`, 3 added, 7 changed, 1 destroyed, 2026-12-03) | Pass: the workflow, `lhs-airflow` may run the producer and the streaming job; the next `plan` empty. Seeded `streamed/2026-11-26` to `12-02` by hand |
+| Open the window (`apply`, 8 added, 2 changed, 1 replaced) | Pass, 63 s: MSK Serverless 56 s this time (slice 3: 3 min 19 s), endpoints 33-43 s |
+| 2026-12-03 by hand, speed 288, with `--user-jars-first true` | Topic created on Fargate (80 s); 2,232/2,232 delivered in 300.5 s; batches 0-7 in Iceberg |
+| `--user-jars-first true` (the slice 3 question) | **No help.** With it the stack names Spark's own `spark-sql-kafka-0-10_2.13-4.1.1.jar`, not Glue's `-amzn-0` build, and the first restart after an unfinished batch still fails the same way (`NullPointerException`, `Option.get()` null, in `KafkaMicroBatchStream.metrics`) after replaying the batch (511 events). The bug is Spark 4.1.1's, not Glue's. ADR 0031 amended |
+| Leaving a batch unfinished | The first kill (`batch-stop-job-run` 22 s after a batch line) landed after batch 5's commit; the job also ran batch 6 while STOPPING. What worked: start, poll the checkpoint for `offsets/<next>`, stop the moment it appears (batch 7: offsets written, no commit) |
+| Second start, `--stop-when-idle 120` | The failed run had committed the whole backlog, so this one read nothing: it waited out the 10-minute first-event grace, logged `0 events, idle 600 s: stopping`, and ended SUCCEEDED (633 s). The grace was added for exactly this case |
+| `stream check` 2026-12-03 (Glue, `--run-mode check`) | Pass: bronze 2,232 = stream 2,232 (+0 replayed), checksums equal, 0 parse errors; 2,186 events in 2,180 closed windows, 28 still open. 85 s |
+| `lhs_stream_window` runs 1-4 | Failed on MWAA Serverless's template handling, below; no data moved (run 4 failed in `resolve_stream_days`) |
+| `lhs_stream_window` run 5, 2026-12-04, speed 288 | **Pass, end to end in 18 min** (start 18:52:12, end 19:10:19; 2 min queued): `resolve_stream_days` picked 2026-12-04 itself (10 s), `create_topic` 79 s, `replay` 2,185/2,185 in 300.4 s (task 384 s), `stream` batches 8-19 then `2185 events, idle 120 s: stopping` (Glue SUCCEEDED, 517 s), `check` 114 s, `mark_streamed` wrote `streamed/2026-12-04` |
+| `stream check` 2026-12-04 | Pass: bronze 2,185 = stream 2,185 (+0 replayed), checksums equal, 0 parse errors; 2,155 events in 2,149 closed windows, 12 still open |
+| A query seeing rows arrive | Athena every ~15 s during run 5: 73 rows at 18:57:21, then a step every 30 s (each micro-batch) to 2,185 at 19:02:16: ![rows arriving](images/streaming/rows-arriving-2026-12-04.png) |
+| Close the window (`apply`, 2 added, 3 changed, 9 destroyed) | Pass, 2 min 27 s (MSK 8 s, endpoints 2 min 22 s); includes the last workflow fix; the next `plan` showed no changes |
+| Glue time | 3,415 DPU-seconds over 8 runs (0.95 DPU-hours): 2 checks 348, the workflow's stream 1,035, the rest the manual day and its restarts |
+
+**What MWAA Serverless does with a workflow's templates** (four runs, four failures, none
+before a task: worth knowing for any Serverless workflow with parameters):
+
+1. It renders the whole template when a run starts, with the override parameters **alone**: the
+   YAML's `params:` defaults aren't merged in (`'dict object' has no attribute 'shuffle_seconds'`).
+2. That rendering has no `run_id` (`'run_id' is undefined`).
+3. Its sandbox is stricter than Jinja's own, which allows `dict.get`:
+   `access to attribute 'get' of 'dict' object is unsafe`. `ti.xcom_pull` passes.
+4. At task time, a declared parameter that the run didn't override arrives as its schema,
+   `{'type': 'string', 'value': ''}`, not its value. Overridden ones arrive as values, which is
+   why `lhs_backfill` (whose runs always pass both parameters) never met any of this.
+
+Run 5 passed all four parameters. The workflow now declares none and reads each through Jinja's
+`default` filter, so a missing one is undefined at both moments; `airflow/tests` renders every
+field of every workflow the way Serverless does (sandboxed without dict and list methods, strict
+undefined, overrides only, no `run_id`), and fails on forms 1-3. That last version is deployed
+but has not run in AWS yet: the next window's first run is its test (start it with one
+parameter, as the runbook does).
+
+**Cost.** The bill has caught up with slices 1 and 3 (2026-12-03, Cost Explorer): MSK Serverless
+0.589 cluster-hours for $0.442, so $0.75 an hour, and 12 partition-hours for $0.018; Glue
+$0.31 a DPU-hour (Gen2). D9's prices hold. Slice 4's window, from its measured times and those
+prices (the bill for 2026-12-05 hadn't posted at write-up):
+
+| Item | Basis | Cost |
+|---|---|---|
+| MSK Serverless cluster | 91 min (17:58:30 to 19:29:25) at $0.75 | $1.14 |
+| MSK partitions | 6 × 1.5 h at $0.0015 | $0.01 |
+| Glue | 0.95 DPU-hours at $0.31 | $0.29 |
+| Interface endpoints | 8 endpoint-AZs × 1.55 h at $0.01 | $0.12 |
+| Producer tasks, workflow runs | 4 Fargate tasks of minutes; 5 short runs | about $0.02 |
+| **Window** | 94 minutes | **about $1.58** |
+
+**Measured cost per hour: about $1.46 with the job running** (MSK $0.75, Glue 2 DPU $0.62,
+endpoints $0.08, partitions $0.01), or $1.00 an hour averaged over this window, in which the job
+ran 29 of 94 minutes. Uptime is all of it: the two days' 4,417 events added nothing measurable.
+A workflow window for one day at speed 1440 costs about 25 minutes, about $0.60: open 1 min, the
+run about 12 (queue 2, topic 1.5, job start 2, replay 1, drain 2, check 2, markers), close 2.5,
+and the time between.
+
+Findings:
+
+- **The window's real cost is waiting.** About 40 of its 94 minutes passed between a finding and
+  the owner's OK for the next apply, at $1 an hour. Fix the workflow before the window, not in
+  it: the render test above now catches the class of error that cost this one three applies.
+- **`--user-jars-first` changes the jar, not the outcome** (ADR 0031): the restart failure
+  is Spark 4.1.1's own; the two-starts recovery stays, in the runbook and in `stream`'s two
+  retries.
+- **`--stop-when-idle` works on Glue**, in both of its cases: drained (120 s after the last
+  event) and nothing to read (the 600 s grace). The workflow could wait on the job like any job.
+- **Killing a stream mid-batch on purpose** takes watching the checkpoint, not the logs: a
+  batch's log line comes after its commit, and the run keeps going for a batch or so while
+  STOPPING.
+- **MSK Serverless creation time varies:** 56 s here, 2 min 18 s in slice 1, 3 min 19 s in slice 3.
+
+After the window the checkpoint (`lhs_stream/`, 46 objects in
+`s3://lhs-<acct>-ops/streaming/checkpoints/`) awaits deletion with the owner's OK (D2). Still
+open: the window's line on the bill;
+maintenance for `lhs_stream` (ADR 0018), which must keep the newest stream snapshot (ADR 0034);
+a batch run while a window is open (slice 1's open item; this window ended before `lhs_daily`'s
+20:00 UTC run); the Glue console's streaming-metrics screenshot (`docs/images/streaming/`), for
+the owner to take from the run history.
 
 ## ADRs
 

@@ -18,8 +18,14 @@ An end-to-end lakehouse on AWS built around a simulated expense-management produ
 6. **Orchestration and infra**: Airflow on MWAA Serverless, each step an ECS Fargate task or Glue
    job under its own role, and Terraform. [Design](docs/airflow-design.md)
 
-- **Phase 2 (in design):** streaming card authorizations through Kafka and Spark Structured
-  Streaming, in AWS demo windows. [Design](docs/streaming-design.md)
+- **Phase 2 (complete, 2026-12-05):** card transactions replayed through Kafka (MSK Serverless,
+  IAM auth) into Iceberg by a Spark Structured Streaming job on Glue, with a watermarked
+  aggregate, exactly once across kills and restarts, and a check proving the stream equals the
+  batch path row for row. It runs in windows switched by a Terraform variable, about $1.50 an
+  hour, and one Airflow workflow (`lhs_stream_window`) runs a window's replay and check end to
+  end. [Design](docs/streaming-design.md), [runbook](docs/runbooks/streaming.md)
+
+  ![A landing day arriving through Kafka and Glue streaming](docs/images/streaming/rows-arriving-2026-12-04.png)
 - **Phase 3:** CI, data contracts, governance (PII masking), cost write-up.
 - **Later:** Snowflake and Databricks on the same tables, reusing MotherDuck's access pattern (one
   read-only role per engine, one shared read policy). Moved out of phase 1 on 2026-12-02:

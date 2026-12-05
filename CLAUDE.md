@@ -39,9 +39,10 @@ docs/
   motherduck-design.md   design and build slices for querying silver and gold from MotherDuck
                          and DuckDB (complete; ADRs 0026-0027)
   streaming-design.md    phase 2: Kafka (MSK Serverless) and Spark Structured Streaming in
-                         demo windows (ADRs 0029-0034; slices 1-3 passed)
+                         demo windows (complete; ADRs 0029-0034)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
-                         watching and stopping the showcase)
+                         watching and stopping the showcase; opening and closing a streaming
+                         window)
   adr/                   architecture decision records
 spark/            PySpark bronze job and the streaming job (uv project)
   src/lhs_bronze/        package: day and backfill jobs, `bronze check`
@@ -60,8 +61,10 @@ motherduck/       MotherDuck and DuckDB over silver, gold and lhs_stream (uv):
                   `md secret | check | queries`, the cross-engine fingerprint; queries/ holds the
                   showcase SQL (ADRs 0026-0027)
 airflow/          workflows for MWAA Serverless (uv project, Python 3.12; ADRs 0021-0023)
-  workflows/             lhs_daily and lhs_backfill: dag-factory YAML as Terraform templates
-  src/lhs_airflow/       code package: resolve_day, mark_done, maintenance gates (boto3 only)
+  workflows/             lhs_daily, lhs_backfill, lhs_stream_window: dag-factory YAML as
+                         Terraform templates
+  src/lhs_airflow/       code package: resolve_day, mark_done, maintenance gates, the stream
+                         window's day range and streamed/ markers (boto3 only)
   tests/                 pytest, no network: task rules, templates vs Terraform, D5's table
   local/                 run.sh: the same YAML in local Docker Airflow (UI, screenshots)
   gate/                  slice 1's gate templates, kept for the record (not deployed)
@@ -69,7 +72,8 @@ airflow/          workflows for MWAA Serverless (uv project, Python 3.12; ADRs 0
 
 The simulator, S3 landing, bronze, silver and gold (dbt), Airflow and MotherDuck are complete:
 phase 1 is done (Airflow's slice 5, the unattended week, ran 2026-11-17 to 11-24:
-`docs/showcase-week.md`; MotherDuck's slices 1-3 passed 2026-12-02).
+`docs/showcase-week.md`; MotherDuck's slices 1-3 passed 2026-12-02). Phase 2, streaming, is
+complete too: its slices 1-4 passed 2026-12-03 to 12-05 (`docs/streaming-design.md`).
 Change any of them only to fix a bug or when a later phase needs something, and then follow the
 matching "Working on ..." section below.
 

@@ -56,14 +56,18 @@ aws mwaa-serverless start-workflow-run --workflow-arn "$arn" \
 aws mwaa-serverless list-task-instances --workflow-arn "$arn" --run-id <run id>
 ```
 
-Parameters: `first` (default: the day after the latest `streamed/`), `last` (default: the latest
-`done/`), `speed` (1440 = a day a minute, 288 = a day in five minutes, 0 = as fast as it can),
-`shuffle_seconds` (300: late events for the watermark). It refuses ranges that break the rules
+Parameters, all optional: `first` (default: the day after the latest `streamed/`), `last`
+(default: the latest `done/`), `speed` (default 1440 = a day a minute; 288 = a day in five
+minutes; 0 = as fast as it can), `shuffle_seconds` (default 300: late events for the watermark).
+Slice 4's run passed all four; the version that takes any subset is deployed but not yet run in
+AWS (the streaming design's slice 4 section says why). If a run fails at once with "User template
+error", start it again with all four. It refuses ranges that break the rules
 above, or that would replay for more than 45 minutes.
 
-Timings: the job's query is up about 2 minutes after the start; the replay takes
-days × 1440 / speed minutes; the job stops itself 2 minutes after the last event; the check takes
-about 2 minutes.
+Timings (slice 4, one day at speed 288: 18 minutes): about 2 minutes queued before the first
+task; the topic 1.5 minutes; the job's query up about 2 minutes after it starts; the replay
+days × 1440 / speed minutes; the job stops itself 2 minutes after the last event; the check about
+2 minutes. `/lhs/airflow` has the Python tasks' logs.
 
 If it fails: `stream` retries twice and `check` twice (below); `replay` never retries, because a
 second replay would put every message on the topic twice and the check would fail. If `replay`
@@ -149,7 +153,8 @@ producer() {   # run the producer task with a command, print its task ARN
 - **Starting right after a stop:** `start-job-run` within seconds of the run reaching STOPPED
   fails with `ConcurrentRunsExceededException`. Wait about 15 s and start again (slice 3: 12 s
   was enough).
-- **A run that died mid-batch takes two starts** with Glue 6.0's own Kafka source (slice 3). The
+- **A run that died mid-batch takes two starts** (slice 3; slice 4 showed it is Spark 4.1.1's
+  Kafka source, so `--user-jars-first true` doesn't help). The
   first restart replays the unfinished batch from the checkpoint, commits it (the batch-id guards
   make that exactly once), then fails with a `NullPointerException` in
   `KafkaMicroBatchStream.metrics`. Start once more: that run begins a new batch and goes on. The
@@ -195,3 +200,5 @@ aws ce get-cost-and-usage --profile lhs-showcase-readonly --region us-east-1 \
 
 Expect MSK (about $0.75 a cluster-hour), Glue (2 DPU, about $0.31 a DPU-hour while the job runs)
 and VPC (endpoints, about $0.08 an hour). Divide by the window's hours for the cost per hour.
+Slice 4: about $1.46 an hour with the job running, $1.58 for a 94-minute window. Most of a window
+is waiting, so have the run ready before opening it, and close as soon as the check passes.

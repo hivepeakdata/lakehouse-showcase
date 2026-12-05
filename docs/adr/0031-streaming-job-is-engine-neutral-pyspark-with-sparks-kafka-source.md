@@ -51,5 +51,10 @@ tables in the Glue catalog ([streaming design](../streaming-design.md) D5).
   `spark-sql-kafka-0-10_2.13-4.1.1-amzn-0`, and loads it ahead of the uploaded one, so the job
   runs on Glue's build. That build fails the first batch after a restart when the batch is a
   replay, after the batch has committed; a second start recovers. `--user-jars-first true` would
-  load the uploaded jar instead; untested.)
+  load the uploaded jar instead; untested.) (Amended 2026-12-05, slice 4: tested.
+  `--user-jars-first true` does load the uploaded `spark-sql-kafka-0-10_2.13-4.1.1.jar`, and the
+  first restart after an unfinished batch fails the same way, a `NullPointerException` in
+  `KafkaMicroBatchStream.metrics` after the replayed batch commits. The bug is in Spark 4.1.1's
+  Kafka source, not in Glue's build. The job keeps the default (Glue's build) and the two-starts
+  recovery: the runbook says so, and `lhs_stream_window` retries the stream task twice.)
 - The job owns two more Iceberg tables to compact and expire.
