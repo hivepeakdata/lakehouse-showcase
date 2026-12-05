@@ -244,6 +244,8 @@ def test_stream_window_is_the_designed_graph(dags):
     assert set(dag.task_ids) == set(STREAM)
     assert edges(dag) == STREAM_EDGES
     assert dag.params["speed"] == "1440" and dag.params["first"] == ""
+    # Serverless passes only the override parameters: no bare params.<name> (slice 4).
+    assert not re.search(r"params\.(?!get\()", render("lhs_stream_window").split("tasks:", 1)[1])
 
 
 def test_stream_window_commands_take_the_resolved_range(dags):
@@ -253,7 +255,8 @@ def test_stream_window_commands_take_the_resolved_range(dags):
     assert command(dag, "create_topic") == ["scripts/stream_produce.sh", "create-topic"]
     assert command(dag, "replay") == [
         "scripts/stream_produce.sh", "replay", first, last,
-        "--speed", "{{ params.speed }}", "--shuffle-seconds", "{{ params.shuffle_seconds }}",
+        "--speed", "{{ params.get('speed', '1440') }}",
+        "--shuffle-seconds", "{{ params.get('shuffle_seconds', '300') }}",
     ]  # fmt: skip
     assert dag.get_task("stream").script_args == {"--stop-when-idle": "120"}
     assert dag.get_task("check").script_args == {"--run-mode": "check", "--days": f"{first}:{last}"}

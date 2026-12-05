@@ -7,6 +7,10 @@
 # Manual only, and only inside an open window (streaming_enabled = true, an apply with the owner's
 # OK; docs/runbooks/streaming.md). Start it with override parameters, e.g.
 # {"speed": "288"} or {"first": "2026-12-03", "last": "2026-12-04", "speed": "1440"}.
+# Serverless renders the template with the override parameters alone (the YAML's params are
+# not merged in: slice 4's first run failed on params.shuffle_seconds), so every parameter is read
+# with params.get and the same default as below. The rendering knows params and ti but not
+# run_id (the second run failed on it).
 # first defaults to the day after the latest streamed/<D> marker, last to the latest done/<D>:
 # the watermark is never reset (ADR 0034) and a day streamed twice fails the check.
 #
@@ -41,9 +45,9 @@ lhs_stream_window:
       op_kwargs:
         bucket: ${ops_bucket}
         prefix: ${ops_prefix}
-        first: "{{ params.first }}"
-        last: "{{ params.last }}"
-        speed: "{{ params.speed }}"
+        first: "{{ params.get('first', '') }}"
+        last: "{{ params.get('last', '') }}"
+        speed: "{{ params.get('speed', '1440') }}"
       retries: 2
       retry_delay:
         __type__: datetime.timedelta
@@ -110,9 +114,9 @@ lhs_stream_window:
               - "{{ ti.xcom_pull(task_ids='resolve_stream_days')['first'] }}"
               - "{{ ti.xcom_pull(task_ids='resolve_stream_days')['last'] }}"
               - --speed
-              - "{{ params.speed }}"
+              - "{{ params.get('speed', '1440') }}"
               - --shuffle-seconds
-              - "{{ params.shuffle_seconds }}"
+              - "{{ params.get('shuffle_seconds', '300') }}"
       network_configuration:
         awsvpcConfiguration:
           subnets: ${subnets}
@@ -150,7 +154,6 @@ lhs_stream_window:
         prefix: ${ops_prefix}
         first: "{{ ti.xcom_pull(task_ids='resolve_stream_days')['first'] }}"
         last: "{{ ti.xcom_pull(task_ids='resolve_stream_days')['last'] }}"
-        run_id: "{{ run_id }}"
       retries: 2
       retry_delay:
         __type__: datetime.timedelta
