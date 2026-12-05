@@ -244,8 +244,6 @@ def test_stream_window_is_the_designed_graph(dags):
     assert set(dag.task_ids) == set(STREAM)
     assert edges(dag) == STREAM_EDGES
     assert dag.params["speed"] == "1440" and dag.params["first"] == ""
-    # Serverless passes only the override parameters: no bare params.<name> (slice 4).
-    assert not re.search(r"params\.(?!get\()", render("lhs_stream_window").split("tasks:", 1)[1])
 
 
 def test_stream_window_commands_take_the_resolved_range(dags):
@@ -255,8 +253,8 @@ def test_stream_window_commands_take_the_resolved_range(dags):
     assert command(dag, "create_topic") == ["scripts/stream_produce.sh", "create-topic"]
     assert command(dag, "replay") == [
         "scripts/stream_produce.sh", "replay", first, last,
-        "--speed", "{{ params.get('speed', '1440') }}",
-        "--shuffle-seconds", "{{ params.get('shuffle_seconds', '300') }}",
+        "--speed", "{{ params.speed | default('1440') }}",
+        "--shuffle-seconds", "{{ params.shuffle_seconds | default('300') }}",
     ]  # fmt: skip
     assert dag.get_task("stream").script_args == {"--stop-when-idle": "120"}
     assert dag.get_task("check").script_args == {"--run-mode": "check", "--days": f"{first}:{last}"}
@@ -265,3 +263,45 @@ def test_stream_window_commands_take_the_resolved_range(dags):
     for task_id in ("create_topic", "replay"):
         net = dag.get_task(task_id).network_configuration["awsvpcConfiguration"]
         assert net["securityGroups"] == ["sg-0d"]  # the producer's group, which MSK admits
+
+
+def _fields(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _fields(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _fields(v)
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("overrides", [{}, {"speed": "288"}], ids=["no-params", "one-param"])
+def test_every_field_renders_as_serverless_renders_it(name, overrides):
+    """Slice 4's window: Serverless renders the whole template when a run starts, sandboxed, with
+    undefined names an error, the override parameters alone (no YAML defaults) and no run_id.
+    Three runs failed on that before any task ran."""
+    from jinja2 import StrictUndefined
+    from jinja2.sandbox import SandboxedEnvironment
+
+    class Ti:
+        def xcom_pull(self, task_ids):
+            return {"first": "2026-12-04", "last": "2026-12-04"} if "stream" in task_ids else "D"
+
+    class ServerlessSandbox(SandboxedEnvironment):
+        # Stricter than Jinja's own sandbox, which allows dict.get: Serverless refused
+        # params.get ("access to attribute 'get' of 'dict' object is unsafe") yet runs
+        # lhs_daily's ti.xcom_pull. Approximated as: no methods of dicts and lists.
+        def is_safe_attribute(self, obj, attr, value):
+            if isinstance(obj, (dict, list)) and callable(value):
+                return False
+            return super().is_safe_attribute(obj, attr, value)
+
+    env = ServerlessSandbox(undefined=StrictUndefined)
+    params = {**overrides}
+    if name == "lhs_backfill":  # its runs always pass both (runbook)
+        params = {"as_of": "2026-11-12", "scale": "0.1"}
+    for field in _fields(yaml.safe_load(render(name))):
+        if "{{" in field:
+            env.from_string(field).render(params=params, ti=Ti())
