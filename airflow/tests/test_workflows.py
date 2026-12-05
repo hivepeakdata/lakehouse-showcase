@@ -243,7 +243,8 @@ def test_stream_window_is_the_designed_graph(dags):
     dag = dags["lhs_stream_window"]
     assert set(dag.task_ids) == set(STREAM)
     assert edges(dag) == STREAM_EDGES
-    assert dag.params["speed"] == "1440" and dag.params["first"] == ""
+    # No declared params (slice 4): an unoverridden one reaches tasks as its schema.
+    assert not dict(dag.params)
 
 
 def test_stream_window_commands_take_the_resolved_range(dags):

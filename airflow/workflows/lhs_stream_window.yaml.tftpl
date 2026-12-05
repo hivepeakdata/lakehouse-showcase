@@ -7,19 +7,24 @@
 # Manual only, and only inside an open window (streaming_enabled = true, an apply with the owner's
 # OK; docs/runbooks/streaming.md). Start it with override parameters, e.g.
 # {"speed": "288"} or {"first": "2026-12-03", "last": "2026-12-04", "speed": "1440"}.
-# Serverless renders the template with the override parameters alone (the YAML's params are
-# not merged in: slice 4's first run failed on params.shuffle_seconds), so every parameter is read
-# through Jinja's default filter with the same default as below (params.get is refused: the
-# rendering is sandboxed, the third run). It knows params and ti but not run_id (the second run).
-# airflow/tests renders every field that way.
+# Parameters (all optional; the defaults live in the default filters below):
+#   first             first landing day; empty = the day after the latest streamed/ marker
+#   last              last landing day; empty = the latest done/ marker
+#   speed             sim stream --speed: 1440 = a day in a minute (default), 0 = as fast as it can
+#   shuffle_seconds   sim stream --shuffle-seconds (default 300): late events for the watermark
+# No params: block, on purpose (slice 4's window). Serverless renders the template when a run
+# starts with the override parameters alone, in a sandbox that refuses params.get, without
+# run_id; and a declared parameter the run doesn't override reaches the task as its schema
+# ({'type': 'string', 'value': ''}), not its value. Undeclared, a missing parameter is undefined
+# at both moments and the default filter applies. airflow/tests renders every field that way.
 # first defaults to the day after the latest streamed/<D> marker, last to the latest done/<D>:
 # the watermark is never reset (ADR 0034) and a day streamed twice fails the check.
 #
 # stream runs the Glue streaming job with --stop-when-idle, so it ends by itself once the replay
 # has drained; it starts beside replay (the topic keeps every message, retention.ms=-1, and the
 # job reads from the earliest offset). Retries carry slice 3's findings: a run killed mid-batch
-# needs two more starts (Glue's Kafka source fails the first batch after a restart when it is a
-# replay), and a start seconds after a stop is refused (ConcurrentRunsExceededException), hence
+# needs two more starts (Spark 4.1.1's Kafka source, Glue's build and Spark's own alike, fails
+# the first batch after a restart when it is a replay; slice 4), and a start seconds after a stop is refused (ConcurrentRunsExceededException), hence
 # stream's and check's two retries 30 s apart. replay never retries: a second replay would put
 # every message on the topic twice, and the check would fail on the extra rows.
 #
@@ -31,11 +36,6 @@ lhs_stream_window:
   catchup: false
   max_active_runs: 1
   tags: [lhs, streaming]
-  params:
-    first: ""               # first landing day; empty = the day after the latest streamed/ marker
-    last: ""                # last landing day; empty = the latest done/ marker
-    speed: "1440"           # sim stream --speed: 1440 = a day in a minute, 0 = as fast as possible
-    shuffle_seconds: "300"  # sim stream --shuffle-seconds: late events for the watermark
   default_args:
     owner: lhs
     retries: 0
