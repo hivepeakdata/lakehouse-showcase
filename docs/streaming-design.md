@@ -660,8 +660,11 @@ After the window the checkpoint (`lhs_stream/`, 46 objects in
 open: the window's line on the bill;
 maintenance for `lhs_stream` (ADR 0018), which must keep the newest stream snapshot (ADR 0034);
 a batch run while a window is open (slice 1's open item; this window ended before `lhs_daily`'s
-20:00 UTC run); the Glue console's streaming-metrics screenshot (`docs/images/streaming/`), for
-the owner to take from the run history.
+20:00 UTC run); the Glue console's streaming-metrics screenshot (`docs/images/streaming/`). The
+console's Metrics charts for slice 4's runs are empty: the job had neither `--enable-metrics` nor
+`--enable-observability-metrics`, so Glue published nothing to CloudWatch, and that can't be
+added afterwards. Both flags, and `cloudwatch:PutMetricData` (namespace `Glue`) for the job's
+role, were added after the window; the next window's run is the one to screenshot.
 
 ## ADRs
 

@@ -362,6 +362,11 @@ resource "aws_glue_job" "stream" {
     "--group-prefix"           = local.stream_group_prefix
     "--spec"                   = "s3://${aws_s3_object.stream_spec.bucket}/${aws_s3_object.stream_spec.key}"
     "--region"                 = var.region
+    # Job and observability metrics in CloudWatch (namespace Glue), for the console's Metrics
+    # charts: records and time per micro-batch, memory, executors. Without these flags Glue
+    # publishes nothing, and runs can't be charted afterwards (slice 4).
+    "--enable-metrics"               = "true"
+    "--enable-observability-metrics" = "true"
   }
 
   depends_on = [aws_cloudwatch_log_group.stream]
@@ -624,6 +629,21 @@ data "aws_iam_policy_document" "stream_glue" {
     resources = flatten([
       for g in aws_cloudwatch_log_group.stream : [g.arn, "${g.arn}:log-stream:*"]
     ])
+  }
+
+  # The job's metrics (--enable-metrics, --enable-observability-metrics). PutMetricData takes no
+  # resource; the namespace condition limits it to Glue's. Reached through the monitoring endpoint.
+  statement {
+    sid       = "PutGlueMetrics"
+    effect    = "Allow"
+    actions   = ["cloudwatch:PutMetricData"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "cloudwatch:namespace"
+      values   = ["Glue"]
+    }
   }
 }
 
