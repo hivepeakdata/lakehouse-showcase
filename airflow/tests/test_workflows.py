@@ -66,6 +66,7 @@ STREAM = {
     "replay": (ECS, 0, 0, 3600, "lhs-stream-producer"),
     "check": (GLUE, 2, 30, 1800, "lhs-stream-transactions"),
     "mark_streamed": (PYTHON, 2, 60, 300, None),
+    "maintain": (GLUE, 2, 30, 1800, "lhs-stream-transactions"),
 }
 STREAM_EDGES = {
     ("resolve_stream_days", "create_topic"),
@@ -74,6 +75,7 @@ STREAM_EDGES = {
     ("stream", "check"),
     ("replay", "check"),
     ("check", "mark_streamed"),
+    ("mark_streamed", "maintain"),
 }
 
 
@@ -132,6 +134,7 @@ def test_the_window_waits_on_a_stream_that_stops_itself():
     # --stop-when-idle is the stream entry point's flag (spark/glue/stream_entry.py).
     entry = (WORKFLOWS_TF.parents[2] / "spark" / "glue" / "stream_entry.py").read_text()
     assert '"--stop-when-idle"' in entry and '"--run-mode"' in entry and '"--days"' in entry
+    assert '"maintain"' in entry  # the window's last step (--run-mode maintain)
 
 
 # --- Loaded DAGs ---------------------------------------------------------------------------------
@@ -259,6 +262,7 @@ def test_stream_window_commands_take_the_resolved_range(dags):
     ]  # fmt: skip
     assert dag.get_task("stream").script_args == {"--stop-when-idle": "120"}
     assert dag.get_task("check").script_args == {"--run-mode": "check", "--days": f"{first}:{last}"}
+    assert dag.get_task("maintain").script_args == {"--run-mode": "maintain"}
     mark = dag.get_task("mark_streamed").op_kwargs
     assert (mark["first"], mark["last"]) == (first, last)
     for task_id in ("create_topic", "replay"):

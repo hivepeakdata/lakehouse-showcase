@@ -1,7 +1,7 @@
 # lhs_stream_window: replay landing days through Kafka and the streaming job, then prove them
 # (docs/streaming-design.md, slice 4; ADRs 0029-0034).
 #
-#   resolve_stream_days ─► create_topic ─┬► stream ─┬► check ─► mark_streamed
+#   resolve_stream_days ─► create_topic ─┬► stream ─┬► check ─► mark_streamed ─► maintain
 #                                        └► replay ─┘
 #
 # Manual only, and only inside an open window (streaming_enabled = true, an apply with the owner's
@@ -27,6 +27,13 @@
 # the first batch after a restart when it is a replay; slice 4), and a start seconds after a stop is refused (ConcurrentRunsExceededException), hence
 # stream's and check's two retries 30 s apart. replay never retries: a second replay would put
 # every message on the topic twice, and the check would fail on the extra rows.
+#
+# maintain runs the same Glue job with --run-mode maintain (compaction, snapshot expiry keeping
+# the newest watermark snapshot, orphans; streaming design "Maintenance for lhs_stream"). It
+# follows mark_streamed, so the stream run has ended and a failed maintenance doesn't take back the
+# day's proof; the job's max_concurrent_runs = 1 keeps it from ever overlapping a stream run. Its
+# two retries are for the start refused seconds after check's run ends; a retry can't hide a
+# failed guard, because every compaction still on record is checksummed again.
 #
 # Rendered by Terraform (templatefile): dollar-brace is Terraform, double braces are Airflow Jinja.
 lhs_stream_window:
@@ -163,3 +170,19 @@ lhs_stream_window:
         __type__: datetime.timedelta
         seconds: 300
       dependencies: [check]
+    maintain:
+      operator: airflow.providers.amazon.aws.operators.glue.GlueJobOperator
+      job_name: ${job_stream}
+      script_args:
+        "--run-mode": maintain
+      wait_for_completion: true
+      stop_job_run_on_kill: true
+      verbose: false
+      retries: 2
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 30
+      execution_timeout:
+        __type__: datetime.timedelta
+        seconds: 1800
+      dependencies: [mark_streamed]

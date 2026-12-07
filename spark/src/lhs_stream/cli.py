@@ -2,6 +2,7 @@
 
   stream check --day 2026-10-15 [--day ...]
   stream check --from 2026-10-15 --to 2026-10-21
+  stream maintain [--snapshot-days 7 --orphan-days 3 --verify changed|full]
 
 Against a local warehouse, or the real tables when --warehouse is `s3://...`: then the catalog
 is Glue and AWS credentials come from the environment, e.g.
@@ -11,7 +12,9 @@ is Glue and AWS credentials come from the environment, e.g.
       --from 2026-10-15 --to 2026-10-21
 
 The streaming job itself runs on Glue (spark/glue/stream_entry.py), which can also run this
-check (`--run-mode check`).
+check (`--run-mode check`). `maintain` is for a local warehouse; on AWS it runs as the Glue job's
+`--run-mode maintain` (the read-only profile can't write, and the job's one-run limit is what
+keeps maintenance away from a running stream).
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from lhs_bronze.spec import load_spec
@@ -48,11 +51,22 @@ def run_checks(spark, catalog: str, spec, days: list[date]) -> bool:
     return ok
 
 
+def run_local_maintenance(args) -> int:
+    from lhs_bronze.session import CATALOG, local_session
+    from lhs_stream.maintenance import Policy, run_maintenance
+
+    policy = Policy(args.snapshot_days, args.orphan_days, args.verify)
+    spark = local_session(args.warehouse, "lhs-stream-maintain")
+    for result in run_maintenance(spark, CATALOG, datetime.now(UTC), policy):
+        print(f"lhs_stream maintenance {result.summary()}", flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(
         prog="stream", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    p.add_argument("mode", choices=["check"])
+    p.add_argument("mode", choices=["check", "maintain"])
     p.add_argument("--day", type=date.fromisoformat, action="append", help="a landing day")
     p.add_argument("--from", dest="first", type=date.fromisoformat)
     p.add_argument("--to", dest="last", type=date.fromisoformat)
@@ -60,7 +74,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--spec", default=str(_REPO / "simulator/config/platforms.yml"))
     p.add_argument("--platform", default="expense_product")
     p.add_argument("--region", help="AWS region, for an s3:// warehouse")
+    p.add_argument("--snapshot-days", type=int, default=7, help="maintain: snapshots kept")
+    p.add_argument("--orphan-days", type=int, default=3, help="maintain: orphan age")
+    p.add_argument("--verify", choices=["changed", "full"], default="changed")
     args = p.parse_args(argv)
+    if args.mode == "maintain":
+        if args.warehouse.startswith("s3://"):
+            p.error("maintain runs on Glue for s3:// (--run-mode maintain); here only locally")
+        sys.exit(run_local_maintenance(args))
     try:
         days = days_from(args.day, args.first, args.last)
     except ValueError as e:

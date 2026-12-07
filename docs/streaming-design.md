@@ -668,6 +668,122 @@ console's Metrics charts for slice 4's runs are empty: the job had neither `--en
 added afterwards. Both flags, and `cloudwatch:PutMetricData` (namespace `Glue`) for the job's
 role, were added after the window; the next window's run is the one to screenshot.
 
+## Maintenance for `lhs_stream` (after slice 4)
+
+Status: proposed 2026-12-07, built the same day (local tests); not run in AWS yet. Slices 3 and
+4 left it open. ADR 0018 says the engine that writes a layer maintains it, and ADR 0034 says the
+newest stream snapshot must survive, because the watermark lives in its summary and is never
+reset.
+
+**What it has to do.** Each 30-second micro-batch appends a few small files to
+`transaction_events`, and each MERGE rewrites the files of the `spend_by_minute` days it touches.
+So, unlike bronze (one file per landing day), compaction has work to do here. A day replayed at
+speed 1440 leaves about 2 batches a minute, each with up to 6 files, one per Kafka partition's
+task. Snapshots pile up the same way: one or two per batch.
+
+### M1. Where it runs: `--run-mode maintain` on the stream's own Glue job
+
+**Proposed:** a third run mode of `lhs-stream-transactions` (besides `stream` and
+`check`), code in `spark/src/lhs_stream/maintenance.py`.
+
+- **One writer, enforced by Glue.** The job has `max_concurrent_runs = 1`, so a maintenance run
+  and a stream run can't overlap: Glue refuses the second start
+  (`ConcurrentRunsExceededException`). The rule "never while a stream query runs" then holds by
+  construction, not by care.
+- **The role already owns the tables.** `lhs-stream-glue` reads, writes and deletes under
+  `warehouse/lhs_stream.db/` and updates `lhs_stream` in the catalog. That is everything Iceberg's
+  procedures need, so no IAM change.
+- **ADR 0018:** the writer maintains. The stream job's code writes these tables, so its code
+  maintains them too.
+- *Alternative: the bronze job's maintenance (`lhs-bronze-maintenance`) with a database list.*
+  The guards are already there, but `lhs-bronze` would need `lhs_stream`'s prefix and catalog
+  grants (ADR 0018 rejected the same widening for silver and gold), and nothing would stop it
+  from running during a stream run.
+
+### M2. What it does, per table (both tables in parallel)
+
+Built on bronze's helpers (`Layout`, `StepTimes`, the metadata row count, the orphan check), with
+three differences:
+
+1. **Compaction over every partition** (`rewrite_data_files`, `min-input-files 2`), not only days
+   older than a week: bronze's age cut is there to avoid recompacting days that a rerun is about
+   to replace, and stream partitions aren't replaced (a day is streamed once).
+2. **Expiry keeps the newest stream commit.** Compaction and `rewrite_manifests` add snapshots
+   without `lhs.watermark-us`, so bronze's `retain_last => 1` would keep the compaction and
+   expire the watermark. A new window would then start with no watermark, and every closed
+   window would count again. On `transaction_events`, `older_than` is the earlier of `now -
+   snapshot_days` and the commit time of the newest snapshot that has a watermark. That snapshot
+   and every later one stay. `spend_by_minute` has no watermark (its idempotence is in its rows),
+   so it gets the plain rule.
+3. **Guards.** Bronze's, plus two:
+   - the row count from metadata is the same at the end as at the start;
+   - orphan removal deleted no file the table still references;
+   - **every compaction still on record is checksummed.** That means every `replace` snapshot
+     that added data files and whose parent is still kept, not only this run's: the parent's
+     checksum over every column must equal the snapshot's. So a retry can't hide a failure.
+     Compaction commits before its guard runs, so a retried run would find nothing to compact
+     and, with bronze's "this run's compaction" rule, pass. The tables are small, so re-checking
+     a compaction from an earlier run in the same week costs seconds;
+   - **the watermark is unchanged:** the newest watermark snapshot (its id and value) is the
+     same at the end. That also catches a stream commit during maintenance.
+
+   Any difference fails the run (`MaintenanceChangedData`). `--verify full` checksums both tables
+   before and after, as bronze's does.
+
+### M3. When and how it's triggered: the last step of `lhs_stream_window`, and by hand
+
+**Proposed:** a `maintain` task after `mark_streamed` (GlueJobOperator, `--run-mode
+maintain`; 2 retries 30 s apart for the start refused seconds after the check run ends, as
+`check` has). It runs once the stream run has ended (the workflow's order), with Glue's
+one-run limit as the hard guarantee. The workflow is the only thing that changes these tables, so
+maintaining right after it means maintenance can't be forgotten. After `mark_streamed`, a failed
+maintenance doesn't take back the day's proof. It costs about 4 minutes of open window, about
+$0.10 (MSK, endpoints and 2 DPU). The runbook also runs it by hand, inside or outside a window
+(without a window the job has no VPC connection and needs none: S3 and the catalog are all it
+reaches).
+
+- *Alternative: by hand only, after closing.* Cheaper (Glue only, about $0.03), but nobody runs
+  it, and the small files are back each window.
+- *Alternative: in `lhs_daily` beside bronze's maintenance.* The tables change only in windows, so
+  a daily gate would almost always do nothing. And it would be a second workflow starting the
+  stream job, so a daily run could collide with an open window's stream (Glue would refuse the
+  start, so the run fails rather than corrupting data, but the run still fails).
+
+**Retention:** 7 days of snapshots and 3 days for orphans, as bronze. Right after a window, expiry
+removes only earlier windows' snapshots. This window's stay a week, so it can be time-travelled
+while it's discussed.
+
+### As built (2026-12-07, local only)
+
+Code: `spark/src/lhs_stream/maintenance.py`, `--run-mode maintain` in
+`spark/glue/stream_entry.py`, `stream maintain` in `lhs_stream/cli.py` (local warehouse),
+`spark/tests/test_stream_maintenance.py`, the `maintain` task in
+`airflow/workflows/lhs_stream_window.yaml.tftpl`, the runbook's "Maintain" section. Terraform: no
+resource change. The apply uploads the new entry script and code zip, and redeploys the workflow;
+it is planned, and needs the owner's OK. Plan (2026-12-07): 1 to add, 4 to change, 1 to destroy.
+The changes are the shared `spark/src` zip (`bronze_code`, `stream_code`), `stream_entry`, and
+the workflow; the add and destroy are its content-addressed YAML object.
+
+Tests: 10 in `spark/tests/test_stream_maintenance.py` (local Iceberg, no network, a day streamed
+in micro-batches of 10). They cover compaction to one file with the data's checksum unchanged,
+the watermark snapshot kept and `stream check` still passing, and a next window's query carrying
+the watermark on. A counter-test shows that bronze's `retain_last => 1` after a compaction loses
+the watermark. They also cover recent snapshots kept by age; a tampered compaction failing, and
+its retry failing too; a stream commit during maintenance failing the watermark guard; `--verify
+full`; and old and young orphans.
+
+Found while building:
+
+- **The last window's small files outlive maintenance.** The kept watermark snapshot still
+  references them, so expiry can't delete them, even though compaction replaced them in the
+  current snapshot. They go once a later window's commits make a newer snapshot the newest
+  stream commit and a week passes. At this size (kilobytes per day) that is nothing. It is the
+  price of keeping the watermark in a snapshot summary (ADR 0034) rather than in a table
+  property or a small table of its own. That alternative was considered and not taken: it would
+  change the job and ADR 0034 for no measurable saving.
+- **`rewrite_data_files` with no options needs 5 files in a group** (`min-input-files`
+  defaults to 5), so a day of a few batches isn't compacted. The stream passes 2, as bronze does.
+
 ## ADRs
 
 - [0029](adr/0029-streaming-runs-in-windows-switched-by-a-terraform-variable.md): streaming

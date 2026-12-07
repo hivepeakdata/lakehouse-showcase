@@ -47,7 +47,8 @@ then.
 ## Run: the workflow
 
 `lhs_stream_window` does the whole middle: picks the days, creates the topic, runs the Glue job
-with `--stop-when-idle 120` beside the producer, runs `stream check`, and writes `streamed/<D>`.
+with `--stop-when-idle 120` beside the producer, runs `stream check`, writes `streamed/<D>`, and
+maintains both tables (below, "Maintain").
 
 ```bash
 arn="$(terraform output -json workflow_arns | jq -r .lhs_stream_window)"
@@ -147,6 +148,35 @@ producer() {   # run the producer task with a command, print its task ARN
 
 7. **Mark** the days once the check passed (the workflow's resolver reads these):
    `aws s3 cp - "s3://lhs-$ACCT-ops/airflow/streamed/2026-12-04" < /dev/null`.
+
+8. **Maintain** (below), now or after closing.
+
+## Maintain
+
+Compaction, snapshot expiry and orphan removal for both `lhs_stream` tables (streaming design,
+"Maintenance for lhs_stream"). The workflow runs it as its last step, `maintain`. By hand, after
+the manual steps above or after closing the window, start the same Glue job in another mode. It
+works with or without a window: it reaches only S3 and the catalog, so it needs no VPC.
+
+```bash
+aws glue start-job-run --job-name lhs-stream-transactions --arguments '{"--run-mode":"maintain"}'
+# options: "--snapshot-days" (7), "--orphan-days" (3, at least 1), "--verify" changed | full
+```
+
+- **Never while a stream runs.** The job allows one run at a time, so Glue refuses this start
+  (`ConcurrentRunsExceededException`) while a stream or check run is on. Wait for it to end, or
+  15 s after a stop, and start again.
+- **What the output log says** (`/lhs/glue/stream/output`), one line per table:
+  `lhs_stream maintenance transaction_events data files N -> 1 ... rows R unchanged, 1
+  compaction(s) checksummed  watermark W kept`. The watermark snapshot (ADR 0034) is never
+  expired, so the last window's small files stay referenced until a later window's commits and
+  a week have passed. That's expected.
+- **If it fails with `MaintenanceChangedData`:** a guard saw a difference (rows, a compaction's
+  checksum, a deleted live file, or the watermark snapshot). Don't retry to get past it: a retry
+  checks every compaction still on record again, so it fails the same way. Stop and look; the
+  previous snapshot is still there to time-travel to (`VERSION AS OF`), because the run stops
+  before expiry.
+- It costs about 4 minutes of 2 DPU, about $0.04, plus the window's hourly cost if one is open.
 
 ## Recover
 
