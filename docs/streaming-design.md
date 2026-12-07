@@ -616,8 +616,7 @@ Run 5 passed all four parameters. The workflow now declares none and reads each 
 `default` filter, so a missing one is undefined at both moments; `airflow/tests` renders every
 field of every workflow the way Serverless does (sandboxed without dict and list methods, strict
 undefined, overrides only, no `run_id`), and fails on forms 1-3. That last version is deployed
-but has not run in AWS yet: the next window's first run is its test (start it with one
-parameter, as the runbook does).
+passed its test in AWS in the follow-up window below (2026-12-07), started with `speed` alone.
 
 **Cost.** The bill has caught up with slices 1 and 3 (2026-12-03, Cost Explorer): MSK Serverless
 0.589 cluster-hours for $0.442, so $0.75 an hour, and 12 partition-hours for $0.018; Glue
@@ -659,18 +658,41 @@ Findings:
 - **MSK Serverless creation time varies:** 56 s here, 2 min 18 s in slice 1, 3 min 19 s in slice 3.
 
 After the window the checkpoint (`lhs_stream/`, 46 objects in
-`s3://lhs-<acct>-ops/streaming/checkpoints/`) was deleted with the owner's OK (D2). Still
-open: maintenance for `lhs_stream` (ADR 0018), which must keep the newest stream snapshot (ADR 0034);
-a batch run while a window is open (slice 1's open item; this window ended before `lhs_daily`'s
-20:00 UTC run); the Glue console's streaming-metrics screenshot (`docs/images/streaming/`). The
+`s3://lhs-<acct>-ops/streaming/checkpoints/`) was deleted with the owner's OK (D2). The
 console's Metrics charts for slice 4's runs are empty: the job had neither `--enable-metrics` nor
 `--enable-observability-metrics`, so Glue published nothing to CloudWatch, and that can't be
 added afterwards. Both flags, and `cloudwatch:PutMetricData` (namespace `Glue`) for the job's
-role, were added after the window; the next window's run is the one to screenshot.
+role, were added after the window (applied 2026-12-07), and the follow-up window below took the
+screenshot.
+
+### Follow-up window (2026-12-07)
+
+One short window closed slice 4's last items: the Glue metrics screenshot, the first AWS run of
+the workflow without declared parameters, and the first AWS run of `lhs_stream` maintenance
+(below). Opened 18:28:49 UTC (8 to add, 2 to change, 1 to destroy; 2.5 minutes, MSK 2 min 17 s),
+closed 18:51:30 to 18:54:15 (1 to add, 2 to change, 8 to destroy); 25.4 minutes, and the next plan
+was empty.
+
+| Step | Result |
+|---|---|
+| `lhs_stream_window`, overrides `{"speed": "1440"}` only | Success, 18:31:33 to 18:49:44 (18 min); resolved 2026-12-05 to 12-06 from the markers |
+| `stream` (`jr_577a6dbd…`, 18:35:25 to 18:41:06) | 5 micro-batches, 2,724 events, 0 parse errors; stopped itself, idle 120 s |
+| `check` | 2026-12-05: bronze 1,490 = stream 1,490, checksum equal; 2026-12-06: 1,234 = 1,234, checksum equal, 8 spend windows still open (the watermark) |
+| `mark_streamed` | `streamed/2026-12-05`, `streamed/2026-12-06` |
+| `maintain` (71 s for both tables) | `transaction_events`: data files 40 to 11, manifests 33 to 1, 21,293 rows unchanged, compaction checksummed, watermark kept. `spend_by_minute`: data files 68 to 16, manifests 30 to 1, 9 orphans removed, 21,204 rows unchanged, compaction checksummed |
+
+Cost, from the times and slice 4's billed prices: about $0.50 (MSK 0.42 h $0.32, the endpoints
+one started hour on eight endpoint-AZs $0.08, Glue about 0.35 DPU-hours over the three runs
+$0.11). That is a third of slice 4's window for the same work plus maintenance: with the
+workflow fixed beforehand, the window had no waiting in it but the two OKs.
+
+Still open after phase 2: a batch run while a window is open (slice 1's open item; neither
+window overlapped a `lhs_daily` run).
 
 ## Maintenance for `lhs_stream` (after slice 4)
 
-Status: proposed 2026-12-07, built the same day (local tests); not run in AWS yet. Slices 3 and
+Status: proposed 2026-12-07, built the same day, and run in AWS the same day as the last step of
+`lhs_stream_window` (slice 4's follow-up window: both tables compacted, every guard passed). Slices 3 and
 4 left it open. ADR 0018 says the engine that writes a layer maintains it, and ADR 0034 says the
 newest stream snapshot must survive, because the watermark lives in its summary and is never
 reset.
@@ -753,7 +775,7 @@ reaches).
 removes only earlier windows' snapshots. This window's stay a week, so it can be time-travelled
 while it's discussed.
 
-### As built (2026-12-07, local only)
+### As built (2026-12-07)
 
 Code: `spark/src/lhs_stream/maintenance.py`, `--run-mode maintain` in
 `spark/glue/stream_entry.py`, `stream maintain` in `lhs_stream/cli.py` (local warehouse),

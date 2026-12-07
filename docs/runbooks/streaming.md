@@ -60,10 +60,9 @@ aws mwaa-serverless list-task-instances --workflow-arn "$arn" --run-id <run id>
 Parameters, all optional: `first` (default: the day after the latest `streamed/`), `last`
 (default: the latest `done/`), `speed` (default 1440 = a day a minute; 288 = a day in five
 minutes; 0 = as fast as it can), `shuffle_seconds` (default 300: late events for the watermark).
-Slice 4's run passed all four; the version that takes any subset is deployed but not yet run in
-AWS (the streaming design's slice 4 section says why). If a run fails at once with "User template
-error", start it again with all four. It refuses ranges that break the rules
-above, or that would replay for more than 45 minutes.
+Any subset works (2026-12-07: `speed` alone). If a run ever fails at once with "User template
+error", start it again with all four (the streaming design's slice 4 section says why). It
+refuses ranges that break the rules above, or that would replay for more than 45 minutes.
 
 Timings (slice 4, one day at speed 288: 18 minutes): about 2 minutes queued before the first
 task; the topic 1.5 minutes; the job's query up about 2 minutes after it starts; the replay
