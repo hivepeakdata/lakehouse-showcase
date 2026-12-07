@@ -1,5 +1,7 @@
 # Lakehouse Showcase
 
+[![ci](https://github.com/hivepeakdata/lakehouse-showcase/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hivepeakdata/lakehouse-showcase/actions/workflows/ci.yml)
+
 An end-to-end lakehouse on AWS built around a simulated expense-management product
 (corporate cards, budgets, card transactions).
 

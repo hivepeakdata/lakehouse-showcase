@@ -1,0 +1,106 @@
+# CI (phase 3, slice 1; ADR 0035): every project's tests and lint, the generated-file check,
+# shellcheck and Terraform's static checks, on every push. No cloud credentials of any kind:
+# no OIDC, no `terraform plan`, no AWS calls. The repo is public, so its logs are public.
+# Third-party actions are pinned by commit SHA (version in the comment); Dependabot bumps them.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: ${{ matrix.project }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [simulator, spark, dbt, airflow, motherduck]
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: ${{ matrix.project }}/uv.lock
+
+      # spark: Java 17 for local Spark, and the Iceberg jar cached by a setup step, so the tests
+      # themselves never use the network (CLAUDE.md). The key is the script, which holds the
+      # jar versions.
+      - if: matrix.project == 'spark'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - if: matrix.project == 'spark'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: spark/.jars
+          key: iceberg-jars-${{ hashFiles('spark/scripts/fetch_jars.sh') }}
+      - if: matrix.project == 'spark'
+        run: scripts/fetch_jars.sh
+
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+
+      - if: matrix.project == 'simulator'
+        run: uv run sim validate
+
+      # dbt: silver's and truth's tests are generated from platforms.yml (silver-gold D5);
+      # a stale generated file fails the build.
+      - if: matrix.project == 'dbt'
+        run: |
+          uv run python scripts/gen_silver_yml.py
+          git diff --exit-code
+
+      - run: uv run pytest
+
+  shell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # shellcheck is preinstalled on GitHub's Ubuntu runners.
+      - run: |
+          shellcheck --version
+          git ls-files -z '*.sh' | xargs -0 shellcheck
+
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.2 # every root requires >= 1.17
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive -diff terraform
+      # -backend=false: no state bucket, no credentials. validate checks syntax, types and
+      # references; only a plan (not in CI, ADR 0035) talks to AWS.
+      - name: validate
+        run: |
+          for root in bootstrap org lakehouse; do
+            echo "::group::terraform/$root"
+            terraform -chdir="terraform/$root" init -backend=false -input=false
+            terraform -chdir="terraform/$root" validate
+            echo "::endgroup::"
+          done
