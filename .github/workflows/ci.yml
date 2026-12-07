@@ -25,6 +25,11 @@ jobs:
       fail-fast: false
       matrix:
         project: [simulator, spark, dbt, airflow, motherduck]
+        include:
+          # The simulator's cold run builds ~16 cached runs; the design doc's command builds
+          # them in parallel (simulator slice 4, xdist with a file lock per run).
+          - project: simulator
+            pytest_args: -n auto
     defaults:
       run:
         working-directory: ${{ matrix.project }}
@@ -54,6 +59,15 @@ jobs:
       - if: matrix.project == 'spark'
         run: scripts/fetch_jars.sh
 
+      # simulator: the tests' run cache. Its entries are keyed on a hash of the spec, the
+      # simulator source, uv.lock and the run arguments (tests/conftest.py), so a restored
+      # stale entry is never used, only rebuilt; this key just avoids saving a new copy per push.
+      - if: matrix.project == 'simulator'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: simulator/.pytest_cache/d/sim-runs
+          key: sim-runs-${{ hashFiles('simulator/uv.lock', 'simulator/config/**', 'simulator/src/**') }}
+
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
@@ -68,7 +82,7 @@ jobs:
           uv run python scripts/gen_silver_yml.py
           git diff --exit-code
 
-      - run: uv run pytest
+      - run: uv run pytest ${{ matrix.pytest_args }}
 
   shell:
     runs-on: ubuntu-latest
