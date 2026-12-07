@@ -1,0 +1,448 @@
+# Phase 3 design (CI, data contracts, PII governance, cost)
+
+Status: decided (2026-12-07): the owner accepted every recommendation in D1-D7 the same day.
+Recorded in ADRs 0035-0039. D3 (Avro and the registry) is accepted as an optional slice, to be
+decided again after slice 3 (ADR 0040 if it goes ahead). Items marked "verify" are checked in
+the slice named before anything rests on them. No slice has started.
+Depends on: [simulator design](simulator-design.md) (`platforms.yml` is the contract),
+[bronze design](bronze-design.md) (D5: strict schema per file and landing day, "the data
+contract story of phase 3, early"), [silver and gold design](silver-gold-design.md) (D5:
+generated tests), [MotherDuck design](motherduck-design.md) (D3: one read role per engine, Lake
+Formation deferred to this phase), [streaming design](streaming-design.md) (D3: Avro and the
+registry deferred to this phase), ADR 0009 (no IAM users or access keys), ADR 0012 (disposable
+infrastructure), ADR 0026 (engines read through the Glue Iceberg REST catalog), ADR 0028 (S3
+access logs as the cost evidence)
+
+## Purpose
+
+Phases 1 and 2 built a lakehouse that works and proves it does (reconcile, the cross-engine
+fingerprint, `stream check`). Phase 3 makes it something a team could run and trust. What it
+has to show, in an interview or a post:
+
+- **CI:** every push runs every project's tests, lint and Terraform checks, with no AWS
+  credentials and no cost, so a red build is a fact and not an opinion;
+- **data contracts:** the schemas at the lakehouse's two edges (what arrives, what gold
+  publishes) are written down, versioned, enforced when data is written, and a breaking change
+  fails CI before it ships, instead of breaking a reader after it ships;
+- **governance:** personal data is classified in the spec, masked in what engines read, kept
+  whole only where a named role may read it, and the denials are proven, not assumed;
+- **cost:** what the showcase costs per day, per run, per streaming hour, and what it would cost
+  at scale 1 or always on, from the bill and the access logs, with dates.
+
+It does not add Snowflake or Databricks (the "Later" item), a public endpoint, a data catalog
+UI (DataZone, OpenMetadata), or row-level security for tenants.
+
+## What exists today
+
+- **Tests and lint, run by hand.** Five uv projects (`simulator`, `spark`, `dbt`, `airflow`,
+  `motherduck`), each with pytest (no network) and ruff; `shellcheck` for
+  `scripts/`; `terraform fmt` and `validate` per root. Nothing runs them on push. The repo is
+  public on GitHub (`hivepeakdata/lakehouse-showcase`), and work is committed directly to `main`.
+- **Contracts in all but name.**
+  - `platforms.yml` names every table, column, type and rule. Bronze checks every landing file
+    against it, per landing day, and fails on an extra, missing or retyped column (bronze D5).
+    The one drift it knows, `merchant_name` to `merchant_descriptor` on 2024-07-01, is in the
+    spec.
+  - `gen_silver_yml.py` generates silver's accepted values and residual thresholds from the
+    spec (D5); nothing checks that the generated files are up to date.
+  - Gold has `_gold.yml` with tests, but no enforced column types: a model change that renames
+    or retypes a gold column shows up first in a MotherDuck query that fails.
+  - Kafka messages are JSON with the schema built from `platforms.yml` on the consumer side
+    (ADR 0030); there is no registry, and a producer could publish anything.
+- **Personal data, unclassified.** `users.first_name`, `last_name` and `email` (direct
+  identifiers); `business_entities.tax_id` (an EIN: sensitive), `legal_name`, `duns_number`;
+  `cards.last_four`. All of it is synthetic, but it flows raw from landing to bronze, silver
+  and `gold.dim_user`. `lhs-motherduck` reads all of `lhs_silver` and `lhs_gold`, so the
+  engine outside AWS reads every email.
+- **Access is IAM only**, at database grain (MotherDuck D3, ADR 0026). Lake Formation is
+  untouched: every Glue database still grants `IAM_ALLOWED_PRINCIPALS`.
+- **Cost evidence, scattered.** The showcase week's hiccup log (`docs/showcase-week.md`), ADRs
+  0024, 0025 and 0028 (S3 LISTs from reconcile, measured from access logs), the streaming
+  windows' per-hour cost (streaming slice 4), the $25 budget. No single page says what the
+  thing costs.
+
+## Proposed shape
+
+```
+ push to main ──► GitHub Actions (no AWS credentials)
+                   ├─ per project: uv sync, ruff, pytest     (spark: Java 17, cached jar)
+                   ├─ sim validate, generated files up to date
+                   ├─ contract diff: platforms.yml and gold contracts vs the parent commit
+                   └─ shellcheck, terraform fmt -check, validate (3 roots, no backend)
+
+ platforms.yml ── columns carry  contract version + pii class
+     │
+     ├─► bronze: strict schema per landing day        (exists)
+     ├─► Kafka: Avro schema in the Glue Schema Registry, BACKWARD compatibility   (optional slice)
+     ├─► silver: generated tests                       (exists)
+     └─► gold:  enforced dbt contracts on every model, an ODCS file per gold table
+                masked columns in lhs_gold ─────────────► lhs-motherduck, Athena
+                raw columns in lhs_gold_pii ────────────► lhs-pii-reader only (IAM), and
+                                                          Lake Formation tags in hybrid mode
+```
+
+## Decisions
+
+### D1. What CI runs, and where
+
+| Option | For | Against |
+|---|---|---|
+| **A. GitHub Actions, AWS-free:** tests, lint, generated-file and contract checks, `terraform fmt -check` and `validate` with `init -backend=false` | Free for a public repo; no credentials anywhere, so nothing in a public log can leak an account; the same commands as CLAUDE.md | Doesn't catch what only AWS can (an IAM action Glue needs, a dbt model Athena rejects) |
+| B. A plus `terraform plan` through GitHub's OIDC provider and a read-only role | The production pattern: keyless (ADR 0009 holds), drift visible | The repo is public, so Actions logs are public: a plan prints account ids, emails from `org`'s variables and resource ARNs. Needs the real tfvars as repository secrets. `lakehouse` is destroyed most days, so its plan is "add everything" |
+| C. A plus a scheduled dbt build on `dev` in AWS | Catches Athena-side breakage | Needs the stack up, costs money on every push, and the same public-log problem |
+
+**Decided (owner, 2026-12-07).**
+
+**Recommendation: A.** CI's job here is to make every check in this repo automatic. What
+AWS catches is already caught by the gates each slice runs by hand, with the owner watching.
+
+- **Production answer (for interviews):** B, with the repo private or the plan written to an
+  artifact rather than the log, plan on every pull request and apply from the merge (Atlantis,
+  Terraform Cloud or a protected GitHub environment). The OIDC role's trust names the repo and
+  the branch (`token.actions.githubusercontent.com:sub` =
+  `repo:<owner>/<repo>:ref:refs/heads/main`), never `*`.
+- **Hardening that costs nothing:** third-party actions pinned by commit SHA (not a tag),
+  `permissions: contents: read` at the workflow level, no `pull_request_target`, Dependabot for
+  the action pins. These are the supply-chain answers interviewers ask about.
+- **Jobs:** one per project in a matrix (`simulator`, `spark`, `dbt`, `airflow`, `motherduck`),
+  plus `shell` and `terraform`. Each runs `uv sync --locked`, `ruff check`, `ruff format
+  --check`, `pytest`. `spark` installs Temurin 17 and runs `scripts/fetch_jars.sh` in a setup
+  step with `actions/cache` keyed on the jar versions (the tests stay network-free, the rule
+  CLAUDE.md sets). `dbt` also runs `gen_silver_yml.py` and fails if `git diff --exit-code`
+  shows a change; `simulator` also runs `sim validate`. Expected wall time: spark's ~35 s plus
+  set-up, a few minutes in all (verify in slice 1).
+- **Where it fails visibly:** a README badge, and the commit's check mark on GitHub.
+- **Working on main** stays as it is (no branches or pull requests): CI runs on push to `main`,
+  and on pull requests in case one is ever opened. A red `main` is fixed by the next commit;
+  branch protection would contradict how the owner works and is noted as the production answer.
+
+### D2. What a data contract is here
+
+Three boundaries could carry one. Each has a different producer and a different reader:
+
+| Boundary | Producer → reader | Today |
+|---|---|---|
+| Landing | the product's extract (the simulator) → bronze | `platforms.yml`, checked strictly by bronze |
+| Kafka | `sim stream` → `lhs_stream` | JSON, schema only on the reader's side |
+| Gold | dbt → MotherDuck, Athena users, later Snowflake and Databricks | tests, no enforced types |
+
+| Option | For | Against |
+|---|---|---|
+| A. Adopt a contract tool end to end (`datacontract-cli` with ODCS files as the source of truth) | One format everywhere; the tool can test a contract against a live table | A second source of truth beside `platforms.yml`, which every phase so far generates from; the tool's Athena/Iceberg support would need proving |
+| **B. Keep `platforms.yml` as the source; add versioning, compatibility rules and enforcement at each boundary; generate ODCS files for gold as the published, tool-readable form** | One source of truth, as CLAUDE.md requires ("generate, never hand-copy"); each boundary enforced by the engine that writes it | ODCS files are an output, so a consumer can't propose a change by editing one |
+| C. Only gold (dbt enforced contracts), nothing upstream | Smallest | Misses the story the project already half-tells: an upstream change is caught at the door (bronze) and versioned |
+
+**Decided (owner, 2026-12-07).**
+
+**Recommendation: B.** The pieces:
+
+1. **Versioned spec.** `platforms.yml` gains `contract_version` per table (semantic: major for
+   breaking, minor for additive). The rename on 2024-07-01 becomes the worked example: it is
+   a breaking change of `transactions`, so it carries a major version, and bronze already
+   knows which landing days follow which version.
+2. **Compatibility rules, stated once** (and in an ADR): adding a nullable column is minor;
+   removing, renaming or retyping a column, making one non-nullable, or narrowing accepted
+   values is major. Widening a decimal or adding an accepted value is minor.
+3. **A contract diff in CI** (`scripts/contract_diff.py`, run in the `simulator` and `dbt`
+   jobs): it compares `platforms.yml` and the gold contracts at `HEAD` with the parent commit,
+   classifies every change by the rules above, and fails if a change is major and the table's
+   major version didn't move, or minor and no version moved. A change that is meant to break
+   then needs a version bump in the same commit, which is the moment to write the ADR.
+4. **Gold enforced contracts.** Every gold model gets `contract: {enforced: true}` with column
+   names and types generated from the models' declared output (gold is not in the spec; its
+   declared columns in `_gold.yml` are). dbt then refuses to build a gold table whose columns
+   differ. **Verify in slice 2:** dbt-athena's support for enforced contracts on Iceberg tables
+   (column names and types; constraints are not enforced by Athena). Fallback if it isn't
+   supported: a generated test comparing `information_schema.columns` with the declaration.
+5. **Published form.** `dbt/scripts/gen_contracts.py` writes one ODCS v3 file per gold table
+   to `contracts/gold/` (owner, version, columns, types, PII class from D4, the freshness the
+   `done/` markers promise). CI checks they are up to date, like `_silver.yml`.
+
+- **Production answer:** the same split (producer-owned schemas, enforced where written, a
+  CI gate on breaking change), with consumers allowed to raise a change against the contract
+  file and a deprecation window for major versions (gold publishes v1 and v2 side by side for a
+  while, dbt model versions). The showcase has one consumer per table and does not need the
+  window; slice 2 shows the mechanism with one versioned gold model if cheap.
+
+### D3. The Kafka contract: Avro and the Glue Schema Registry
+
+Deferred from phase 2 (ADR 0030 alternatives). It is the most recognisable "data contract"
+technology, and the one boundary where the reader today trusts the producer blindly.
+
+| Option | For | Against |
+|---|---|---|
+| **A. Avro with the Glue Schema Registry, `BACKWARD` compatibility, schema generated from `platforms.yml`, in one optional streaming window** | The production answer for Kafka; the registry rejects an incompatible schema at registration, before a message is sent; keyless (IAM, like MSK); the registry itself has no hourly charge (verify) | Touches finished phase 2: the producer, the consumer, ADR 0030 superseded; needs a window (about $1.50 an hour); Spark's Avro deserializer needs the Glue registry's wire format (a header before the Avro body), so `from_avro` alone won't parse it (verify) |
+| B. Leave Kafka on JSON; write down why | No change to a finished phase | The one boundary without enforcement stays without it |
+| C. JSON Schema in the Glue registry | Smaller change on the producer | Less common in Kafka shops than Avro, and the consumer still parses JSON |
+
+**Decided (owner, 2026-12-07).**
+
+**Recommendation: A, as an optional last-but-one slice,** decided again after slices 1-3: if
+the budget or the wire-format question says no, B is a fine answer with the reasons written.
+The topic becomes `lhs.transactions.v2` (a new major version is a new topic; v1 stays as
+phase 2 left it). `stream check` must pass unchanged for the window's days: Avro changes the
+envelope, not the rows.
+
+### D4. Classifying personal data
+
+**Decided (owner, 2026-12-07).**
+
+**Recommendation: classify in `platforms.yml`, one `pii` key per column, three classes:**
+
+| Class | Meaning | Columns |
+|---|---|---|
+| `direct` | identifies a person on its own | `users.first_name`, `last_name`, `email` |
+| `sensitive` | regulated or high-harm if leaked | `business_entities.tax_id` |
+| `quasi` | identifies with other data; fine for analytics | `business_entities.legal_name`, `duns_number`, `cards.last_four` |
+
+Everything else is unclassified (none). `sim validate` requires the key to be one of these;
+`gen_silver_yml.py` carries it into dbt `meta` for silver, gold declares it per column, and
+the ODCS files (D2) and Lake Formation tags (D6) read it from there. One source, as always.
+
+- **Why `legal_name` is quasi, not direct:** it names a business, not a person, but many
+  small businesses are named after their owner.
+- **Why `last_four` is quasi:** PCI DSS allows showing the last four digits; it is not
+  cardholder data on its own, but it helps identify a card.
+- **Alternative: Amazon Macie** to discover PII in the buckets. Worth one sentence in the
+  write-up (it would find the emails and EINs), not a slice: the spec already knows, and
+  Macie's per-GB scanning is cost without a finding.
+
+### D5. Where personal data is masked, and who sees it whole
+
+The constraint that decides this, from AWS's prescriptive guidance (2026-12-07): through the
+Glue Iceberg REST catalog, Lake Formation "does not apply column, row, or cell filters", and
+"if any fine-grained permissions are defined on the table, access through the REST catalog is
+denied automatically." MotherDuck reads through that catalog (ADR 0026). So Lake Formation
+column masking can protect Athena readers, but for MotherDuck (and any engine on the REST
+catalog) the only way to hide a column is not to put it in the table the engine can open.
+
+| Option | For | Against |
+|---|---|---|
+| A. Lake Formation column filters on `lhs_gold.dim_user` and the silver PII tables | The textbook AWS answer | Denies MotherDuck the whole table (above); turning Lake Formation on for those databases means granting every pipeline role explicitly |
+| **B. Mask in dbt: `lhs_gold` carries masked columns; raw values go to a new database `lhs_gold_pii` that only a new role `lhs-pii-reader` (and `lhs-dbt`, which writes it) can open; `lhs-motherduck` loses the PII tables in `lhs_silver`** | Works for every engine, because it is just which tables a role can open (IAM, database and table grain, as today); masking is plain SQL that any engine reads the same way, so the cross-engine fingerprint still holds | Two copies of a few columns; masking logic lives in dbt, not in a policy engine |
+| C. Remove PII from silver and gold entirely (keep it only in bronze) | Simplest; least exposure | Support and finance use cases need names and emails somewhere governed; nothing left to show |
+
+**Decided (owner, 2026-12-07).**
+
+**Recommendation: B, plus D6 for the Lake Formation story.**
+
+- **Masking rules, no secrets needed** (so nothing for ADR 0009 to object to): `email` →
+  first letter, `***`, `@domain` (`j***@acme.com`; the domain is the account's, useful for
+  analysis); `first_name`, `last_name` → initial and a dot; `tax_id` → `**-***` and the last
+  four digits; `quasi` columns stay as they are in `lhs_gold`. Joins never needed these
+  columns: every key is a UUID (gold D8), so masking breaks no join. A deterministic hash for
+  counting distinct emails was considered and dropped: an unsalted hash of an email is
+  reversible by dictionary, and a salt is a secret to manage.
+- **`lhs_gold_pii`:** `dim_user_pii` and `dim_business_entity_pii`, keyed on the same natural
+  ids, raw columns only (a lookup, not a second gold). Built by dbt as Iceberg like every gold
+  table, maintained by `maintain` (ADR 0018), fingerprinted, reconciled against truth (the
+  values must equal truth exactly; the masked ones must equal the masking of truth).
+- **Silver:** `users`, `users_versions`, `business_entities`, `business_entities_versions`
+  keep raw values (silver is the conformed record), and `lhs-motherduck`'s policy gets an
+  explicit `Deny` on those four tables' Glue ARNs and S3 prefixes
+  (`warehouse/lhs_silver/users/`, ...; trailing slash, so `users_versions` is denied by its own
+  entry). Engines read people through gold.
+- **Raw layers:** landing, bronze and truth keep raw PII, readable only by pipeline roles and
+  `lhs-reconcile` as today. Accepted because the data is synthetic and the roles are narrow.
+  **Production answer:** tokenise at ingestion (a vault or format-preserving encryption) so
+  raw PII never lands, or at least a customer-managed KMS key on the raw buckets with the key
+  policy as a second gate. This is also where the s3-landing doc's deferred question ("revisit
+  SSE-KMS for phase 3 governance") lands: **recommendation: still SSE-S3**, because a CMK
+  costs $1 a month plus requests and protects synthetic data from roles that already can't
+  read it; the write-up says what a CMK would add.
+- **Proof (slice 3):** IAM policy simulation and real denied reads: `lhs-motherduck` opening
+  `lhs_silver.users` or `lhs_gold_pii` from MotherDuck fails; `lhs-pii-reader` reads them in
+  Athena; a MotherDuck query on `dim_user` shows masked emails; reconcile and the cross-engine
+  fingerprint pass.
+
+**Why not dynamic masking (the warehouse answer).** In Snowflake, the owner has built PII
+protection as a masking policy: one copy of the data, a PII role that sees everything, and a
+`CASE` on the caller's role evaluated at query time. That is the right design when one engine
+owns both storage and compute, because every read passes through the policy. Here the storage
+is open and several engines read it, which changes three things:
+
+- **A policy in one engine protects one engine.** Anyone with `s3:GetObject` on the warehouse
+  reads the raw parquet files, whatever Athena would have masked. The policy has to sit with
+  the catalog, and every engine has to enforce it.
+- **Only AWS's own engines enforce Lake Formation** (Athena, EMR, Redshift). Through the Iceberg
+  REST catalog it grants whole tables only, and it denies tables with column permissions (the
+  constraint above), so MotherDuck can't be given a masked view of one table.
+- **Lake Formation hides columns; it doesn't mask them.** It has no masking expression, so
+  nothing in it does what the `CASE` does. An Athena view with the `CASE` is no way out
+  either: other engines can't read Athena views (ADR 0016).
+
+So the proposal masks when dbt builds the tables and controls which tables each role can open:
+
+| | Snowflake masking policy | This proposal (D5, D6) |
+|---|---|---|
+| Copies of the PII | One | Two: masked in `lhs_gold`, raw in `lhs_gold_pii` |
+| When the policy applies | Query time | When dbt builds the tables |
+| Changing a rule | Instant (`ALTER` the policy) | Rebuild the dbt models |
+| Different masks for different roles | Any logic in the `CASE` | One mask per table; Lake Formation can only show or hide columns (D6) |
+| Works for every engine | Only one engine reads the data | Yes: IAM decides which tables a role can open |
+| Main risk | A wrong policy exposes data | The two copies drift (reconcile checks both against truth) |
+| Tag-driven | Tag-based masking policies | The spec's `pii` key, turned into LF-Tags (D4, D6) |
+
+- **Interview line:** "When one engine owns the storage, use dynamic masking. When storage is
+  open to several engines, the policy has to live in the catalog and every engine has to
+  enforce it. Only AWS-native engines enforce Lake Formation today, so for the others I
+  separate the data physically and enforce access with IAM."
+- **Where dynamic masking comes back:** Databricks Unity Catalog column masks (a SQL function
+  on a column that checks group membership) are the same pattern, and Snowflake reading these
+  Iceberg tables could apply its masking policies too (verify for externally managed Iceberg
+  tables). Each protects only its own queries; the IAM separation on S3 stays underneath.
+- **A detail worth knowing:** a policy checking `CURRENT_ROLE()` matches only the exact
+  primary role. `IS_ROLE_IN_SESSION()` also counts inherited and secondary roles, and it is
+  what Snowflake's docs recommend for masking policies.
+
+### D6. Lake Formation: in hybrid mode, for `lhs_gold_pii` only
+
+D5 works without Lake Formation. The phase still has to say something about it, and it is
+worth showing (the owner's goal is breadth). Turning it on account-wide means revoking
+`IAM_ALLOWED_PRINCIPALS` and granting every role explicitly, a change to every finished phase
+(MotherDuck D3).
+
+| Option | For | Against |
+|---|---|---|
+| **A. Hybrid access mode on `lhs_gold_pii` only:** register its S3 prefix with Lake Formation in hybrid mode, opt in `lhs-pii-reader`; tag columns with LF-Tags from D4 (`pii=direct`, `pii=sensitive`); grant `lhs-pii-reader` `pii=direct` but not `sensitive`, and a second role, `lhs-finance`, `sensitive` too. Every other role keeps IAM, unchanged | Shows LF-Tag-based access control and column grants, enforced by Athena, without touching finished phases; the pipeline roles never notice | Two permission systems side by side, which is exactly what hybrid mode is for but needs explaining; MotherDuck can't read these tables (by design, D5) |
+| B. No Lake Formation; write down why | Simplest | Leaves the most-asked AWS governance service out of a governance phase |
+| C. Lake Formation account-wide, credential vending for MotherDuck | The full AWS answer, and the prerequisite for OAuth through AWS Sign-In (MotherDuck D2 F) | Re-grants every role of every phase; table-level only through the REST catalog anyway |
+
+**Decided (owner, 2026-12-07).**
+
+**Recommendation: A.** Verify in slice 3 (from the Lake Formation docs and a real query): that
+hybrid mode lets `lhs-dbt` keep writing `lhs_gold_pii` through IAM while `lhs-pii-reader` is
+governed by Lake Formation; that Athena enforces LF-Tag column grants on Iceberg tables
+written by dbt-athena (Athena engine v3 supports Lake Formation fine-grained access on
+Iceberg; dbt replaces tables on rebuild, so the tags must survive or be reapplied, likely by
+tagging the database and columns by name from Terraform); and what `destroy` leaves behind
+(Lake Formation settings are account-level, not in the disposable root's resources unless
+Terraform manages them).
+
+- **Production answer:** Lake Formation account-wide with LF-Tags, or the target platform's
+  own masking policies (Snowflake masking policies, Databricks Unity Catalog column masks),
+  which is where the "Later" engines would put it.
+
+### D7. The cost write-up
+
+**Decided (owner, 2026-12-07).**
+
+**Recommendation: one page, `docs/cost.md`, linked from the README,** answering four
+questions with sourced numbers:
+
+1. **What does a day cost?** Gross and net of free tier, by service, from Cost Explorer for the
+   showcase week and a recent week (dates stated), and what each service is doing (S3 LISTs
+   from reconcile, Glue DPU-minutes per bronze run, Athena bytes scanned per dbt build, ECS
+   task-minutes, MWAA Serverless).
+2. **What does a run cost?** One `lhs_daily` run and one backfill, from the same data divided
+   by runs, cross-checked against the access logs (ADR 0028) and Athena's bytes scanned.
+3. **What does streaming cost?** The measured per-window-hour figure from streaming slice 4.
+4. **What would it cost if...** scale 1 (10× the data), the daily schedule hourly, streaming
+   always on, Lake Formation and KMS on: estimated from the measured unit costs, labelled as
+   estimates.
+
+Plus the cost decisions already made, in one place: no NAT (ADR 0032), windows (ADR 0029),
+the truth-read fixes (ADRs 0024, 0025), disposable infrastructure (ADR 0012), the budget and
+alarms. **Mechanism:** a small read-only script `scripts/cost_report.sh` (AWS CLI `ce
+get-cost-and-usage`, grouped by service and by the `root` tag), so the numbers can be
+refreshed. Verify in slice 5: whether the member account's read-only profile may call Cost
+Explorer (the management account controls member access) and whether the `project` and
+`root` default tags are activated as cost allocation tags (activation is a management-account
+setting, through `terraform/org` with the owner's OK; tags only apply to costs from the day
+they are activated, so do this early, in slice 1).
+
+## Terraform
+
+- **`terraform/org`** (with the owner's OK): activate `project` and `root` as cost allocation
+  tags (`aws_ce_cost_allocation_tag`); Cost Explorer access for the member account if needed.
+- **`terraform/lakehouse`:** the `lhs_gold_pii` Glue database; roles `lhs-pii-reader` and
+  `lhs-finance` (Identity Center admin trust, like `lhs-dbt`); `lhs-dbt` may write
+  `lhs_gold_pii`; `lhs-motherduck`'s explicit denies on the silver PII tables; Lake Formation
+  hybrid registration of the `lhs_gold_pii` prefix, LF-Tags and grants (D6); optionally the
+  Glue Schema Registry and schema (D3, always present: no hourly cost, verify).
+- No GitHub OIDC provider (D1 A).
+
+## Build slices
+
+1. **CI (no AWS).** The GitHub Actions workflow (D1), Dependabot for action pins, the README
+   badge; cost allocation tags activated in `org` (one apply, with the owner's OK, so slice 5
+   has tagged days to read). Done when: the workflow is green on `main`; a scratch branch with
+   a failing test, a ruff error, an out-of-date `_silver.yml` and an unformatted `.tf` file
+   turns each job red (then the branch is deleted); the run time is recorded.
+2. **Contracts (spec and gold).** `contract_version` and `pii` in `platforms.yml` (D2, D4),
+   `sim validate` and the spec tests updated; `contract_diff.py` and its tests (each rule of
+   D2 with a fixture); gold enforced contracts; generated ODCS files; both checks in CI. AWS:
+   one `dbt build` on `dev` (stack up for the run) to show an enforced contract refusing a
+   retyped column. Done when: CI fails a commit that renames a gold column without a version
+   bump and passes it with one; the dev build refuses the bad model; the dbt-athena contract
+   question is answered in the as-built section.
+3. **PII governance (AWS).** Masking in gold, `lhs_gold_pii`, the denies, the new roles, Lake
+   Formation hybrid mode and tags (D5, D6); reconcile extended. Done when: the proof in D5 and
+   D6 passes (denied reads recorded with their error messages, `lhs-pii-reader` sees emails
+   but not EINs, `lhs-finance` sees both, MotherDuck sees masked emails); reconcile and the
+   fingerprint pass on a backfill; `destroy` and a fresh `apply` leave nothing behind and
+   rebuild the same.
+4. **Kafka contract (optional, one streaming window).** Avro and the registry (D3), decided
+   again first. Done when: an incompatible schema is rejected at registration (shown), a
+   window replays one day on `lhs.transactions.v2` and `stream check` passes, the window is
+   closed and the next plan is empty, ADR 0030 is superseded.
+5. **Cost write-up.** `cost_report.sh`, `docs/cost.md` (D7), README link. Done when: every
+   number on the page has a source and a date, and the "what if" figures are labelled
+   estimates.
+
+Slices 1 and 5 have no dependency on each other; 2 needs 1 (its checks run in CI); 3 needs 2
+(the `pii` key); 4 needs 2.
+
+## ADRs
+
+- [0035](adr/0035-ci-runs-every-check-on-push-without-cloud-credentials.md): CI runs every
+  check on push with no cloud credentials (D1).
+- [0036](adr/0036-the-spec-is-the-contract-with-versioned-tables-and-a-ci-gate-on-breaking-change.md):
+  the spec is the contract: versioned tables, stated compatibility rules, a CI gate on breaking
+  change (D2).
+- [0037](adr/0037-gold-is-a-published-interface-with-enforced-contracts.md): gold is a
+  published interface with enforced contracts and generated ODCS files (D2).
+- [0038](adr/0038-pii-is-classified-in-the-spec-masked-in-gold-and-kept-whole-in-a-restricted-database.md):
+  personal data is classified in the spec, masked in gold, kept whole in a restricted database
+  (D4, D5).
+- [0039](adr/0039-lake-formation-runs-in-hybrid-mode-for-the-restricted-database-only.md): Lake
+  Formation in hybrid mode for the restricted database only (D6).
+- 0040 (if slice 4 goes ahead; not yet written): Kafka messages are Avro under the Glue Schema
+  Registry; supersedes 0030.
+
+## Out of scope for this phase
+
+- Snowflake and Databricks (the "Later" item); masking in their native policies.
+- `terraform plan` or any AWS access from CI (D1).
+- Tokenisation or KMS on the raw layers (written down as the production answer, D5).
+- Row-level security, tenants, a catalog UI, lineage tooling (OpenLineage, DataZone).
+- Branch protection and pull-request workflow (the owner works on `main`).
+
+## Decisions for the owner
+
+All accepted by the owner on 2026-12-07.
+
+1. D1: CI on GitHub Actions with no AWS credentials; plan-in-CI noted as the production answer.
+2. D2: `platforms.yml` stays the one source; versioned tables, compatibility rules and a CI
+   contract diff; enforced dbt contracts on gold; ODCS files generated for gold.
+3. D3: Avro and the Glue Schema Registry as an optional slice in one streaming window,
+   decided again after slice 3.
+4. D4: three PII classes in the spec (`direct`, `sensitive`, `quasi`); no Macie.
+5. D5: mask in dbt; raw values in `lhs_gold_pii` for a named role; `lhs-motherduck` denied the
+   silver PII tables; raw layers unchanged, SSE-S3 kept.
+6. D6: Lake Formation in hybrid mode with LF-Tags on `lhs_gold_pii` only.
+7. D7: `docs/cost.md` from Cost Explorer and the access logs; cost allocation tags activated in
+   slice 1.
+
+## Sources (searched 2026-12-07)
+
+- [Apache Iceberg on AWS: governance and access control](https://docs.aws.amazon.com/prescriptive-guidance/latest/apache-iceberg-on-aws/governance.html)
+  (the REST catalog applies table-level Lake Formation grants only, and denies tables with
+  fine-grained permissions)
+- [Lake Formation: data filtering and cell-level security](https://docs.aws.amazon.com/lake-formation/latest/dg/data-filtering.html)
+- [Lake Formation: storage access management](https://docs.aws.amazon.com/lake-formation/latest/dg/storage-permissions.html)
+- [Athena: query Iceberg table data](https://docs.aws.amazon.com/athena/latest/ug/querying-iceberg-table-data.html)
+  (engine v3 enforces Lake Formation fine-grained access on Iceberg)
+- To read in the slices: Lake Formation hybrid access mode; dbt-athena model contracts; Glue
+  Schema Registry pricing and wire format; Cost Explorer access for member accounts; GitHub
+  Actions OIDC with AWS (for the production answer).

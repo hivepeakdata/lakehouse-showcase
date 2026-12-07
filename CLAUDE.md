@@ -40,6 +40,8 @@ docs/
                          and DuckDB (complete; ADRs 0026-0027)
   streaming-design.md    phase 2: Kafka (MSK Serverless) and Spark Structured Streaming in
                          demo windows (complete; ADRs 0029-0034)
+  phase3-design.md       phase 3: CI, data contracts, PII governance, cost write-up
+                         (decided 2026-12-07, ADRs 0035-0039; no slice started)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
                          watching and stopping the showcase; opening and closing a streaming
                          window)
@@ -169,6 +171,23 @@ matching "Working on ..." section below.
 - `stream check` must pass for every replayed day: the stream equals bronze row for row (ADR 0033).
 - Tests: no Kafka, no network (`MemoryStream` or a file source, local Iceberg; a fake sink for
   the producer).
+
+## Working on phase 3 (CI, contracts, PII governance, cost)
+
+- Read `docs/phase3-design.md` and ADRs 0035-0039 first. One build slice at a time; decisions
+  recorded there are settled; if one looks wrong, say so instead of working around it. Items
+  marked "verify" are checked in their slice before anything rests on them.
+- CI (GitHub Actions) never gets cloud credentials: no OIDC role, no `plan`, no Athena. Actions
+  are pinned by commit SHA (ADR 0035).
+- `platforms.yml` stays the one source: contract versions and `pii` classes live there, and
+  ODCS files, dbt `meta` and LF-Tags are generated from it. A major change needs a major
+  version bump and an ADR in the same commit (ADR 0036).
+- Gold models have enforced contracts and a `contract_version` (ADR 0037).
+- PII: masked in `lhs_gold`, raw only in `lhs_gold_pii`; `lhs-motherduck` never reads raw PII
+  (ADR 0038). Lake Formation only in hybrid mode on `lhs_gold_pii`; never revoke
+  `IAM_ALLOWED_PRINCIPALS` elsewhere (ADR 0039).
+- D3 (Avro and the Glue Schema Registry) is decided again with the owner after slice 3; it
+  needs a streaming window.
 
 ## Working on Terraform and AWS
 
