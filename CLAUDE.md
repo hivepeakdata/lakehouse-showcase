@@ -41,7 +41,7 @@ docs/
   streaming-design.md    phase 2: Kafka (MSK Serverless) and Spark Structured Streaming in
                          demo windows (complete; ADRs 0029-0034)
   phase3-design.md       phase 3: CI, data contracts, PII governance, cost write-up
-                         (decided 2026-12-07, ADRs 0035-0039; no slice started)
+                         (decided 2026-12-07, ADRs 0035-0039; slice 1, CI, built 2026-12-07)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
                          watching and stopping the showcase; opening and closing a streaming
                          window)

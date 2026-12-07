@@ -454,12 +454,20 @@ few minutes" holds when warm; spark is the long pole.
    not have run without a pull request. The owner works without pull requests, and a closed PR
    stays public. `gh workflow run ci.yml --ref <branch>` runs any branch with that branch's
    workflow file.
-3. **A spark test fixed.**
+3. **Maintenance tests given a deterministic clock.**
    `test_maintenance_compacts_and_keeps_the_watermark_and_the_data` passed `now + 1 s` as
    maintenance's clock and expected maintenance's own commits to land after it. On the runner,
    spend_by_minute's compaction committed within that second and was expired, leaving 1
-   snapshot instead of 2. Widening the margin to 30 s reproduced it on the laptop. The margin
-   is now 1 ms; the test checks the same thing, and maintenance is unchanged.
+   snapshot instead of 2. The first fix (`now + 1 ms`, commit f7542a6) only moved the race:
+   maintenance writes its cut as a whole second (`lhs_bronze.maintenance._ts`), so any wall
+   clock plus a margin lands anywhere in a one-second window. With 1 ms the cut rounds down
+   before the fixture's last commits, which then survive; the slice 1 review saw it fail 2 of
+   11 local runs (3 snapshots instead of 2). The fix (review, 2026-12-07): one helper,
+   `tests.conftest.maintenance_now()`, returns the next whole second and waits until it has
+   passed, so every earlier commit is before the cut and every maintenance commit after it.
+   It replaces the margin in both stream maintenance tests and bronze's two `snapshot_days=0`
+   tests, which had the same race. Maintenance itself is unchanged: in production the cut is
+   days back, where whole seconds don't matter.
 4. **Python versions.** The projects pin no interpreter, so on the runner uv picks the system
    Python 3.14 for `simulator` and `motherduck` (both `>=3.11`; the laptop uses 3.13 and 3.12).
    `spark`, `dbt` and `airflow` cap their versions and get the same Python as the laptop. Not
@@ -476,6 +484,10 @@ turned exactly the matching jobs red, each at the intended step: airflow at pyte
 diff restores `KR`) and terraform at `fmt -check` (`terraform/bootstrap/versions.tf`).
 simulator, spark and shell stayed green. The branch was then deleted locally and on GitHub;
 its run stays in the Actions history. `main` is green (run 47922842283).
+
+**Review (2026-12-07).** Besides deviation 3's fix: the workflow's `concurrency` no longer
+cancels runs on `main` (`cancel-in-progress` only for other refs), so every commit pushed to
+`main` gets its own result. All five action pins were checked against their tags.
 
 ## ADRs
 

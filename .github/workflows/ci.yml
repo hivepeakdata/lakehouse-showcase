@@ -15,9 +15,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a branch cancels its older run, except on main: the owner commits there
+# directly, so every commit on main gets its own result (a broken commit pushed just before its
+# fix still shows red).
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   python:

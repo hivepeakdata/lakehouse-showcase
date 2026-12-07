@@ -14,6 +14,8 @@ import os
 import shutil
 import subprocess
 import sys
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -21,6 +23,22 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 SPEC_PATH = REPO / "simulator/config/platforms.yml"
 PLATFORM = "expense_product"
+
+
+def maintenance_now() -> datetime:
+    """A `now` for maintenance tests that keep nothing older than it (`snapshot_days=0`): later
+    than every commit so far, earlier than every commit maintenance makes.
+
+    Maintenance writes its cut as a whole second (`lhs_bronze.maintenance._ts`), so the wall
+    clock plus a margin lands anywhere in a one-second window: `+ 1 s` could fall after
+    maintenance's own compaction (and expire it), `+ 1 ms` before the last commits of the
+    fixture (and keep them). Instead: the next whole second, and wait until it has passed.
+    """
+    cut = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=1)
+    time.sleep(max(0.0, (cut - datetime.now(UTC)).total_seconds()) + 0.01)
+    return cut
+
+
 SCALE, START, AS_OF = "0.05", "2024-01-01", "2024-07-10"
 _BREW_JDK = Path("/opt/homebrew/opt/openjdk@17")  # `brew install openjdk@17` (keg-only)
 

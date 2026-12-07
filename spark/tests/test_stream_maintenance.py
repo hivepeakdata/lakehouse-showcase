@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -19,7 +19,7 @@ from lhs_stream.job import StreamWriter, latest_watermark
 from lhs_stream.maintenance import Policy, maintain_table, run_maintenance, watermark_head
 from lhs_stream.schema import EVENTS, SPEND, table_ident
 from tests import stream_messages as sm
-from tests.conftest import PLATFORM
+from tests.conftest import PLATFORM, maintenance_now
 from tests.test_stream import DAY, DAYS, stream_catalog
 
 BATCH = 10  # small batches: several files in DAY's partition
@@ -38,13 +38,6 @@ def streamed_day(spark, spec, landing_root, tmp_path):
     return catalog, topic
 
 
-def _later() -> datetime:
-    # Every snapshot so far is older, and every commit maintenance makes is newer. The margin
-    # must stay below the time maintenance takes to commit: with one second, a fast machine
-    # (CI's runner) committed spend_by_minute's compaction before the cut and expired it.
-    return datetime.now(UTC) + timedelta(milliseconds=1)
-
-
 def _snapshots(spark, ident: str) -> list[tuple[int, str]]:
     q = f"SELECT snapshot_id, operation FROM {ident}.snapshots ORDER BY committed_at"
     return [(r[0], r[1]) for r in spark.sql(q).collect()]
@@ -58,7 +51,7 @@ def test_maintenance_compacts_and_keeps_the_watermark_and_the_data(spark, spec, 
     stream_commits = len(_snapshots(spark, events))
     assert wm is not None and stream_commits > 3
 
-    results = run_maintenance(spark, catalog, _later(), Policy(snapshot_days=0))
+    results = run_maintenance(spark, catalog, maintenance_now(), Policy(snapshot_days=0))
 
     ev, sp = results
     assert (ev.table, sp.table) == (EVENTS, SPEND)
@@ -97,7 +90,7 @@ def test_bronzes_expiry_rule_would_have_lost_the_watermark(spark, streamed_day):
         f"CALL {catalog}.system.rewrite_data_files(table => '{events}',"
         " options => map('min-input-files', '2'))"
     ).collect()
-    later = _later().strftime("%Y-%m-%d %H:%M:%S")
+    later = maintenance_now().strftime("%Y-%m-%d %H:%M:%S")
     spark.sql(
         f"CALL {catalog}.system.expire_snapshots(table => '{events}',"
         f" older_than => TIMESTAMP '{later}', retain_last => 1)"
@@ -112,7 +105,7 @@ def test_the_next_window_carries_the_watermark_on(
     catalog, topic = streamed_day
     events = table_ident(catalog, EVENTS)
     wm = watermark_head(spark, events)
-    run_maintenance(spark, catalog, _later(), Policy(snapshot_days=0))
+    run_maintenance(spark, catalog, maintenance_now(), Policy(snapshot_days=0))
 
     # A new window: a new checkpoint, so a new query id, batch ids from 0 again.
     rows = sm.landing_day(topic, landing_root, PLATFORM, DAYS[1])
@@ -149,10 +142,10 @@ def test_a_compaction_that_changed_data_fails_and_so_does_its_retry(spark, strea
     mp.setattr(m, "table_checksum", tampered)
     try:
         with pytest.raises(m.MaintenanceChangedData, match="compaction"):
-            maintain_table(spark, catalog, EVENTS, _later(), Policy(snapshot_days=0))
+            maintain_table(spark, catalog, EVENTS, maintenance_now(), Policy(snapshot_days=0))
         # The retry finds nothing left to compact, but the compaction is still on record.
         with pytest.raises(m.MaintenanceChangedData, match="compaction"):
-            maintain_table(spark, catalog, EVENTS, _later(), Policy(snapshot_days=0))
+            maintain_table(spark, catalog, EVENTS, maintenance_now(), Policy(snapshot_days=0))
     finally:
         mp.undo()
     assert watermark_head(spark, events) is not None  # it stopped before expiry
@@ -175,14 +168,14 @@ def test_a_stream_commit_during_maintenance_fails_it(
     mp.setattr(m, "check_compactions", with_a_commit)
     try:
         with pytest.raises(m.MaintenanceChangedData, match="watermark|rows"):
-            maintain_table(spark, catalog, EVENTS, _later(), Policy(snapshot_days=0))
+            maintain_table(spark, catalog, EVENTS, maintenance_now(), Policy(snapshot_days=0))
     finally:
         mp.undo()
 
 
 def test_full_verification_checksums_both_tables(spark, streamed_day):
     catalog, _ = streamed_day
-    results = run_maintenance(spark, catalog, _later(), Policy(verify="full", parallel=1))
+    results = run_maintenance(spark, catalog, maintenance_now(), Policy(verify="full", parallel=1))
     for r in results:
         assert r.fingerprint == m.table_checksum(spark, table_ident(catalog, r.table)), r.table
         assert r.fingerprint.rows == r.rows

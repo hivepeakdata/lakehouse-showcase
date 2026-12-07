@@ -14,7 +14,7 @@ from lhs_bronze.bronze import run_day, table_ident
 from lhs_bronze.check import fingerprint
 from lhs_bronze.landing import Landing
 from lhs_bronze.maintenance import Layout, Policy, maintain_table, run_maintenance
-from tests.conftest import PLATFORM
+from tests.conftest import PLATFORM, maintenance_now
 from tests.test_bronze import DAY, DRIFT
 
 TX = "transactions"
@@ -48,7 +48,7 @@ def test_maintenance_compacts_expires_and_keeps_the_data(spark, two_days, spec):
     ident = table_ident(two_days, TX)
     assert _files_per_day(spark, ident)[DAY] == 5
     before = fingerprint(spark, ident)
-    now = datetime.now(UTC) + timedelta(seconds=1)  # every snapshot so far is older
+    now = maintenance_now()  # every snapshot so far is older
 
     results = run_maintenance(spark, two_days, spec.tables, now, Policy(snapshot_days=0))
 
@@ -70,7 +70,7 @@ def test_maintenance_compacts_expires_and_keeps_the_data(spark, two_days, spec):
 
 
 def test_full_verification_checksums_every_table(spark, two_days, spec):
-    now = datetime.now(UTC) + timedelta(seconds=1)
+    now = maintenance_now()
     results = run_maintenance(
         spark, two_days, spec.tables, now, Policy(snapshot_days=0, verify="full", parallel=1)
     )
