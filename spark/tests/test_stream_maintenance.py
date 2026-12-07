@@ -39,7 +39,10 @@ def streamed_day(spark, spec, landing_root, tmp_path):
 
 
 def _later() -> datetime:
-    return datetime.now(UTC) + timedelta(seconds=1)  # every snapshot so far is older
+    # Every snapshot so far is older, and every commit maintenance makes is newer. The margin
+    # must stay below the time maintenance takes to commit: with one second, a fast machine
+    # (CI's runner) committed spend_by_minute's compaction before the cut and expired it.
+    return datetime.now(UTC) + timedelta(milliseconds=1)
 
 
 def _snapshots(spark, ident: str) -> list[tuple[int, str]]:
