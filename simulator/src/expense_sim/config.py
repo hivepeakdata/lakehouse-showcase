@@ -32,6 +32,19 @@ _DATA_TYPE_RE = re.compile(
     r"^(uuid|string|integer|boolean|date|timestamp_utc|decimal\(\s*\d+\s*,\s*\d+\s*\))$"
 )
 _WEIGHT_TOLERANCE = 1e-6
+# "major.minor" (ADR 0036): no patch level, since a contract change is breaking or additive.
+_CONTRACT_VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+
+PiiClass = Literal["direct", "sensitive", "quasi"]
+"""Personal data classes (ADR 0038, phase 3 D4). A column without one is not personal data."""
+
+
+def parse_contract_version(v: str) -> tuple[int, int]:
+    """(major, minor) of a contract version; ValueError unless it is "major.minor"."""
+    m = _CONTRACT_VERSION_RE.match(v)
+    if not m:
+        raise ValueError(f"contract_version {v!r} is not 'major.minor' (e.g. '1.0')")
+    return int(m.group(1)), int(m.group(2))
 
 
 P = TypeVar("P", bound=BaseModel)
@@ -109,6 +122,7 @@ class Column(_Strict):
     distribution: Distribution | None = None
     values: list[str] | None = None
     format: str | None = None
+    pii: PiiClass | None = None
     notes: str | None = None
 
     @field_validator("data_type")
@@ -419,6 +433,7 @@ TABLE_PARAMS: dict[str, type[BaseModel]] = {
 class Table(_Strict):
     name: str
     grain: str
+    contract_version: str
     scaled: bool = True
     volume: Volume
     # Parsed generator constants: an instance of TABLE_PARAMS[name], or None for tables without
@@ -427,6 +442,12 @@ class Table(_Strict):
     columns: list[Column]
     rules: list[str] = []
     lifecycle: list[str] = []
+
+    @field_validator("contract_version")
+    @classmethod
+    def _version(cls, v: str) -> str:
+        parse_contract_version(v)
+        return v
 
     @model_validator(mode="after")
     def _check(self) -> Table:
@@ -661,7 +682,20 @@ class SchemaDrift(_Strict):
     change: Literal["rename_column"]
     from_: str = Field(alias="from")
     to: str
+    # The table's contract version from effective_date on. Every drift kind is breaking (ADR
+    # 0036), so it starts a major version: "N.0" with N >= 2 (landing days before it are older).
+    contract_version: str
     notes: str | None = None
+
+    @field_validator("contract_version")
+    @classmethod
+    def _starts_a_major(cls, v: str) -> str:
+        major, minor = parse_contract_version(v)
+        if major < 2 or minor != 0:
+            raise ValueError(
+                f"schema_drift contract_version {v!r}: a breaking change starts N.0, N >= 2"
+            )
+        return v
 
 
 class Corruption(_Strict):
@@ -722,6 +756,13 @@ class Spec(_Strict):
             if drift.to in names:
                 raise ValueError(
                     f"schema_drift renames to existing column {drift.table}.{drift.to}"
+                )
+            drift_major = parse_contract_version(drift.contract_version)[0]
+            table_major = parse_contract_version(tables[drift.table].contract_version)[0]
+            if drift_major > table_major:
+                raise ValueError(
+                    f"schema_drift on {drift.table} starts contract {drift.contract_version}, "
+                    f"past the table's contract_version {tables[drift.table].contract_version}"
                 )
         return self
 

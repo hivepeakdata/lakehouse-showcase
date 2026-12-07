@@ -228,6 +228,10 @@ def _descriptor(corruption: dict) -> dict:
         (lambda c: _descriptor(c).update(reference_length=14), "no room"),
         (lambda c: _descriptor(c).update(reference_length=0), "greater than 0"),
         (lambda c: _descriptor(c).update(column="merchant_id_x"), "unknown column"),
+        (lambda c: c["schema_drift"][0].pop("contract_version"), "contract_version"),
+        (lambda c: c["schema_drift"][0].update(contract_version="2.1"), "starts N.0"),
+        (lambda c: c["schema_drift"][0].update(contract_version="1.0"), "starts N.0"),
+        (lambda c: c["schema_drift"][0].update(contract_version="3.0"), "past the table's"),
     ],
 )  # fmt: skip
 def test_rejects_bad_corruption(raw_spec, edit, message):
@@ -251,3 +255,62 @@ def test_descriptor_rate_switches_on_the_drift_date():
     assert (desc.table, desc.column) == (drift.table, drift.from_)
     assert desc.rate_from is not None and desc.rate_from.date == drift.effective_date
     assert (desc.rate, desc.rate_from.rate) == (0.3, 1.0)
+
+
+# --- Contracts (phase 3 slice 2: ADR 0036 versions, ADR 0038 pii classes) -------------------
+
+
+def test_every_table_has_a_contract_version():
+    for t in load_spec().platforms[PLATFORM].tables:
+        assert config.parse_contract_version(t.contract_version) >= (1, 0), t.name
+
+
+def test_transactions_is_v2_since_the_rename():
+    """The 2024-07-01 rename is breaking (ADR 0036): it started transactions' major version 2."""
+    spec = load_spec()
+    (drift,) = spec.corruption.schema_drift
+    assert drift.table == "transactions" and drift.contract_version == "2.0"
+    assert spec.platforms[PLATFORM].table("transactions").contract_version.startswith("2.")
+
+
+@pytest.mark.parametrize("bad", ["1", "1.0.0", "v1.0", "01.0", "1.x", ""])
+def test_rejects_malformed_contract_version(raw_spec, bad):
+    raw = copy.deepcopy(raw_spec)
+    _table(raw, "users")["contract_version"] = bad
+    with pytest.raises(ValidationError, match="major.minor"):
+        Spec.model_validate(raw)
+
+
+def test_rejects_a_table_without_contract_version(raw_spec):
+    raw = copy.deepcopy(raw_spec)
+    del _table(raw, "users")["contract_version"]
+    with pytest.raises(ValidationError, match="contract_version"):
+        Spec.model_validate(raw)
+
+
+def test_pii_classes_are_phase3_d4s():
+    """Exactly the classification the owner decided (phase 3 D4); everything else is none."""
+    found = {
+        f"{t.name}.{c.name}": c.pii
+        for t in load_spec().platforms[PLATFORM].tables
+        for c in t.columns
+        if c.pii is not None
+    }
+    assert found == {
+        "users.first_name": "direct",
+        "users.last_name": "direct",
+        "users.email": "direct",
+        "business_entities.tax_id": "sensitive",
+        "business_entities.legal_name": "quasi",
+        "business_entities.duns_number": "quasi",
+        "cards.last_four": "quasi",
+    }
+
+
+@pytest.mark.parametrize("bad", ["Direct", "secret", "none", True])
+def test_rejects_unknown_pii_class(raw_spec, bad):
+    raw = copy.deepcopy(raw_spec)
+    col = next(c for c in _table(raw, "users")["columns"] if c["name"] == "email")
+    col["pii"] = bad
+    with pytest.raises(ValidationError, match="pii"):
+        Spec.model_validate(raw)

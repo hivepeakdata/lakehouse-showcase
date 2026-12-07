@@ -15,6 +15,15 @@
 #                  or rate (events per parent per time unit; follows the parent, so not
 #                  multiplied by --scale again)
 #   references:    {table, column, cardinality}; cardinality is from this table's side
+#   contract_version: "major.minor", per table: the landing contract's version (ADR 0036).
+#                  Breaking (remove, rename or retype a column, make one non-nullable, narrow
+#                  accepted values; anything not listed as additive) -> next major, with an ADR
+#                  in the same commit. Additive (a nullable column, a wider decimal, a new
+#                  accepted value) -> next minor. scripts/contract_diff.py checks it in CI.
+#   pii:           personal data class per column (ADR 0038); absent = not personal data
+#                    direct     identifies a person on its own
+#                    sensitive  regulated or high-harm if leaked
+#                    quasi      identifies with other data; fine for analytics
 #   All timestamps are UTC. Dates derived from timestamps use the account's local
 #   date only where noted.
 
@@ -81,6 +90,9 @@ corruption:
       change: rename_column
       from: merchant_name
       to: merchant_descriptor
+      # A rename is a breaking change: landing days from effective_date on follow this major
+      # version of the table's contract, the ones before it 1.0.
+      contract_version: "2.0"
       notes: "upstream renamed the field; bronze must handle both"
 
 platforms:
@@ -100,6 +112,7 @@ platforms:
       # ------------------------------------------------------------------
       - name: merchants
         grain: "one row per merchant"
+        contract_version: "1.0"
         scaled: false
         volume: {base_rows: 5000}
         params:
@@ -142,6 +155,7 @@ platforms:
       # ------------------------------------------------------------------
       - name: business_entities
         grain: "one row per legal business entity"
+        contract_version: "1.0"
         volume:
           base_rows: 10000
           growth: {monthly_rate: 0.03, reference_date: "2026-11-01"}
@@ -154,13 +168,16 @@ platforms:
           - {name: id, data_type: uuid, primary_key: true}
           - name: legal_name
             data_type: string
+            pii: quasi             # names a business, but many are named after their owner
             notes: "official legal name with suffix: LLC, Inc., Corp., L.P., PLLC"
           - name: tax_id
             data_type: string
+            pii: sensitive         # an EIN
             format: "^[0-9]{2}-[0-9]{7}$"
             notes: "EIN format; unique"
           - name: duns_number
             data_type: string
+            pii: quasi
             format: "^[0-9]{9}$"
             nullable: true
             null_rate: 0.30
@@ -187,6 +204,7 @@ platforms:
       # ------------------------------------------------------------------
       - name: accounts
         grain: "one row per customer account"
+        contract_version: "1.0"
         volume:
           per_parent:
             table: business_entities
@@ -241,6 +259,7 @@ platforms:
       # ------------------------------------------------------------------
       - name: users
         grain: "one row per person (a user can belong to more than one account)"
+        contract_version: "1.0"
         volume:
           per_parent:
             table: accounts
@@ -252,9 +271,9 @@ platforms:
           band_factor: {"1-10": 0.4, "11-50": 0.8, "51-200": 1.5, "201-1000": 3.0, "1000+": 6.0}
         columns:
           - {name: id, data_type: uuid, primary_key: true}
-          - {name: first_name, data_type: string}
-          - {name: last_name, data_type: string}
-          - {name: email, data_type: string, notes: "unique; firstname.lastname@<company domain derived from account name>"}
+          - {name: first_name, data_type: string, pii: direct}
+          - {name: last_name, data_type: string, pii: direct}
+          - {name: email, data_type: string, pii: direct, notes: "unique; firstname.lastname@<company domain derived from account name>"}
           - {name: created_at, data_type: timestamp_utc, notes: ">= home account created_at"}
           - {name: is_active, data_type: boolean, notes: "false once the user has no active (not removed) membership in an account that is not closed"}
           - {name: updated_at, data_type: timestamp_utc}
@@ -264,6 +283,7 @@ platforms:
       # ------------------------------------------------------------------
       - name: account_user_memberships
         grain: "one row per user-account association"
+        contract_version: "1.0"
         volume:
           notes: "one membership per user for the home account, plus a second membership for ~0.5% of users (about 100 at scale 1)"
         params:
@@ -293,6 +313,7 @@ platforms:
       # ------------------------------------------------------------------
       - name: budgets
         grain: "one row per budget"
+        contract_version: "1.0"
         volume:
           per_parent:
             table: accounts
@@ -350,6 +371,7 @@ platforms:
       # ------------------------------------------------------------------
       - name: cards
         grain: "one row per physical or virtual card"
+        contract_version: "1.0"
         volume:
           per_parent:
             table: accounts
@@ -397,7 +419,7 @@ platforms:
             nullable: true
             null_rate: 0.40
             notes: "null = limited only by the budget. When set: applies per period of the card's budget (ADR 0005): the account's expected monthly spend x params.spend_headroom, rounded to params.spend_limit_round_to (at least that), capped at the budget's monthly amount (amount / budgets.params.period_amount_factor), x the factor (ADR 0006). So it never exceeds the budget's amount"
-          - {name: last_four, data_type: string, format: "^[0-9]{4}$"}
+          - {name: last_four, data_type: string, format: "^[0-9]{4}$", pii: quasi}   # PCI DSS allows showing it; helps identify a card
           - {name: expiration_date, data_type: date, notes: "last day of the month, params.expiry_years after created_at"}
           - {name: created_at, data_type: timestamp_utc}
           - {name: canceled_at, data_type: timestamp_utc, nullable: true, notes: "set only when status = canceled"}
@@ -419,6 +441,8 @@ platforms:
       # ------------------------------------------------------------------
       - name: transactions
         grain: "one row per card transaction (purchase or refund)"
+        # 2.0 since the 2024-07-01 rename of merchant_name (corruption.schema_drift, ADR 0036)
+        contract_version: "2.0"
         volume:
           rate:
             per: accounts

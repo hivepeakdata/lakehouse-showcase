@@ -27,7 +27,11 @@ def validate(spec: Path = SpecOption) -> None:
         for table_name in platform.generation_order:
             t = platform.table(table_name)
             deps = ", ".join(sorted(t.dependencies)) or "-"
-            typer.echo(f"  {t.name:<26} {len(t.columns):>2} cols   depends on: {deps}")
+            pii = sum(c.pii is not None for c in t.columns)
+            typer.echo(
+                f"  {t.name:<26} v{t.contract_version:<5} {len(t.columns):>2} cols  "
+                f"{pii} pii   depends on: {deps}"
+            )
     typer.echo("spec OK")
 
 
