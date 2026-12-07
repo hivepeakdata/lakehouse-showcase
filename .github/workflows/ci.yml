@@ -8,6 +8,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Run any branch by hand (`gh workflow run ci.yml --ref <branch>`): the owner works on main
+  # without pull requests, and slice 1's gate ran its scratch branch this way.
+  workflow_dispatch:
 
 permissions:
   contents: read
