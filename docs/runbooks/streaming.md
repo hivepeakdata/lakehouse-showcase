@@ -73,8 +73,12 @@ If it fails: `stream` retries twice and `check` twice (below); `replay` never re
 second replay would put every message on the topic twice and the check would fail. If `replay`
 failed, the topic holds part of a day: close the window, then delete the checkpoint as usual; a
 new window's new topic starts clean, but the partly streamed day is in `transaction_events`, so
-it can't be streamed again without dropping the tables. If only `check` or `mark_streamed`
-failed, run the check by hand (below) and write the markers once it passes:
+it can't be streamed again without dropping the tables. It has no `streamed/` marker either,
+so the workflow's defaults would pick it again and fail the check: start the next run with
+`first` set to the day after it (for example `{"first": "<D+1>"}`), and note the skipped day in
+the window's record. Don't write a `streamed/` marker for it: the marker means the check passed.
+If only `check` or `mark_streamed` failed, run the check by hand (below) and write the markers
+once it passes:
 `aws s3 cp - "s3://lhs-$ACCT-ops/airflow/streamed/<D>" < /dev/null`.
 
 ## Run: by hand

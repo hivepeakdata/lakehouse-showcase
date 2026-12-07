@@ -1,6 +1,7 @@
 # The pipeline's workflows and their alerting (docs/airflow-design.md D4-D8, slice 3; ADRs
-# 0021-0023): lhs_daily, lhs_backfill and lhs_stream_window (streaming slice 4) on MWAA Serverless, rendered from airflow/workflows and
-# run with the airflow/src code package; failure events and a freshness alarm to SNS email.
+# 0021-0023): lhs_daily, lhs_backfill and lhs_stream_window (streaming slice 4) on MWAA
+# Serverless, rendered from airflow/workflows and run with the airflow/src code package; failure
+# events and a freshness alarm to SNS email.
 
 locals {
   airflow_dir = "${local.repo}/airflow"

@@ -615,8 +615,8 @@ before a task: worth knowing for any Serverless workflow with parameters):
 Run 5 passed all four parameters. The workflow now declares none and reads each through Jinja's
 `default` filter, so a missing one is undefined at both moments; `airflow/tests` renders every
 field of every workflow the way Serverless does (sandboxed without dict and list methods, strict
-undefined, overrides only, no `run_id`), and fails on forms 1-3. That last version is deployed
-passed its test in AWS in the follow-up window below (2026-12-07), started with `speed` alone.
+undefined, overrides only, no `run_id`), and fails on forms 1-3. That version is deployed, and
+passed in AWS in the follow-up window below (2026-12-07), started with `speed` alone.
 
 **Cost.** The bill has caught up with slices 1 and 3 (2026-12-03, Cost Explorer): MSK Serverless
 0.589 cluster-hours for $0.442, so $0.75 an hour, and 12 partition-hours for $0.018; Glue
@@ -656,6 +656,10 @@ Findings:
   batch's log line comes after its commit, and the run keeps going for a batch or so while
   STOPPING.
 - **MSK Serverless creation time varies:** 56 s here, 2 min 18 s in slice 1, 3 min 19 s in slice 3.
+- **The workflow's retries are untested in AWS.** Neither run that passed (run 5, and the
+  follow-up window's) needed one, so `stream`'s two-starts recovery after a run killed mid-batch
+  has run by hand (slices 3 and 4) but never through the workflow. `check`'s and `maintain`'s
+  retries, for a start refused seconds after the previous run, are untested too.
 
 After the window the checkpoint (`lhs_stream/`, 46 objects in
 `s3://lhs-<acct>-ops/streaming/checkpoints/`) was deleted with the owner's OK (D2). The
@@ -797,7 +801,8 @@ Code: `spark/src/lhs_stream/maintenance.py`, `--run-mode maintain` in
 `spark/tests/test_stream_maintenance.py`, the `maintain` task in
 `airflow/workflows/lhs_stream_window.yaml.tftpl`, the runbook's "Maintain" section. Terraform: no
 resource change. The apply uploads the new entry script and code zip, and redeploys the workflow;
-it is planned, and needs the owner's OK. Plan (2026-12-07): 1 to add, 4 to change, 1 to destroy.
+the owner approved it and it was applied on 2026-12-07, before the follow-up window (plan: 1 to
+add, 4 to change, 1 to destroy).
 The changes are the shared `spark/src` zip (`bronze_code`, `stream_code`), `stream_entry`, and
 the workflow; the add and destroy are its content-addressed YAML object.
 
