@@ -3,7 +3,8 @@
 Status: decided (2026-12-07): the owner accepted every recommendation in D1-D7 the same day.
 Recorded in ADRs 0035-0039. D3 (Avro and the registry) is accepted as an optional slice, to be
 decided again after slice 3 (ADR 0040 if it goes ahead). Items marked "verify" are checked in
-the slice named before anything rests on them. No slice has started.
+the slice named before anything rests on them. Slice 1 (CI) built 2026-12-07; see "As built:
+slice 1".
 Depends on: [simulator design](simulator-design.md) (`platforms.yml` is the contract),
 [bronze design](bronze-design.md) (D5: strict schema per file and landing day, "the data
 contract story of phase 3, early"), [silver and gold design](silver-gold-design.md) (D5:
@@ -392,6 +393,87 @@ they are activated, so do this early, in slice 1).
 
 Slices 1 and 5 have no dependency on each other; 2 needs 1 (its checks run in CI); 3 needs 2
 (the `pii` key); 4 needs 2.
+
+## As built: slice 1
+
+Built 2026-12-07.
+
+**What was built**
+
+- `.github/workflows/ci.yml`. It runs on push to `main`, on `pull_request` and on
+  `workflow_dispatch`. It has `permissions: contents: read`, no `pull_request_target`, and
+  checkout with `persist-credentials: false`. No credentials of any kind. Five actions, each
+  pinned by commit SHA with its version in a comment: `actions/checkout` v7.0.1,
+  `astral-sh/setup-uv` v10.4.2, `actions/setup-java` v6.3.0, `actions/cache` v6.1.0 and
+  `hashicorp/setup-terraform` v4.0.1.
+  - A matrix job per uv project. Each runs `uv sync --locked`, `ruff check`,
+    `ruff format --check` and `pytest`. `simulator` adds `sim validate`; `dbt` adds
+    `gen_silver_yml.py` and then `git diff --exit-code`. `spark` adds Temurin 17 (setup-java sets
+    `JAVA_HOME`, which the tests' conftest respects) and `scripts/fetch_jars.sh` behind an
+    `actions/cache` of `spark/.jars`. The cache key is the script's hash, since the script holds
+    the jar versions. The tests themselves stay network-free.
+  - `shell`: `shellcheck` on every tracked `.sh` file (`git ls-files '*.sh'`): the five in
+    `scripts/`, `airflow/local/run.sh` and both `spark/scripts/fetch_*` scripts. All were already
+    clean, so nothing is excluded or silenced.
+  - `terraform`: Terraform 1.17.2 (each root requires `>= 1.17`). It runs
+    `fmt -check -recursive`, then `init -backend=false` and `validate` for `bootstrap`, `org` and
+    `lakehouse`. `lakehouse` reads `simulator/config/platforms.yml` through `local.repo`, so
+    validate needs the full checkout, which CI has.
+  - The tests find their inputs through repo-relative paths: `simulator/config/platforms.yml`
+    from spark and dbt, the simulator package as spark's editable dev dependency, and the
+    Terraform files from airflow. A full checkout covers all of them, so no test changed what it
+    checks.
+- `.github/dependabot.yml`: `github-actions`, weekly.
+- A CI badge at the top of the README.
+- `terraform/org/cost_allocation_tags.tf`: `aws_ce_cost_allocation_tag` for `project` and
+  `root`, in the management account, which is the only account in an organization that can
+  activate tags. Cost Explorer is served from us-east-1; the provider routes the `ce` client
+  there whatever `var.region` is, as it already does for Budgets. Both keys were listed as
+  `Inactive` in `aws ce list-cost-allocation-tags`, which a tag needs before it can be
+  activated. Plan: 2 to add, 0 to change, 0 to destroy. **Apply: waiting for the owner's OK.**
+
+**Run time.** The first green run on `main`, with a cold simulator run cache
+([47920113751](https://github.com/hivepeakdata/lakehouse-showcase/actions/runs/47920113751)),
+took 13 min 12 s. The simulator job took 13 min of that, and every other job finished within
+6 min. A warm run ([47922842283](https://github.com/hivepeakdata/lakehouse-showcase/actions/runs/47922842283))
+took 5 min 2 s. There, spark's pytest took 4 min 19 s (35 s on the laptop) and the simulator's
+4 min 12 s; dbt, airflow, motherduck and shell took under 30 s each and terraform 38 s. D1's "a
+few minutes" holds when warm; spark is the long pole.
+
+**Deviations from D1, and why**
+
+1. **The simulator runs `pytest -n auto` and caches its run cache.** The first run's simulator
+   job hit its 20-minute timeout at 60% of the tests: a cold run builds ~16 cached runs (8 min
+   on the laptop with one worker). `-n auto` is the simulator design's own command (slice 4).
+   `actions/cache` keeps `simulator/.pytest_cache/d/sim-runs`; its entries are keyed on a hash
+   of the spec, the source, `uv.lock` and the run arguments (`tests/conftest.py`), so a restored
+   stale entry is rebuilt, never used.
+2. **`workflow_dispatch` added.** Push triggers only `main`, so the gate's scratch branch would
+   not have run without a pull request. The owner works without pull requests, and a closed PR
+   stays public. `gh workflow run ci.yml --ref <branch>` runs any branch with that branch's
+   workflow file.
+3. **A spark test fixed.**
+   `test_maintenance_compacts_and_keeps_the_watermark_and_the_data` passed `now + 1 s` as
+   maintenance's clock and expected maintenance's own commits to land after it. On the runner,
+   spend_by_minute's compaction committed within that second and was expired, leaving 1
+   snapshot instead of 2. Widening the margin to 30 s reproduced it on the laptop. The margin
+   is now 1 ms; the test checks the same thing, and maintenance is unchanged.
+4. **Python versions.** The projects pin no interpreter, so on the runner uv picks the system
+   Python 3.14 for `simulator` and `motherduck` (both `>=3.11`; the laptop uses 3.13 and 3.12).
+   `spark`, `dbt` and `airflow` cap their versions and get the same Python as the laptop. Not
+   changed: CI testing a newer interpreter than the laptop is harmless, and Glue and MWAA pin
+   only spark's and airflow's versions.
+
+**Gate.** Scratch branch `ci-gate-scratch` had four breaks: an `assert 1 == 2` test in
+`airflow/tests`, an unused `import os` in `motherduck/src/lhs_md/queries.py`, `KR` removed from
+`country`'s accepted values in `dbt/models/silver/_silver.yml`, and a misaligned `=` in
+`terraform/bootstrap/versions.tf`. Run
+[47922954483](https://github.com/hivepeakdata/lakehouse-showcase/actions/runs/47922954483)
+turned exactly the matching jobs red, each at the intended step: airflow at pytest
+(`1 failed, 64 passed`), motherduck at ruff (`F401`), dbt at the generated-file check (the
+diff restores `KR`) and terraform at `fmt -check` (`terraform/bootstrap/versions.tf`).
+simulator, spark and shell stayed green. The branch was then deleted locally and on GitHub;
+its run stays in the Actions history. `main` is green (run 47922842283).
 
 ## ADRs
 
