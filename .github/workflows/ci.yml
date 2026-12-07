@@ -93,6 +93,28 @@ jobs:
 
       - run: uv run pytest ${{ matrix.pytest_args }}
 
+  # The contract diff (ADR 0036): platforms.yml's tables and gold's enforced contracts at HEAD
+  # against the base, every change classified, and a failure where the version didn't move as
+  # the change requires. The base is the push's `before` (every commit the push brings, as one
+  # change) or a pull request's base; a manual run, or a `before` this clone doesn't have (a new
+  # branch's all-zero sha), compares with HEAD's parent. Its tests run in the dbt job.
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the base commit's files, read with `git show`
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: dbt/uv.lock
+      # Through env, not ${{ }} in the script: event values never become shell code.
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: uv run --locked --project dbt python scripts/contract_diff.py --head HEAD --base "$BASE"
+
   shell:
     runs-on: ubuntu-latest
     timeout-minutes: 5
