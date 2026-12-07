@@ -686,6 +686,21 @@ one started hour on eight endpoint-AZs $0.08, Glue about 0.35 DPU-hours over the
 $0.11). That is a third of slice 4's window for the same work plus maintenance: with the
 workflow fixed beforehand, the window had no waiting in it but the two OKs.
 
+**The Glue metrics** for the stream run, 18:34 to 18:42 UTC (Glue console, the run's Metrics):
+
+![Glue metrics for the stream run of 2026-12-07](images/streaming/glue-metrics-2026-12-07.png)
+
+What they show is resources, not data. Memory stays under about 5% on the driver and the one
+executor. CPU peaks at about 25%, once, while the job starts. The 5 MB read from S3 is the job
+loading its code and jars. There's no shuffle, and one executor is active against 98 allowed.
+2 DPU is far more than a few thousand events a day need, and also the minimum Glue allows (2
+workers): what the window pays for is the job being up, as slice 4 measured. The "Number of
+records" chart is empty, and `glue.driver.aggregate.recordsRead` is 0 throughout. Glue counts
+streaming records only through its own APIs (`GlueContext.forEachBatch`, DynamicFrames), which
+ADR 0013 keeps out of the job. Spark's own Kafka source and `foreachBatch` report nothing to
+Glue's metrics. The counts are in the job's batch log lines (1,043, 943, 221, 481, 36) and in
+slice 4's rows-arriving figure.
+
 Still open after phase 2: a batch run while a window is open (slice 1's open item; neither
 window overlapped a `lhs_daily` run).
 
