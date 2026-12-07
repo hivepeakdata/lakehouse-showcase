@@ -671,7 +671,7 @@ One short window closed slice 4's last items: the Glue metrics screenshot, the f
 the workflow without declared parameters, and the first AWS run of `lhs_stream` maintenance
 (below). Opened 18:28:49 UTC (8 to add, 2 to change, 1 to destroy; 2.5 minutes, MSK 2 min 17 s),
 closed 18:51:30 to 18:54:15 (1 to add, 2 to change, 8 to destroy); 25.4 minutes, and the next plan
-was empty.
+was empty. The window's checkpoint (16 objects) was deleted afterwards with the owner's OK (D2).
 
 | Step | Result |
 |---|---|
