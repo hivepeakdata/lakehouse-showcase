@@ -266,7 +266,10 @@ measured from the bill afterwards.
 
 A 4-hour demo window is about $6; two a month fit the $25 budget beside the daily batch runs. Two
 guards: a 6-hour timeout on the Glue job ends a forgotten job, and a CloudWatch alarm on the MSK
-cluster's existence past 8 hours emails the owner. What the owner can quote, once measured: "an hour
+cluster's existence past 8 hours emails the owner. *(Amended 2026-12-07: the alarm was never
+built, ADR 0029. Only the timeout exists; it ends the job, not the cluster or the endpoints, so
+a forgotten window is otherwise caught only by the `lhs-monthly-cost` budget's alerts.)* What
+the owner can quote, once measured: "an hour
 of streaming costs about $1.50; left on, it would cost forty times our monthly budget, so it runs
 when someone watches."
 
@@ -274,7 +277,7 @@ when someone watches."
 
 All in `terraform/lakehouse`, new file `streaming.tf`. Behind `streaming_enabled`: the MSK
 Serverless cluster and its security group, the Glue NETWORK connection and its security group,
-the interface endpoints, the MSK alarm. Always present: the `lhs_stream` Glue database, the roles
+the interface endpoints, the MSK alarm (never built: ADR 0029's amendment). Always present: the `lhs_stream` Glue database, the roles
 and policies, the Glue streaming job definition (Glue 6.0, `gluestreaming`, 2 × G.1X), the ECS
 task definition for the producer. The Iceberg tables are created by the job on first write, not
 by Terraform (as in bronze).
@@ -862,7 +865,8 @@ All accepted by the owner on 2026-12-02.
    connector; one raw table and one watermarked aggregate.
 5. D6: interface endpoints with the window instead of a NAT gateway.
 6. D7: the stream-vs-batch check is the headline proof.
-7. D9: a 6-hour job timeout and an 8-hour MSK alarm as the cost guards.
+7. D9: a 6-hour job timeout and an 8-hour MSK alarm as the cost guards (the alarm was never
+   built: ADR 0029's amendment, 2026-12-07).
 
 ## Sources (searched 2026-12-02; figures to be re-checked in slice 1)
 

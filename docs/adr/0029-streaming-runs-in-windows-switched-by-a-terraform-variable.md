@@ -26,7 +26,12 @@ technology: Kafka, offsets, checkpoints, watermarks and exactly-once delivery to
    `lhs_stream` database, the roles, the Glue job and ECS task definitions.
 3. **Opening and closing a window is an apply each,** with the owner's OK every time (CLAUDE.md).
 4. **Two cost guards:** a 6-hour timeout on the Glue streaming job, and a CloudWatch alarm that
-   emails the owner when the MSK cluster has existed for more than 8 hours.
+   emails the owner when the MSK cluster has existed for more than 8 hours. (Amended
+   2026-12-07: the alarm was never built. `terraform/lakehouse/streaming.tf` has the 6-hour
+   timeout on both streaming jobs and no alarm, so the alarm in point 2 doesn't exist either.
+   A forgotten window is caught only by the timeout, which ends the job but not the cluster
+   or the endpoints, and by the `lhs-monthly-cost` budget's alerts. Every window so far was
+   closed by hand within 95 minutes.)
 5. **The Iceberg tables survive a window; the checkpoint doesn't.** A checkpoint's offsets mean
    nothing against a new cluster, so it is deleted with the topic.
 
