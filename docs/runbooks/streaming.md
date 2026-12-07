@@ -200,5 +200,6 @@ aws ce get-cost-and-usage --profile lhs-showcase-readonly --region us-east-1 \
 
 Expect MSK (about $0.75 a cluster-hour), Glue (2 DPU, about $0.31 a DPU-hour while the job runs)
 and VPC (endpoints, about $0.08 an hour). Divide by the window's hours for the cost per hour.
-Slice 4: about $1.46 an hour with the job running, $1.58 for a 94-minute window. Most of a window
-is waiting, so have the run ready before opening it, and close as soon as the check passes.
+Slice 4: about $1.46 an hour with the job running; its 94-minute window billed about $1.65.
+Endpoints bill each started hour, so a window just over an hour pays two. Most of a window is
+waiting, so have the run ready before opening it, and close as soon as the check passes.

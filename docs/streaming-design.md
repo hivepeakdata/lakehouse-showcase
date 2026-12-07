@@ -621,17 +621,20 @@ parameter, as the runbook does).
 
 **Cost.** The bill has caught up with slices 1 and 3 (2026-12-03, Cost Explorer): MSK Serverless
 0.589 cluster-hours for $0.442, so $0.75 an hour, and 12 partition-hours for $0.018; Glue
-$0.31 a DPU-hour (Gen2). D9's prices hold. Slice 4's window, from its measured times and those
-prices (the bill for 2026-12-05 hadn't posted at write-up):
+$0.31 a DPU-hour (Gen2). D9's prices hold. Slice 4's window, estimated from its measured times
+and those prices, then as billed for 2026-12-05 (Cost Explorer, 2026-12-07):
 
-| Item | Basis | Cost |
-|---|---|---|
-| MSK Serverless cluster | 91 min (17:58:30 to 19:29:25) at $0.75 | $1.14 |
-| MSK partitions | 6 × 1.5 h at $0.0015 | $0.01 |
-| Glue | 0.95 DPU-hours at $0.31 | $0.29 |
-| Interface endpoints | 8 endpoint-AZs × 1.55 h at $0.01 | $0.12 |
-| Producer tasks, workflow runs | 4 Fargate tasks of minutes; 5 short runs | about $0.02 |
-| **Window** | 94 minutes | **about $1.58** |
+| Item | Basis | Estimated | Billed |
+|---|---|---|---|
+| MSK Serverless cluster | 91 min (17:58:30 to 19:29:25) at $0.75; billed 1.513 h | $1.14 | $1.135 |
+| MSK partitions | 6 × 1.5 h at $0.0015; billed 10 partition-hours | $0.01 | $0.015 |
+| Glue | 0.95 DPU-hours at $0.31; billed 1.018 for the day, less the daily bronze run (about 0.056) | $0.29 | $0.296 |
+| Interface endpoints | 8 endpoint-AZs × 1.55 h at $0.01; billed 16 endpoint-hours | $0.12 | $0.160 |
+| Producer tasks, workflow runs | 4 Fargate tasks of minutes; 5 short runs (MWAA above its usual day) | about $0.02 | about $0.04 |
+| **Window** | 94 minutes | **about $1.58** | **about $1.65** |
+
+The estimate held to 5%. The difference is the endpoints: they bill each started hour, so a
+94-minute window pays two hours on all eight endpoint-AZs. A window under an hour pays one.
 
 **Measured cost per hour: about $1.46 with the job running** (MSK $0.75, Glue 2 DPU $0.62,
 endpoints $0.08, partitions $0.01), or $1.00 an hour averaged over this window, in which the job
@@ -657,8 +660,7 @@ Findings:
 
 After the window the checkpoint (`lhs_stream/`, 46 objects in
 `s3://lhs-<acct>-ops/streaming/checkpoints/`) was deleted with the owner's OK (D2). Still
-open: the window's line on the bill;
-maintenance for `lhs_stream` (ADR 0018), which must keep the newest stream snapshot (ADR 0034);
+open: maintenance for `lhs_stream` (ADR 0018), which must keep the newest stream snapshot (ADR 0034);
 a batch run while a window is open (slice 1's open item; this window ended before `lhs_daily`'s
 20:00 UTC run); the Glue console's streaming-metrics screenshot (`docs/images/streaming/`). The
 console's Metrics charts for slice 4's runs are empty: the job had neither `--enable-metrics` nor
