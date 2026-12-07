@@ -3,8 +3,8 @@
 Status: decided (2026-12-07): the owner accepted every recommendation in D1-D7 the same day.
 Recorded in ADRs 0035-0039. D3 (Avro and the registry) is accepted as an optional slice, to be
 decided again after slice 3 (ADR 0040 if it goes ahead). Items marked "verify" are checked in
-the slice named before anything rests on them. Slice 1 (CI) built 2026-12-07; see "As built:
-slice 1".
+the slice named before anything rests on them. Slices 1 (CI) and 2 (contracts) built
+2026-12-07; see "As built: slice 1" and "As built: slice 2".
 Depends on: [simulator design](simulator-design.md) (`platforms.yml` is the contract),
 [bronze design](bronze-design.md) (D5: strict schema per file and landing day, "the data
 contract story of phase 3, early"), [silver and gold design](silver-gold-design.md) (D5:
@@ -489,6 +489,134 @@ its run stays in the Actions history. `main` is green (run 47922842283).
 cancels runs on `main` (`cancel-in-progress` only for other refs), so every commit pushed to
 `main` gets its own result. All five action pins were checked against their tags.
 
+## As built: slice 2
+
+Built 2026-12-07.
+
+**The dbt-athena question (D2 point 4): answered, partly yes.** From dbt-athena 1.11.1's
+source and dbt's docs (read 2026-12-07):
+
+- `athena__create_table_as` calls dbt's `get_assert_columns_equivalent` before the CTAS,
+  whatever the table type, so Iceberg tables get it. dbt compares the model's query (run as an
+  empty subquery) with `cast(null as <data_type>)` for each declared column: a missing, extra or
+  renamed column, or a column of another broad type, fails the build before the table is touched.
+- The comparison is broad. `AthenaConnectionManager.data_type_code_to_name` keeps what precedes
+  the first `(`, so `decimal(18,2)` equals `decimal(38,2)` and `timestamp(3)` equals
+  `timestamp(6)`. dbt's Athena page says it "partly supports contract definitions" and that "we
+  only compare the broader type".
+- Constraints are not supported (every `CONSTRAINT_SUPPORT` entry is `NOT_SUPPORTED`), as D2
+  expected.
+
+So the enforced contract stays, and the fallback ADR 0037 names is added beside it for the part
+it can't see (ADR 0037 amended): `contract_types_exact`, a generic test on every gold model that
+compares `information_schema.columns` with the declared types, precision included. It reads the
+declaration from the model's node in dbt's graph, so no column list is copied.
+
+**What was built**
+
+- **Spec** (`simulator/config/platforms.yml`, commit f17d7df): `contract_version` on every
+  table, `1.0` except `transactions` at `2.0`, and `contract_version: "2.0"` on the 2024-07-01
+  `schema_drift` entry, which records that the rename started v2 (landing days before it are
+  v1). A `pii` class on the seven D4 columns. `sim validate` requires both keys and their formats
+  (and that a drift entry starts a major version, N.0 with N >= 2, no later than the table's
+  own) and prints each table's version and pii count. Spec tests pin D4's classification
+  exactly. The simulator's output is unchanged: a scale-0.01 backfill to 2025-03-01 from the new
+  tree and from 6cf0f51 gave byte-identical parquet (2,352 files), and the full suite passes.
+- **`scripts/contract_diff.py`.** It compares the spec's tables (`spec:<table>`: columns, types,
+  nullability, accepted values) and gold's enforced contracts (`gold:<model>`: names and types)
+  between a base commit and HEAD (or the working tree, before a commit). It classifies every
+  change and fails when the version didn't move as the change requires, naming the version
+  needed. The comparison is pure functions on YAML text; only `main` calls git. It lives in the
+  repo's `scripts/` beside the other cross-project scripts. PyYAML is its only dependency, and it
+  reads the raw YAML, not the simulator's pydantic model, because a base commit's spec must load
+  even when it predates today's keys. **Its tests are in the dbt project**
+  (`dbt/tests/test_contract_diff.py`, one fixture per rule, no git, no network): the dbt project
+  already reads both files, its job takes seconds, and the simulator's suite is the slowest in CI.
+- **CI.** A `contracts` job checks out the full history and runs the diff with
+  `--head HEAD --base "$BASE"`. `BASE` is the PR's base sha or the push's `before`, passed
+  through `env` so event values never become shell code. A manual run, or a `before` the clone
+  doesn't have (a new branch's all-zero sha), compares with HEAD's parent. The dbt job's
+  generated-file step now runs `gen_contracts.py` too, and adds `git status --porcelain` to
+  `git diff --exit-code`, so a generated file that was never committed also fails.
+- **Gold** (`dbt/models/gold/_gold.yml`): every model has `contract: {enforced: true}`,
+  `meta.contract_version: '1.0'`, every column with its Athena `data_type` (`varchar`,
+  `timestamp(6)`, `decimal(18,2)`, `decimal(38,2)`, `bigint`, `double`, `date`, `boolean`), and
+  `contract_types_exact`. The types were read once from the built prod tables in Glue, and are
+  now the declaration. dbt-athena checks the model against the declaration on every build. Gold
+  declares `pii` on `dim_user.first_name`, `last_name`, `email` (direct), `dim_account.legal_name`
+  and `dim_card.last_four` (quasi); a test requires every gold column named like a classified
+  spec column to carry the spec's class, and no others.
+- **Generated outputs.** `gen_silver_yml.py` writes each classified column's class as
+  `config: {meta: {pii: ...}}` (dbt 1.10+ reads a column's meta under `config`) in both the
+  `_versions` and the current model. `dbt/scripts/gen_contracts.py` writes
+  `contracts/gold/<model>.odcs.yaml`, ODCS **v3.2.0** (the current release): id, version (the
+  `contract_version`), status, domain, description (purpose, usage, limitations), team, an
+  `athena` server (`lhs_gold`, us-west-2, no account id in a public repo), the schema with
+  `physicalType` and `logicalType` per column, primary keys from the tests (`unique` and
+  `not_null`, or `unique_combination`), `required` from a plain `not_null` test, `classification`
+  from the pii class, and two SLA properties for what the `done/` markers promise (frequency and
+  latency, one day). dbt's pytest validates every file against the ODCS JSON schema, a dated
+  snapshot (`odcs-json-schema-v3.2.0-20261029.json`, vendored in `dbt/tests/schemas/` so the test
+  needs no network), and checks that the schema check rejects a spoiled document.
+
+**Deviations from D2, and why**
+
+1. **An exact-type test beside the enforced contract** (above): dbt-athena's enforcement
+   ignores precision and scale.
+2. **Rules ADR 0036 doesn't list are breaking.** The ADR names the additive changes; the diff
+   treats every other change as major. That covers making a column nullable (a reader that
+   relied on a value sees nulls) and adding a non-nullable column (an older producer can't
+   fill it). Changing a categorical distribution's weights, a column's notes, its `pii` class or
+   the column order is not a schema change.
+3. **Gold's contract is names and types, not nullability.** Athena enforces no constraints, and
+   gold declares none; a `not_null` test moving is a test change, not a contract change.
+4. **A removed table warns, it doesn't fail.** It has no version left to bump, and its readers
+   fail loudly anyway (a dbt `ref`, bronze's spec check, a query). A new table, a first push and
+   a base without versions (this slice's own first commit) pass.
+5. **One `contracts` job, not a step in the simulator and dbt jobs.** The diff needs the full
+   history (`fetch-depth: 0`), which the matrix jobs don't; one job runs it once.
+6. **A push is compared as a whole** (`before`..HEAD), so a rename in one commit and its bump in
+   the next commit of the same push pass. The push is what reaches `main`.
+7. **No dbt model versions.** D2's production answer mentions a v1/v2 pair "if cheap". Not
+   built: each gold table has one reader, and `contract_version` plus the CI gate show the
+   mechanism; a versioned model is the next step when a second reader needs a migration window.
+
+**Gate**
+
+- **CI refuses a gold rename without a bump, and passes it with one.** Throwaway branch
+  `contracts-gate-scratch` (built in a separate `git worktree`), one commit on top of this
+  slice: `dim_merchant.mcc` renamed `merchant_mcc` in the model and `_gold.yml`, the ODCS file
+  regenerated. Run
+  [47938618555](https://github.com/hivepeakdata/lakehouse-showcase/actions/runs/47938618555)
+  (`gh workflow run ci.yml --ref contracts-gate-scratch`): `contracts` failed at the diff step
+  with `gold:dim_merchant: breaking change at 1.0 -> 1.0; needs contract_version 2.0 and an ADR
+  (ADR 0036)`, after reporting `column mcc removed (renamed to merchant_mcc?)`; every other job
+  was green. The same commit amended with `contract_version: '2.0'` and force-pushed: run
+  [47940865708](https://github.com/hivepeakdata/lakehouse-showcase/actions/runs/47940865708)
+  was green on every job, `contracts` reporting the same two changes and `gold:dim_merchant: 1.0
+  -> 2.0`, then `contract diff: OK`. The branch was then deleted locally and on GitHub; its runs
+  stay in the Actions history.
+- **The dev build refuses a retyped gold column, and the real models pass.** The stack was
+  already applied with data (checked with `lhs-showcase-readonly`: every Glue database, prod
+  bronze, silver and gold populated, the `_dev` databases empty), so no apply was needed. One
+  `dbt build` on `dev` as `lhs-dbt` first gave 120 passed, 1 error, 48 skipped. The error was
+  the known first-build case `scripts/dbt_run.sh` documents (`transactions_versions`' unit test
+  needs its incremental table to exist, and `_dev` was empty); after `dbt run -s
+  transactions_versions`, the full `dbt build` passed 169 of 169, every gold model built under
+  its enforced contract and all nine `contract_types_exact` tests passed. Then, in a separate
+  worktree, two edits built with `dbt build --select dim_user dim_budget`:
+  - `cast(is_active as varchar)` in `dim_user`: dbt-athena refused before the CTAS, `This model
+    has an enforced contract that failed`, `is_active | VARCHAR | BOOLEAN | data type mismatch`,
+    raised from `assert_columns_equivalent` called by `athena__create_table_as`. The existing
+    table was untouched, and its tests were skipped.
+  - `cast(amount as decimal(38,2))` in `dim_budget`: the enforced contract let it through, as
+    the source says it would. `contract_types_exact_dim_budget_` failed with one row, `amount |
+    decimal(18,2) | decimal(38,2)`, and the build exited 1.
+
+  The edits were reverted and both models rebuilt (14 of 14 passed), so `dev` holds the real
+  models. Remember to `destroy` `terraform/lakehouse` when the stack is no longer needed (ADR
+  0012); this slice applied nothing.
+
 ## ADRs
 
 - [0035](adr/0035-ci-runs-every-check-on-push-without-cloud-credentials.md): CI runs every
@@ -497,7 +625,8 @@ cancels runs on `main` (`cancel-in-progress` only for other refs), so every comm
   the spec is the contract: versioned tables, stated compatibility rules, a CI gate on breaking
   change (D2).
 - [0037](adr/0037-gold-is-a-published-interface-with-enforced-contracts.md): gold is a
-  published interface with enforced contracts and generated ODCS files (D2).
+  published interface with enforced contracts and generated ODCS files (D2); decision 4
+  answered and amended in slice 2 (an exact-type test beside dbt-athena's broad check).
 - [0038](adr/0038-pii-is-classified-in-the-spec-masked-in-gold-and-kept-whole-in-a-restricted-database.md):
   personal data is classified in the spec, masked in gold, kept whole in a restricted database
   (D4, D5).

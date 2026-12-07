@@ -28,6 +28,12 @@ of truth beside the spec, which every phase so far generates from.
    and fails when a major change didn't move the major version, or any change moved no version.
 5. **A major version bump comes with an ADR,** in the same commit.
 
+Applied in phase 3's slice 2 (2026-12-07; [phase 3 design](../phase3-design.md), "As built:
+slice 2"): a change point 3 doesn't name as additive is treated as breaking (making a column
+nullable, adding a non-nullable column); gold's contract is its column names and types, which
+is what dbt enforces; a new table, a first push or a base without versions passes, and a
+removed table warns rather than fails, having no version left to bump.
+
 ## Alternatives considered
 
 - **ODCS files as the source, checked by `datacontract-cli`:** one format at every boundary,

@@ -1,6 +1,7 @@
 # ADR 0037: Gold is a published interface, with enforced contracts
 
-- Status: Accepted by the owner, 2026-12-07
+- Status: Accepted by the owner, 2026-12-07; decision 4 answered and amended 2026-12-07 (phase 3
+  slice 2): dbt-athena enforces contracts with broad types only, so an exact-type test runs too
 - Date: 2026-12-07
 
 ## Context
@@ -23,6 +24,23 @@ Gold is not in `platforms.yml`; its declared columns are its own.
    tables (names and types; Athena enforces no constraints). If it doesn't, a generated test
    comparing `information_schema.columns` with the declaration takes its place, and this ADR is
    amended.
+
+   **Answered (slice 2, 2026-12-07): partly.** dbt-athena 1.11.1 runs dbt's
+   `assert_columns_equivalent` in `create_table_as` before the CTAS, for Iceberg and Hive
+   alike, so a missing, extra or renamed column, or a column of another broad type, fails the
+   build before any table is touched. Its `data_type_code_to_name` keeps only what precedes the
+   first `(`, so `decimal(18,2)` and `decimal(38,2)` (or `timestamp(3)` and `timestamp(6)`)
+   compare equal; dbt's docs say the same ("we only compare the broader type"). Constraints are
+   unsupported (`CONSTRAINT_SUPPORT` is `NOT_SUPPORTED` for every kind). **Amendment:** the
+   enforced contract stays, and the fallback test is added beside it for what it can't see:
+   `contract_types_exact` (in `dbt/data_tests/generic/`), on every gold model, compares the built
+   table's `information_schema.columns` with the declared `data_type`s, precision included,
+   reading the declaration from the model's node so nothing is copied. A precision change then
+   fails `dbt build` after the table is built rather than before: the table already has the
+   new type when the test fails, but the run fails, writes no done marker (ADR 0023) and stops
+   the line until the model or the contract is fixed. CI's contract diff catches the declared
+   side of the same change before it ships. See [phase 3 design](../phase3-design.md), "As
+   built: slice 2".
 
 ## Alternatives considered
 

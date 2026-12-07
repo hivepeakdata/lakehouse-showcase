@@ -27,7 +27,9 @@ terraform/        AWS infrastructure (S3 landing and bronze complete; silver/gol
 scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011), registering truth's
                   partitions in Glue with truth_partitions.py (ADR 0025); dbt_run.sh (D9);
                   image_push.sh: build and push the ECS task image (ADR 0022);
-                  stream_produce.sh: create the topic, replay landing days to Kafka (ADR 0030)
+                  stream_produce.sh: create the topic, replay landing days to Kafka (ADR 0030);
+                  contract_diff.py: the CI gate on contract versions (ADR 0036; tested in dbt/)
+contracts/gold/   generated ODCS v3 files, one per gold table (dbt/scripts/gen_contracts.py)
 Dockerfile        the pipeline task image (sim_run.sh and dbt_run.sh on ECS Fargate)
 docs/
   simulator-design.md    design and build slices for the simulator
@@ -41,7 +43,8 @@ docs/
   streaming-design.md    phase 2: Kafka (MSK Serverless) and Spark Structured Streaming in
                          demo windows (complete; ADRs 0029-0034)
   phase3-design.md       phase 3: CI, data contracts, PII governance, cost write-up
-                         (decided 2026-12-07, ADRs 0035-0039; slice 1, CI, built 2026-12-07)
+                         (decided 2026-12-07, ADRs 0035-0039; slice 1, CI, and slice 2,
+                         contracts, built 2026-12-07)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
                          watching and stopping the showcase; opening and closing a streaming
                          window)
@@ -59,6 +62,7 @@ dbt/              dbt project on Athena (uv): staging views, silver, truth tests
                           tests on them, enabled only under reconcile targets
   models/gold/            dims, fct_transactions, marts; business tests in data_tests/gold/
   scripts/gen_silver_yml.py   generates silver/_silver.yml and truth/_truth.yml from platforms.yml
+  scripts/gen_contracts.py    generates contracts/gold/ from gold/_gold.yml (enforced contracts)
 motherduck/       MotherDuck and DuckDB over silver, gold and lhs_stream (uv):
                   `md secret | check | queries`, the cross-engine fingerprint; queries/ holds the
                   showcase SQL (ADRs 0026-0027)
@@ -278,6 +282,8 @@ uv run dbt run-operation fingerprint --args '{table: lhs_silver_dev.transactions
 uv run dbt run-operation fingerprint_all  # every silver and gold table of the target
 uv run dbt run-operation maintain         # OPTIMIZE, VACUUM, data guards (D6)
 uv run python scripts/gen_silver_yml.py   # after a spec change: regenerate silver and truth tests
+uv run python scripts/gen_contracts.py    # after a _gold.yml change: regenerate contracts/gold/
+uv run python ../scripts/contract_diff.py # before a commit: contract changes vs HEAD (ADR 0036)
 # reconciliation (D7): truth tests under lhs-reconcile; reconcile_dev checks the _dev databases
 AWS_PROFILE=lhs-reconcile uv run dbt build --target reconcile_dev --select tag:truth --no-populate-cache
 uv run pytest                             # spec checks, no AWS
