@@ -430,7 +430,9 @@ Built 2026-12-07.
   activate tags. Cost Explorer is served from us-east-1; the provider routes the `ce` client
   there whatever `var.region` is, as it already does for Budgets. Both keys were listed as
   `Inactive` in `aws ce list-cost-allocation-tags`, which a tag needs before it can be
-  activated. Plan: 2 to add, 0 to change, 0 to destroy. **Apply: waiting for the owner's OK.**
+  activated. Plan: 2 to add, 0 to change, 0 to destroy. Applied with the owner's OK on
+  2026-12-07 at 21:41 UTC: both keys are `Active`, and the next plan has no changes. Costs are
+  tagged from that day on, which is the first day slice 5 can group by `root`.
 
 **Run time.** The first green run on `main`, with a cold simulator run cache
 ([47920113751](https://github.com/hivepeakdata/lakehouse-showcase/actions/runs/47920113751)),
