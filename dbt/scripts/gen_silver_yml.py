@@ -59,6 +59,13 @@ def _accepted(values: list[str]) -> dict[str, Any]:
     return {"accepted_values": {"arguments": {"values": values}}}
 
 
+def _pii_config(col: dict[str, Any]) -> dict[str, Any]:
+    """The column's personal data class (ADR 0038) as dbt `meta`, where catalogs and slice 3's
+    masking and tags read it; nothing for a column that isn't personal data. Under `config`:
+    dbt 1.10+ reads a column's meta there."""
+    return {"config": {"meta": {"pii": col["pii"]}}} if col.get("pii") else {}
+
+
 def _versions_model(table: dict[str, Any], metadata: list[dict], nulls: dict[str, float]) -> dict:
     name = table["name"]
     columns = {c["name"]: c for c in table["columns"]}
@@ -94,8 +101,9 @@ def _versions_model(table: dict[str, Any], metadata: list[dict], nulls: dict[str
             if changing:
                 tests.append({"filled_across_versions": {"arguments": {"key": pk}}})
             tests.append({"null_share_at_most": {"arguments": {"max_share": rate}}})
-        if tests:
-            props.append({"name": col["name"], "data_tests": tests})
+        pii = _pii_config(col)
+        if tests or pii:
+            props.append({"name": col["name"], **pii, **({"data_tests": tests} if tests else {})})
 
     for col in metadata:
         if col.get("values"):
@@ -108,11 +116,12 @@ def _versions_model(table: dict[str, Any], metadata: list[dict], nulls: dict[str
 def _current_model(table: dict[str, Any]) -> dict:
     name = table["name"]
     pk = next(c["name"] for c in table["columns"] if c.get("primary_key"))
+    pii = [{"name": c["name"], **_pii_config(c)} for c in table["columns"] if c.get("pii")]
     return {
         "name": name,
         "description": f"Current {name}: one row per {pk}, rebuilt each run from "
         f"{name}_versions (D3).",
-        "columns": [{"name": pk, "data_tests": ["unique", "not_null"]}],
+        "columns": [{"name": pk, "data_tests": ["unique", "not_null"]}, *pii],
     }
 
 

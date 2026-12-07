@@ -1,62 +1,235 @@
-# Gold (D8). Business tests on the rules of the spec are in data_tests/gold/.
+# Gold (D8): a published interface (ADR 0037). Business tests on the rules of the spec are in
+# data_tests/gold/. Every model has an enforced dbt contract: dbt-athena compares the model's
+# column names and broad types (varchar, decimal, timestamp; not precision) with the columns
+# declared here before it creates the table, and refuses to build on a difference.
+# `contract_version` follows ADR 0036's rules, checked by scripts/contract_diff.py in CI; a
+# column's `pii` class (ADR 0038) is gold's own declaration, checked against the spec by
+# tests/test_gold_contracts.py. contracts/gold/ is generated from this file
+# (scripts/gen_contracts.py).
 version: 2
 models:
 - name: dim_account
   description: Accounts with their business entity, type 1 (D8), plus the unknown member.
+  config:
+    contract:
+      enforced: true
+    meta:
+      contract_version: '1.0'
+  data_tests:
+  - contract_types_exact
   columns:
   - name: account_key
+    data_type: varchar
     data_tests: [unique, not_null]
+  - name: account_name
+    data_type: varchar
+  - name: account_status
+    data_type: varchar
+  - name: created_at
+    data_type: timestamp(6)
+  - name: status_changed_at
+    data_type: timestamp(6)
+  - name: closed_at
+    data_type: timestamp(6)
+  - name: credit_limit
+    data_type: decimal(18,2)
+  - name: business_entity_id
+    data_type: varchar
+  - name: legal_name
+    data_type: varchar
+    config:
+      meta:
+        pii: quasi
+  - name: industry_naics
+    data_type: varchar
+  - name: state
+    data_type: varchar
+  - name: employee_count_band
+    data_type: varchar
+  - name: formed_date
+    data_type: date
   - name: is_unknown_member
+    data_type: boolean
     data_tests: [not_null]
 - name: dim_user
   description: Users, type 1 (D8), plus the unknown member.
+  config:
+    contract:
+      enforced: true
+    meta:
+      contract_version: '1.0'
+  data_tests:
+  - contract_types_exact
   columns:
   - name: user_key
+    data_type: varchar
     data_tests: [unique, not_null]
+  - name: first_name
+    data_type: varchar
+    config:
+      meta:
+        pii: direct
+  - name: last_name
+    data_type: varchar
+    config:
+      meta:
+        pii: direct
+  - name: email
+    data_type: varchar
+    config:
+      meta:
+        pii: direct
+  - name: is_active
+    data_type: boolean
+  - name: created_at
+    data_type: timestamp(6)
   - name: is_unknown_member
+    data_type: boolean
     data_tests: [not_null]
 - name: dim_card
   description: Cards, type 1 (D8), plus the unknown member.
+  config:
+    contract:
+      enforced: true
+    meta:
+      contract_version: '1.0'
+  data_tests:
+  - contract_types_exact
   columns:
   - name: card_key
+    data_type: varchar
     data_tests: [unique, not_null]
+  - name: account_key
+    data_type: varchar
+  - name: budget_key
+    data_type: varchar
+  - name: cardholder_user_key
+    data_type: varchar
+  - name: card_type
+    data_type: varchar
+  - name: card_status
+    data_type: varchar
+  - name: spend_limit
+    data_type: decimal(18,2)
+  - name: last_four
+    data_type: varchar
+    config:
+      meta:
+        pii: quasi
+  - name: expiration_date
+    data_type: date
+  - name: created_at
+    data_type: timestamp(6)
+  - name: canceled_at
+    data_type: timestamp(6)
   - name: is_unknown_member
+    data_type: boolean
     data_tests: [not_null]
 - name: dim_budget
   description: Budgets, type 1 (D8), plus the unknown member.
+  config:
+    contract:
+      enforced: true
+    meta:
+      contract_version: '1.0'
+  data_tests:
+  - contract_types_exact
   columns:
   - name: budget_key
+    data_type: varchar
     data_tests: [unique, not_null]
+  - name: account_key
+    data_type: varchar
+  - name: owner_user_key
+    data_type: varchar
+  - name: budget_name
+    data_type: varchar
+  - name: period
+    data_type: varchar
+  - name: amount
+    data_type: decimal(18,2)
+  - name: start_date
+    data_type: date
+  - name: end_date
+    data_type: date
+  - name: is_archived
+    data_type: boolean
+  - name: created_at
+    data_type: timestamp(6)
   - name: is_unknown_member
+    data_type: boolean
     data_tests: [not_null]
 - name: dim_merchant
   description: Merchants, type 1 (D8), plus the unknown member.
+  config:
+    contract:
+      enforced: true
+    meta:
+      contract_version: '1.0'
+  data_tests:
+  - contract_types_exact
   columns:
   - name: merchant_key
+    data_type: varchar
     data_tests: [unique, not_null]
+  - name: merchant_name
+    data_type: varchar
+  - name: merchant_category
+    data_type: varchar
+  - name: mcc
+    data_type: varchar
+  - name: country
+    data_type: varchar
   - name: is_unknown_member
+    data_type: boolean
     data_tests: [not_null]
 - name: bridge_account_user
   description: One row per account membership (D8); a user can belong to more than one account.
+  config:
+    contract:
+      enforced: true
+    meta:
+      contract_version: '1.0'
+  data_tests:
+  - contract_types_exact
   columns:
   - name: membership_key
+    data_type: varchar
     data_tests: [unique, not_null]
   - name: account_key
+    data_type: varchar
     data_tests: [not_null]
   - name: user_key
+    data_type: varchar
     data_tests: [not_null]
+  - name: role
+    data_type: varchar
+  - name: created_at
+    data_type: timestamp(6)
+  - name: removed_at
+    data_type: timestamp(6)
+  - name: is_active
+    data_type: boolean
 - name: fct_transactions
   description: >-
     One row per transaction (D8): current status, a key to every dimension (the unknown member
     where the parent hasn't landed or merchant_id stayed null), refunds linked both ways.
+  config:
+    contract:
+      enforced: true
+    meta:
+      contract_version: '1.0'
   data_tests:
+  - contract_types_exact
   - same_row_count:
       arguments:
         compare: ref('transactions')
   columns:
   - name: transaction_id
+    data_type: varchar
     data_tests: [unique, not_null]
   - name: account_key
+    data_type: varchar
     data_tests:
     - not_null
     - relationships:
@@ -70,6 +243,7 @@ models:
           id_column: transaction_id
           date_column: transaction_date
   - name: card_key
+    data_type: varchar
     data_tests:
     - not_null
     - relationships:
@@ -83,6 +257,7 @@ models:
           id_column: transaction_id
           date_column: transaction_date
   - name: budget_key
+    data_type: varchar
     data_tests:
     - not_null
     - relationships:
@@ -96,6 +271,7 @@ models:
           id_column: transaction_id
           date_column: transaction_date
   - name: user_key
+    data_type: varchar
     data_tests:
     - not_null
     - relationships:
@@ -109,6 +285,7 @@ models:
           id_column: transaction_id
           date_column: transaction_date
   - name: merchant_key
+    data_type: varchar
     data_tests:
     - not_null
     - relationships:
@@ -121,7 +298,32 @@ models:
           source_column: merchant_id
           id_column: transaction_id
           date_column: transaction_date
+  - name: transaction_date
+    data_type: date
+  - name: type
+    data_type: varchar
+  - name: status
+    data_type: varchar
+  - name: amount
+    data_type: decimal(18,2)
+  - name: currency
+    data_type: varchar
+  - name: original_amount
+    data_type: decimal(18,2)
+  - name: original_currency
+    data_type: varchar
+  - name: authorized_at
+    data_type: timestamp(6)
+  - name: cleared_at
+    data_type: timestamp(6)
+  - name: mcc
+    data_type: varchar
+  - name: merchant_name
+    data_type: varchar
+  - name: merchant_category
+    data_type: varchar
   - name: original_transaction_id
+    data_type: varchar
     description: >-
       The purchase a refund refunds (null on purchases). A refund comes at least a day after its
       purchase cleared, so its purchase has always landed: no orphan window.
@@ -131,22 +333,85 @@ models:
           to: ref('fct_transactions')
           field: transaction_id
   - name: refund_transaction_id
+    data_type: varchar
     description: The refund of this purchase, if any (a refund is always in full).
     data_tests: [unique]
+  - name: updated_at
+    data_type: timestamp(6)
 - name: mart_budget_period_spend
   description: Spend per budget and budget period against the budget's amount (D8, ADR 0005).
+  config:
+    contract:
+      enforced: true
+    meta:
+      contract_version: '1.0'
   data_tests:
+  - contract_types_exact
   - unique_combination:
       arguments:
         columns: [budget_key, period_start]
+  columns:
+  - name: budget_key
+    data_type: varchar
+  - name: account_key
+    data_type: varchar
+  - name: budget_name
+    data_type: varchar
+  - name: period
+    data_type: varchar
+  - name: period_start
+    data_type: date
+  - name: period_end
+    data_type: date
+  - name: budget_amount
+    data_type: decimal(18,2)
+  - name: purchase_count
+    data_type: bigint
+  - name: canceled_count
+    data_type: bigint
+  - name: approved_spend
+    data_type: decimal(38,2)
+  - name: cleared_spend
+    data_type: decimal(38,2)
+  - name: pending_spend
+    data_type: decimal(38,2)
+  - name: canceled_amount
+    data_type: decimal(38,2)
+  - name: refunded_amount
+    data_type: decimal(38,2)
+  - name: remaining_amount
+    data_type: decimal(38,2)
 - name: mart_account_monthly_spend
   description: Spend per account, month and merchant category against the credit limit at month end (D8).
+  config:
+    contract:
+      enforced: true
+    meta:
+      contract_version: '1.0'
   data_tests:
+  - contract_types_exact
   - unique_combination:
       arguments:
         columns: [account_key, month, merchant_category]
   columns:
+  - name: account_key
+    data_type: varchar
+  - name: month
+    data_type: date
+  - name: merchant_category
+    data_type: varchar
+  - name: purchase_count
+    data_type: bigint
+  - name: canceled_count
+    data_type: bigint
+  - name: approved_spend
+    data_type: decimal(38,2)
+  - name: refunded_amount
+    data_type: decimal(38,2)
+  - name: account_approved_spend
+    data_type: decimal(38,2)
   - name: credit_limit
+    data_type: decimal(18,2)
     description: The account's credit limit in effect at the end of the month (accounts_versions).
     data_tests:
     - not_null:
@@ -154,3 +419,5 @@ models:
           # every real account has a version valid at month end; the unknown member has none
           # (the literal is macros/gold.sql's unknown_key())
           where: "account_key <> '00000000-0000-0000-0000-000000000000'"
+  - name: credit_utilization
+    data_type: double
