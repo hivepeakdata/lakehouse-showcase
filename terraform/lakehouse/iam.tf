@@ -457,6 +457,20 @@ data "aws_iam_policy_document" "dbt" {
     actions   = ["s3:PutObject"]
     resources = ["${aws_s3_bucket.zone["ops"].arn}/${local.dbt_artifacts_prefix}/*"]
   }
+
+  # Phase 3 slice 3 (pii.tf): dbt-athena tags lhs_gold_pii's columns after each build. IAM lets
+  # it call Lake Formation's tag API; Lake Formation's own grant (ASSOCIATE on the pii tag)
+  # decides which tags it may attach. The catalog is the only resource these actions take.
+  statement {
+    sid    = "TagPiiColumns"
+    effect = "Allow"
+    actions = [
+      "lakeformation:GetResourceLFTags",
+      "lakeformation:AddLFTagsToResource",
+      "lakeformation:RemoveLFTagsFromResource",
+    ]
+    resources = ["arn:aws:lakeformation:${var.region}:${var.showcase_account_id}:catalog:${var.showcase_account_id}"]
+  }
 }
 
 resource "aws_iam_role_policy" "dbt" {

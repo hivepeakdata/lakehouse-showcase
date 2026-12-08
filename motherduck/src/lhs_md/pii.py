@@ -137,13 +137,26 @@ def simulate(proof: Proof, admin_session, account: str, bucket: str) -> None:
     cases += [
         (f"arn:aws:s3:::{bucket}/warehouse/{PII_DB}/dim_user_pii/x/f.parquet", "s3:GetObject")
     ]
-    cases += [(f"{glue}:table/lhs_gold/dim_user", "glue:GetTable")]  # the control: allowed
+    # the controls: allowed
+    cases += [(f"{glue}:table/lhs_gold/dim_user", "glue:GetTable")]
+    cases += [(f"arn:aws:s3:::{bucket}/warehouse/lhs_gold/dim_user/x/f.parquet", "s3:GetObject")]
     for resource, action in cases:
+        # The simulator includes the organization's SCPs; the member account's region SCP
+        # denies everything unless the request names a region, so the context gives it one.
         r = iam.simulate_principal_policy(
-            PolicySourceArn=role, ActionNames=[action], ResourceArns=[resource]
+            PolicySourceArn=role,
+            ActionNames=[action],
+            ResourceArns=[resource],
+            ContextEntries=[
+                {
+                    "ContextKeyName": "aws:RequestedRegion",
+                    "ContextKeyValues": [admin_session.region_name],
+                    "ContextKeyType": "string",
+                }
+            ],
         )["EvaluationResults"][0]
         decision = r["EvalDecision"]
-        want = "allowed" if resource.endswith("lhs_gold/dim_user") else "explicitDeny"
+        want = "allowed" if "lhs_gold/dim_user" in resource else "explicitDeny"
         passed = decision == want
         proof.ok &= passed
         print(

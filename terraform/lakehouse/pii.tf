@@ -234,6 +234,13 @@ resource "aws_lakeformation_permissions" "pii_reader_database" {
   database {
     name = aws_glue_catalog_database.dbt[local.pii_db].name
   }
+
+  # The provider (6.73) reads the database's IAM_ALLOWED_PRINCIPALS grant (ALL) into this
+  # resource's permissions and plans a replacement on every run; list-permissions shows each
+  # role holds DESCRIBE only (slice 3, 2026-12-08).
+  lifecycle {
+    ignore_changes = [permissions]
+  }
 }
 
 resource "aws_lakeformation_permissions" "pii_reader_tables" {
@@ -253,36 +260,91 @@ resource "aws_lakeformation_permissions" "pii_reader_tables" {
 }
 
 # Opt-in: Lake Formation, not IAM, decides what these two roles see in lhs_gold_pii (hybrid
-# mode). The table wildcard covers tables dbt creates later.
-resource "aws_lakeformation_opt_in" "pii_reader_database" {
-  for_each = local.pii_readers
+# mode). The table wildcard covers tables dbt creates later (checked in slice 3: a rebuilt
+# lookup is read by both roles as before). One opt-in at a time: created in parallel, Lake
+# Formation refused some with "EntityNotFoundException: Database lhs_gold_pii not found" while
+# an identical request beside them succeeded (slice 3, 2026-12-08), so each waits for the last.
+# catalog_id is stated: the API returns it, and the provider (6.73) replaces an opt-in whose
+# config leaves it unset.
 
+resource "aws_lakeformation_opt_in" "finance_database" {
   principal {
-    data_lake_principal_identifier = aws_iam_role.pii_reader[each.key].arn
+    data_lake_principal_identifier = aws_iam_role.pii_reader["finance"].arn
   }
 
   resource_data {
     database {
-      name = aws_glue_catalog_database.dbt[local.pii_db].name
+      catalog_id = var.showcase_account_id
+      name       = aws_glue_catalog_database.dbt[local.pii_db].name
     }
   }
 
-  depends_on = [aws_lakeformation_resource.pii]
+  depends_on = [aws_lakeformation_resource.pii, aws_lakeformation_permissions.pii_reader_tables]
 }
 
-resource "aws_lakeformation_opt_in" "pii_reader_tables" {
-  for_each = local.pii_readers
-
+resource "aws_lakeformation_opt_in" "finance_tables" {
   principal {
-    data_lake_principal_identifier = aws_iam_role.pii_reader[each.key].arn
+    data_lake_principal_identifier = aws_iam_role.pii_reader["finance"].arn
   }
 
   resource_data {
     table {
+      catalog_id    = var.showcase_account_id
       database_name = aws_glue_catalog_database.dbt[local.pii_db].name
       wildcard      = true
     }
   }
 
-  depends_on = [aws_lakeformation_resource.pii]
+  depends_on = [aws_lakeformation_opt_in.finance_database]
+}
+
+resource "aws_lakeformation_opt_in" "pii_reader_database" {
+  principal {
+    data_lake_principal_identifier = aws_iam_role.pii_reader["pii-reader"].arn
+  }
+
+  resource_data {
+    database {
+      catalog_id = var.showcase_account_id
+      name       = aws_glue_catalog_database.dbt[local.pii_db].name
+    }
+  }
+
+  depends_on = [aws_lakeformation_opt_in.finance_tables]
+}
+
+resource "aws_lakeformation_opt_in" "pii_reader_tables" {
+  principal {
+    data_lake_principal_identifier = aws_iam_role.pii_reader["pii-reader"].arn
+  }
+
+  resource_data {
+    table {
+      catalog_id    = var.showcase_account_id
+      database_name = aws_glue_catalog_database.dbt[local.pii_db].name
+      wildcard      = true
+    }
+  }
+
+  depends_on = [aws_lakeformation_opt_in.pii_reader_database]
+}
+
+moved {
+  from = aws_lakeformation_opt_in.pii_reader_database["finance"]
+  to   = aws_lakeformation_opt_in.finance_database
+}
+
+moved {
+  from = aws_lakeformation_opt_in.pii_reader_tables["finance"]
+  to   = aws_lakeformation_opt_in.finance_tables
+}
+
+moved {
+  from = aws_lakeformation_opt_in.pii_reader_database["pii-reader"]
+  to   = aws_lakeformation_opt_in.pii_reader_database
+}
+
+moved {
+  from = aws_lakeformation_opt_in.pii_reader_tables["pii-reader"]
+  to   = aws_lakeformation_opt_in.pii_reader_tables
 }
