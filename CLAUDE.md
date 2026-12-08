@@ -43,8 +43,8 @@ docs/
   streaming-design.md    phase 2: Kafka (MSK Serverless) and Spark Structured Streaming in
                          demo windows (complete; ADRs 0029-0034)
   phase3-design.md       phase 3: CI, data contracts, PII governance, cost write-up
-                         (decided 2026-12-07, ADRs 0035-0039; slice 1, CI, and slice 2,
-                         contracts, built 2026-12-07)
+                         (decided 2026-12-07, ADRs 0035-0040; slices 1, CI, 2,
+                         contracts, and 3, PII governance, built 2026-12-07)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
                          watching and stopping the showcase; opening and closing a streaming
                          window)
@@ -60,12 +60,15 @@ dbt/              dbt project on Athena (uv): staging views, silver, truth tests
   data_tests/            dbt generic tests;  tests/ is pytest (no AWS)
   models/truth/           truth sources, per-reconcile truth copies (ADR 0024) + reconciliation
                           tests on them, enabled only under reconcile targets
-  models/gold/            dims, fct_transactions, marts; business tests in data_tests/gold/
+  models/gold/            dims, fct_transactions, marts; business tests in data_tests/gold/;
+                          PII masked by macros/pii.sql (ADR 0038)
+  models/gold_pii/        generated raw-PII lookups in lhs_gold_pii, LF-tagged by dbt (ADR 0039)
   scripts/gen_silver_yml.py   generates silver/_silver.yml and truth/_truth.yml from platforms.yml
   scripts/gen_contracts.py    generates contracts/gold/ from gold/_gold.yml (enforced contracts)
+  scripts/gen_gold_pii.py     generates models/gold_pii/ from the spec's pii classes
 motherduck/       MotherDuck and DuckDB over silver, gold and lhs_stream (uv):
-                  `md secret | check | queries`, the cross-engine fingerprint; queries/ holds the
-                  showcase SQL (ADRs 0026-0027)
+                  `md secret | check | queries | pii`, the cross-engine fingerprint and the PII
+                  proof; queries/ holds the showcase SQL (ADRs 0026-0027, 0038)
 airflow/          workflows for MWAA Serverless (uv project, Python 3.12; ADRs 0021-0023)
   workflows/             lhs_daily, lhs_backfill, lhs_stream_window: dag-factory YAML as
                          Terraform templates
@@ -178,7 +181,7 @@ matching "Working on ..." section below.
 
 ## Working on phase 3 (CI, contracts, PII governance, cost)
 
-- Read `docs/phase3-design.md` and ADRs 0035-0039 first. One build slice at a time; decisions
+- Read `docs/phase3-design.md` and ADRs 0035-0040 first. One build slice at a time; decisions
   recorded there are settled; if one looks wrong, say so instead of working around it. Items
   marked "verify" are checked in their slice before anything rests on them.
 - CI (GitHub Actions) never gets cloud credentials: no OIDC role, no `plan`, no Athena. Actions
@@ -189,7 +192,11 @@ matching "Working on ..." section below.
 - Gold models have enforced contracts and a `contract_version` (ADR 0037).
 - PII: masked in `lhs_gold`, raw only in `lhs_gold_pii`; `lhs-motherduck` never reads raw PII
   (ADR 0038). Lake Formation only in hybrid mode on `lhs_gold_pii`; never revoke
-  `IAM_ALLOWED_PRINCIPALS` elsewhere (ADR 0039).
+  `IAM_ALLOWED_PRINCIPALS` elsewhere (ADR 0039). The data lake administrator is a runbook
+  step: never manage `aws_lakeformation_data_lake_settings` in Terraform (its delete empties
+  the IAM-only defaults; ADR 0039's amendment).
+- A change in what a column's values mean is a major version, even with the same name and
+  type (ADR 0040).
 - D3 (Avro and the Glue Schema Registry) is decided again with the owner after slice 3; it
   needs a streaming window.
 
@@ -283,6 +290,7 @@ uv run dbt run-operation fingerprint_all  # every silver and gold table of the t
 uv run dbt run-operation maintain         # OPTIMIZE, VACUUM, data guards (D6)
 uv run python scripts/gen_silver_yml.py   # after a spec change: regenerate silver and truth tests
 uv run python scripts/gen_contracts.py    # after a _gold.yml change: regenerate contracts/gold/
+uv run python scripts/gen_gold_pii.py     # after a pii change in the spec: regenerate gold_pii/
 uv run python ../scripts/contract_diff.py # before a commit: contract changes vs HEAD (ADR 0036)
 # reconciliation (D7): truth tests under lhs-reconcile; reconcile_dev checks the _dev databases
 AWS_PROFILE=lhs-reconcile uv run dbt build --target reconcile_dev --select tag:truth --no-populate-cache

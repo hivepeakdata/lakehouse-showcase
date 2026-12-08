@@ -2,9 +2,10 @@
 
 Status: decided (2026-12-07): the owner accepted every recommendation in D1-D7 the same day.
 Recorded in ADRs 0035-0039. D3 (Avro and the registry) is accepted as an optional slice, to be
-decided again after slice 3 (ADR 0040 if it goes ahead). Items marked "verify" are checked in
-the slice named before anything rests on them. Slices 1 (CI) and 2 (contracts) built
-2026-12-07; see "As built: slice 1" and "As built: slice 2".
+decided again after slice 3 (ADR 0041 if it goes ahead). Items marked "verify" are checked in
+the slice named before anything rests on them. Slices 1 (CI), 2 (contracts) and 3 (PII
+governance) built 2026-12-07; see "As built: slice 1", "As built: slice 2" and "As built:
+slice 3".
 Depends on: [simulator design](simulator-design.md) (`platforms.yml` is the contract),
 [bronze design](bronze-design.md) (D5: strict schema per file and landing day, "the data
 contract story of phase 3, early"), [silver and gold design](silver-gold-design.md) (D5:
@@ -625,6 +626,122 @@ an unrelated ADR doesn't count. Second, gold's loader read `accepted_values` tes
 against deviation 3; it now reads names and types only (no gold column had one, so nothing
 changed). Tests cover both, the ADR rule also against a temporary git repo.
 
+## As built: slice 3
+
+Built 2026-12-07.
+
+**What was built**
+
+- **Masking in gold** (commit 752773c). The macro `pii_mask` (`dbt/macros/pii.sql`) applies the
+  rule for each restricted column, from `vars.pii_masks` in `dbt_project.yml`: `first_name`
+  and `last_name` become an initial and a dot, `email` becomes `j***@acme.com` (`***` if it
+  has no `@`), and `tax_id` becomes `**-***` plus its last four digits. `dim_user` masks its
+  names and email. `dim_account` gains a masked `tax_id` beside `legal_name`. Two dbt unit
+  tests (`gold/_unit_tests.yml`) pin each rule, nulls and the unknown member included.
+- **`lhs_gold_pii`, generated** (`dbt/scripts/gen_gold_pii.py`). One lookup for each spec
+  table with a `direct` or `sensitive` column: `dim_user_pii` (user key, names, email) and
+  `dim_business_entity_pii` (business entity key, `tax_id`). Both have enforced contracts and
+  `contract_types_exact`, plus `unique` and `not_null` on the key, and `relationships` to
+  gold where the gold key is the same id. Each model's `lf_tags_config` tags every column
+  `pii=<class>` after each prod build; key columns are tagged `pii=direct`. CI regenerates the
+  folder and fails on a stale file. `maintain` and `fingerprint_all` include the new layer.
+- **Reconcile** (`data_tests/generic/gold_pii_matches_truth.sql`, generated into
+  `_truth.yml`). For each pii table it compares truth's latest version of each key with the
+  raw lookup and with the masked gold copy (the masking of truth). A key may not be extra,
+  missing, duplicated or different in either copy, so the two copies can't drift.
+- **Terraform** (`terraform/lakehouse/pii.tf`, commits 67611a4 and 57be3c5).
+  - **Databases and workgroups:** `lhs_gold_pii` and `_dev` as dbt databases, and Athena
+    workgroups `lhs-pii-reader` and `lhs-finance`.
+  - **Denies for the engine roles:** the shared engine read policy has an explicit Deny, on
+    Glue and S3, for every silver table with a restricted column (from the spec: `users`,
+    `business_entities` and their `_versions`) and for `lhs_gold_pii*`.
+  - **Lake Formation, hybrid mode, on `warehouse/lhs_gold_pii` only:** the prefix is
+    registered under a role of its own (`lhs-lakeformation-pii`), and the `pii` LF-Tag's
+    values come from the spec. `lhs-dbt` is granted `ASSOCIATE` and `DESCRIBE` on the tag and
+    `DATA_LOCATION_ACCESS` on the location.
+  - **The two reader roles:** `lhs-pii-reader` (`pii=direct`) and `lhs-finance` (`direct`
+    and `sensitive`) get `DESCRIBE` on the database, tag-policy grants of `SELECT` and
+    `DESCRIBE` on its tables, and four opt-ins. Neither has S3 access to the warehouse:
+    Lake Formation vends it.
+- **`md pii`** (`motherduck/src/lhs_md/pii.py`, commit 929a5a0): the proof, one line for each
+  read with its outcome. `md check` now skips the silver tables `lhs-motherduck` is denied.
+- **ADR 0040:** a change in what a column's values mean is a major version. `dim_user` goes
+  to 2.0 (same names and types, masked values) and `dim_account` to 1.1 (`tax_id` added).
+
+**Deviations, and why**
+
+1. **The data lake administrator is a runbook step** (`aws-account-setup.md` step 11), not
+   Terraform as ADR 0039 decision 5 said. The provider's delete of
+   `aws_lakeformation_data_lake_settings` empties the `IAM_ALLOWED_PRINCIPALS` defaults, so
+   the next rebuild's databases would be under Lake Formation for every role. ADR 0039 is
+   amended.
+2. **dbt tags the columns, not Terraform.** D6 guessed Terraform would tag by name, but
+   Terraform can't name a table that dbt replaces with a new Glue table on every build.
+   Tagging after each build keeps the tags on the live table. `lhs-dbt` needed three
+   `lakeformation:*LFTags*` IAM actions beside the `ASSOCIATE` grant.
+3. **`lhs-dbt` needs `DATA_LOCATION_ACCESS`** on the registered prefix. It still writes
+   through IAM, but creating a table in a registered location also needs this grant.
+4. **Key columns are tagged `pii=direct`.** A role granted by tag sees only tagged columns. An
+   untagged key would leave `lhs-pii-reader` with emails it can't tie to a user.
+5. **Provider workarounds** (provider 6.73): opt-ins state `catalog_id` and are chained one
+   after another; the database `DESCRIBE` grants ignore `permissions` drift (ADR 0039's
+   amendment). The first apply's opt-ins failed twice, first with "Invalid principal" (new
+   roles) and then with the parallel "not found". The rebuild created all four on the first
+   try.
+6. **IAM's policy simulator needs `aws:RequestedRegion`:** it evaluates the organization's
+   SCPs, and without the context key the region SCP makes every case `explicitDeny`, the
+   allowed controls included.
+7. **`dim_user` went to 2.0** (ADR 0040), a major bump the contract diff can't detect, since
+   the names and types are unchanged.
+
+**Answers to D6's "verify" items:** hybrid mode works as designed. `lhs-dbt` writes through
+IAM while the two readers are governed by Lake Formation, and Athena enforces the tag column
+grants on dbt-athena's Iceberg tables. Tags don't survive a rebuild; dbt reapplies them, and a
+table without tags is closed, not open. Grants and opt-ins survive a rebuild. `destroy` leaves
+only the data lake administrator entry. Details are in ADR 0039's amendment.
+
+**Gate evidence**
+
+All on 2026-12-07/08 (UTC), on prod data at scale 0.1 up to the `done/2026-12-06` marker.
+
+- **Before the destroy:** the proof passed on the stack as first applied. Reconcile under
+  `lhs-reconcile` (`--target reconcile --select tag:truth`) passed 30 of 30, including
+  `truth_users_gold_pii` and `truth_business_entities_gold_pii`. `fingerprint_all` on prod (27
+  tables: 16 silver, 9 gold, 2 gold_pii, leaving out `_ingested_at` and `_run_id`) was saved.
+- **Destroy:** the root was unscheduled first (runbook Stop), then `destroy`: 179 resources,
+  no errors. The read-only check found what ADR 0039's amendment records: only the data lake
+  administrator entry, and nothing in the runbook's Stop list.
+- **Rebuild:** the first apply added 175 resources (the four opt-ins created on the first try).
+  Then the image push and its pin added 4. The first `lhs_backfill` failed in the simulator
+  task on a bug from before this slice: `truth_partitions.py` passed 100 partitions as one
+  CLI argument, 108-210 KB, over Linux's 128 KiB cap (fixed in 4079411 with a `file://`
+  parameter; a full registration had only ever run from a Mac). With the fixed image pinned,
+  `lhs_backfill` (`as_of` 2026-12-06, scale 0.1) passed every task, its reconcile included.
+- **Rebuilt the same:** `fingerprint_all` after the rebuild matches the saved one on all 27
+  tables, row counts and checksums. `md check --no-motherduck`: 21 tables, Athena equal to
+  DuckDB.
+- **The proof, `md pii --no-motherduck`, on the rebuilt stack.** It ran on lookups that the
+  pipeline's dbt task built and tagged, with no manual step. All checks passed:
+  - DuckDB as `lhs-motherduck`: the four silver tables and both `lhs_gold_pii` lookups each
+    fail with `Forbidden_403 ... not authorized to perform: glue:GetTable on resource: ...
+    with an explicit deny`. `lhs_gold.dim_user` gives 2,196 emails, all masked
+    (`r***@khansupply.com`).
+  - IAM's simulator: `explicitDeny` on the five Glue tables and five S3 objects, `allowed` on
+    the `lhs_gold.dim_user` controls.
+  - Athena as `lhs-pii-reader`: raw emails (`rodney.wyatt@khansupply.com`) and 1,046 business
+    entity keys. `tax_id` gives `COLUMN_NOT_FOUND: Column 'tax_id' cannot be resolved or
+    requester is not authorized to access requested resources`. `lhs_silver.users` is
+    refused by IAM (`glue:GetDatabase`, no identity-based policy allows it).
+  - Athena as `lhs-finance`: raw emails and `tax_id` (`38-2965317`).
+- **Not shown in MotherDuck itself:** the MotherDuck trial ended ("An organization admin must
+  select from Free, Lite, or Business plans"). The same reads ran in plain DuckDB under the
+  same role through the same Glue REST catalog; MotherDuck adds only where the query runs.
+  Once a plan is chosen, `md pii` without `--no-motherduck` covers it.
+- **Known gap, unchanged by this slice:** `md check`'s negative self-test reads the previous
+  snapshot of `transactions_versions`. Before the destroy, the current snapshot was a
+  maintenance `replace`, whose parent holds the same data, so the self-test said SAME. After
+  the rebuild there was no parent and it was skipped. The check itself passed both times.
+
 ## ADRs
 
 - [0035](adr/0035-ci-runs-every-check-on-push-without-cloud-credentials.md): CI runs every
@@ -640,7 +757,11 @@ changed). Tests cover both, the ADR rule also against a temporary git repo.
   (D4, D5).
 - [0039](adr/0039-lake-formation-runs-in-hybrid-mode-for-the-restricted-database-only.md): Lake
   Formation in hybrid mode for the restricted database only (D6).
-- 0040 (if slice 4 goes ahead; not yet written): Kafka messages are Avro under the Glue Schema
+  Decision 5 amended and decision 6 answered in slice 3.
+- [0040](adr/0040-a-change-of-meaning-is-a-major-version-dim-user-2-0.md): a change in what a
+  column's values mean is a major version, even with the same name and type; `dim_user` 2.0
+  (slice 3).
+- 0041 (if slice 4 goes ahead; not yet written): Kafka messages are Avro under the Glue Schema
   Registry; supersedes 0030.
 
 ## Out of scope for this phase

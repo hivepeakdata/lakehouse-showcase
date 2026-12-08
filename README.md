@@ -28,8 +28,11 @@ An end-to-end lakehouse on AWS built around a simulated expense-management produ
   end. [Design](docs/streaming-design.md), [runbook](docs/runbooks/streaming.md)
 
   ![A landing day arriving through Kafka and Glue streaming](docs/images/streaming/rows-arriving-2026-12-04.png)
-- **Phase 3 (designed 2026-12-07):** CI, data contracts, governance (PII masking), cost
-  write-up. [Design](docs/phase3-design.md)
+- **Phase 3 (in progress, 2026-12-07):** CI on every push with no cloud credentials; data
+  contracts generated from the simulator's spec, with enforced dbt contracts on gold and a CI
+  gate on breaking changes; PII masked in gold, with raw values in a restricted database that
+  only two roles can read, column by column, through Lake Formation tags in hybrid mode. Next:
+  a cost write-up. [Design](docs/phase3-design.md)
 - **Later:** Snowflake and Databricks on the same tables, reusing MotherDuck's access pattern (one
   read-only role per engine, one shared read policy). Moved out of phase 1 on 2026-12-02:
   MotherDuck already shows an engine outside AWS reading the lakehouse with the same answer as
