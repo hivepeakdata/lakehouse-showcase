@@ -20,11 +20,14 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
 DATABASE = "lhs_truth"  # terraform/lakehouse/silver_gold.tf, local.truth_db
 PRODUCT = "expense_product"
 BATCH = 100  # BatchCreatePartition's limit per call
+# A batch of 100 partitions is 108-210 KB of JSON (each carries the table's columns); Linux caps
+# one argument at 128 KiB, so the list goes to the CLI as a file:// parameter, never inline.
 DT = re.compile(r"dt=(\d{4}-\d{2}-\d{2})/$")
 
 
@@ -80,16 +83,19 @@ def register(table: str, dts: list[str]) -> int:
     created = 0
     for i in range(0, len(inputs), BATCH):
         chunk = inputs[i : i + BATCH]
-        result = aws(
-            "glue",
-            "batch-create-partition",
-            "--database-name",
-            DATABASE,
-            "--table-name",
-            table,
-            "--partition-input-list",
-            json.dumps(chunk),
-        )
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump(chunk, f)
+            f.flush()
+            result = aws(
+                "glue",
+                "batch-create-partition",
+                "--database-name",
+                DATABASE,
+                "--table-name",
+                table,
+                "--partition-input-list",
+                f"file://{f.name}",
+            )
         errors = [
             e
             for e in result.get("Errors", [])
