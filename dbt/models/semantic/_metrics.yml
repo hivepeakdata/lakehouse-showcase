@@ -1,0 +1,246 @@
+# Metrics, defined once (phase 4 D2, ADR 0043): MetricFlow semantic models over gold and the
+# metrics on them. `mf query` compiles a request ("spend by month and industry") into Athena SQL;
+# scripts/metrics_catalog.py lists them for the agent's list_metrics tool; and each metric has a
+# check in metric_checks/ that compares it on dev with a query written without MetricFlow
+# (scripts/check_metrics.py).
+#
+# Money follows the marts (D8): "approved" means not canceled (pending and cleared alike), and a
+# refund is a negative amount in fct_transactions. Spend is approved purchases less approved
+# refunds: approved_spend - refunded_amount in mart_account_monthly_spend.
+#
+# Every metric has metric_time (the semantic model's agg_time_dimension) and the dimensions of the
+# entities it reaches; masked PII (dim_user) is not a dimension of any of them.
+version: 2
+
+semantic_models:
+  - name: transactions
+    description: One row per transaction (fct_transactions), purchases and refunds alike.
+    model: ref('fct_transactions')
+    defaults:
+      agg_time_dimension: transaction_date
+    entities:
+      - name: transaction
+        type: primary
+        expr: transaction_id
+      - name: account
+        type: foreign
+        expr: account_key
+      - name: card
+        type: foreign
+        expr: card_key
+    dimensions:
+      - name: transaction_date
+        description: The transaction's business date (UTC), the date of authorization.
+        type: time
+        type_params:
+          time_granularity: day
+      - name: type
+        description: purchase or refund.
+        type: categorical
+      - name: status
+        description: pending, cleared or canceled (current status).
+        type: categorical
+      - name: merchant_category
+        description: The merchant's category; 'unknown' when the merchant is the unknown member.
+        type: categorical
+    measures:
+      - name: net_amount
+        description: Approved purchases plus approved refunds, which are negative amounts.
+        agg: sum
+        expr: "case when status <> 'canceled' then amount else 0 end"
+      - name: purchase_amount
+        description: Approved (not canceled) purchase amounts.
+        agg: sum
+        expr: "case when type = 'purchase' and status <> 'canceled' then amount else 0 end"
+      - name: refund_amount
+        description: Approved refund amounts, as positive numbers.
+        agg: sum
+        expr: "case when type = 'refund' and status <> 'canceled' then -amount else 0 end"
+      - name: purchase_count
+        description: Approved (not canceled) purchases.
+        agg: sum
+        expr: "case when type = 'purchase' and status <> 'canceled' then 1 else 0 end"
+
+  - name: accounts
+    description: Accounts and their business entity (dim_account), as dimensions only.
+    model: ref('dim_account')
+    entities:
+      - name: account
+        type: primary
+        expr: account_key
+    dimensions:
+      - name: industry_naics
+        description: The business entity's NAICS industry code.
+        type: categorical
+      - name: state
+        description: The business entity's US state.
+        type: categorical
+      - name: employee_count_band
+        description: The business entity's size band.
+        type: categorical
+      - name: account_status
+        description: active, suspended or closed (current status).
+        type: categorical
+
+  - name: cards
+    description: Cards (dim_card), current status.
+    model: ref('dim_card')
+    defaults:
+      agg_time_dimension: created_at
+    entities:
+      - name: card
+        type: primary
+        expr: card_key
+      - name: account
+        type: foreign
+        expr: account_key
+    dimensions:
+      - name: created_at
+        description: When the card was issued (UTC).
+        type: time
+        type_params:
+          time_granularity: day
+      - name: card_type
+        description: virtual or physical.
+        type: categorical
+      - name: card_status
+        description: active, frozen or canceled (current status).
+        type: categorical
+    measures:
+      - name: active_card_count
+        description: Cards whose current status is active (the unknown member excluded).
+        agg: sum
+        expr: "case when card_status = 'active' and not is_unknown_member then 1 else 0 end"
+
+  - name: budget_periods
+    description: >-
+      One row per budget and budget period with at least one transaction
+      (mart_budget_period_spend).
+    model: ref('mart_budget_period_spend')
+    defaults:
+      agg_time_dimension: period_start
+    entities:
+      - name: budget_period
+        type: primary
+        expr: "budget_key || '/' || cast(period_start as varchar)"
+      - name: account
+        type: foreign
+        expr: account_key
+    dimensions:
+      - name: period_start
+        description: The first day of the budget period (UTC calendar periods).
+        type: time
+        type_params:
+          time_granularity: day
+      - name: period
+        description: monthly, quarterly, annual or one_time.
+        type: categorical
+    measures:
+      - name: budget_approved_spend
+        description: Approved purchases charged to the budget in the period (refunds don't restore it).
+        agg: sum
+        expr: approved_spend
+      - name: budget_amount_total
+        description: The budgets' amounts, once per budget period.
+        agg: sum
+        expr: budget_amount
+
+metrics:
+  - name: spend
+    label: Spend
+    description: >-
+      Net spend: approved (not canceled) purchases less approved refunds, in USD. The same as
+      approved_spend - refunded_amount in mart_account_monthly_spend.
+    type: simple
+    type_params:
+      measure: net_amount
+
+  - name: purchases
+    label: Purchases
+    description: >-
+      Gross spend: approved (not canceled) purchase amounts in USD, before refunds
+      (approved_spend in the marts).
+    type: simple
+    type_params:
+      measure: purchase_amount
+
+  - name: refunds
+    label: Refunds
+    description: Approved refunds in USD, as a positive amount (refunded_amount in the marts).
+    type: simple
+    type_params:
+      measure: refund_amount
+
+  - name: refund_rate
+    label: Refund rate
+    description: Refunds divided by purchases, a fraction (0.03 is 3%).
+    type: ratio
+    type_params:
+      numerator: refunds
+      denominator: purchases
+
+  - name: transaction_count
+    label: Transaction count
+    description: >-
+      The number of approved (not canceled) purchases. Refunds and canceled purchases are not
+      counted.
+    type: simple
+    type_params:
+      measure: purchase_count
+
+  - name: average_ticket
+    label: Average ticket
+    description: Purchases divided by transaction_count, the mean approved purchase in USD.
+    type: ratio
+    type_params:
+      numerator: purchases
+      denominator: transaction_count
+
+  - name: budget_spend
+    label: Budget spend
+    description: >-
+      Approved purchases charged to budgets, in USD, over budget periods (refunds don't restore a
+      budget). metric_time is the budget period's first day.
+    type: simple
+    type_params:
+      measure: budget_approved_spend
+
+  - name: budget_amount
+    label: Budget amount
+    description: >-
+      The budgets' amounts in USD, counted once per budget period with at least one transaction.
+      metric_time is the budget period's first day.
+    type: simple
+    type_params:
+      measure: budget_amount_total
+
+  - name: budget_utilization
+    label: Budget utilization
+    description: >-
+      budget_spend divided by budget_amount, a fraction (1.0 is a budget fully spent). By
+      budget period; a period with no transactions isn't counted.
+    type: ratio
+    type_params:
+      numerator: budget_spend
+      denominator: budget_amount
+
+  - name: active_cards
+    label: Active cards
+    description: >-
+      Cards whose current status is active. A current count: metric_time is the issue date, so
+      grouping by it counts today's active cards by when they were issued.
+    type: simple
+    type_params:
+      measure: active_card_count
+
+models:
+  - name: metricflow_time_spine
+    description: >-
+      One row per day, 2020 to 2030: the date spine MetricFlow requires (an Athena view in
+      lhs_staging; only MetricFlow's queries read it).
+    time_spine:
+      standard_granularity_column: date_day
+    columns:
+      - name: date_day
+        description: The day.
+        granularity: day

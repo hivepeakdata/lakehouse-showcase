@@ -8,6 +8,9 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "dbt-core==1.11.9",
     "dbt-athena==1.11.1",
+    # The metrics' engine (phase 4 D2, ADR 0043): MetricFlow 0.214 renders Athena SQL. Not the
+    # [dbt-athena] extra: it pins dbt-athena-community < 1.10; the adapter above serves it.
+    "dbt-metricflow==0.16.0",
 ]
 
 [dependency-groups]

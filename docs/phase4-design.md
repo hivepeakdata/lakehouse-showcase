@@ -456,6 +456,59 @@ ADR 0042 records the decision.
    setting outside Terraform. Visible only in the Glue console and through its own API: by
    D1's rule it stays the production answer, beside C.
 
+## As built: slice 2 (2026-12-08)
+
+**Done.** Ten MetricFlow metrics are defined in `dbt/models/semantic/_metrics.yml`. Each passes
+its independent check on `dev`, and `tests/test_metrics.py` lists them without AWS. Recorded in
+[ADR 0043](adr/0043-metrics-are-defined-once-in-dbt-with-metricflow.md).
+
+1. **D2's verify items, answered from the packages (2026-12-08): B.**
+   - *Licence:* `metricflow` 0.214.0 and `dbt-metricflow` 0.16.0 (PyPI, released 2026-11-16)
+     declare `License-Expression: Apache-2.0`, and their wheels ship the Apache 2.0 text.
+   - *Athena:* MetricFlow has its own Athena renderer (`metricflow/sql/render/athena.py`,
+     `AthenaSqlPlanRenderer`, a subclass of the Trino renderer that adds `timestamp` literals in
+     `BETWEEN`), and `dbt-metricflow` maps the adapter type `athena` to it. `mf query`
+     compiled and ran simple, ratio and joined metrics on Athena engine v3, first on prod gold
+     (read-only) and then on `dev`.
+   - *The catch:* `dbt-metricflow`'s `[dbt-athena]` extra pins `dbt-athena-community<1.10`, so
+     we install it without the extra. It needs only `dbt-core>=1.11,<1.13`, which our
+     `dbt-athena` 1.11.1 serves. `uv.lock` gained packages and changed no version.
+2. **Ten metrics, not seven.** D2's seven (spend, refunds, refund rate, transaction count,
+   average ticket, budget utilization, active cards) need three more, because a MetricFlow
+   ratio's parts must be metrics: purchases (for refund rate and average ticket), plus budget
+   spend and budget amount (for budget utilization). All ten are meaningful questions on their
+   own. D2's "six to eight" is exceeded by the parts only.
+3. **"Spend" is the marts' meaning:** approved, that is not canceled (pending and cleared
+   alike), purchases less approved refunds; `approved_spend - refunded_amount` in
+   `mart_account_monthly_spend`. The design's "settled purchases" above was loose wording: the
+   mart counts pending purchases too, and so does the metric.
+4. **Four semantic models:** `fct_transactions` (spend, purchases, refunds, counts), `dim_card`
+   (active cards), `mart_budget_period_spend` (budget metrics; its primary entity is
+   `budget_key || '/' || period_start`, since MetricFlow has no composite keys) and
+   `dim_account` (dimensions only: industry, state, size band, status). `dim_user` is in none,
+   so no metric groups by a person (ADR 0038).
+5. **A time spine is required:** `dbt parse` refuses semantic models without one. It is
+   `metricflow_time_spine`, a view in `lhs_staging` (2020-2030). No current metric reads it:
+   none is cumulative, offset or gap-filled. It isn't built on `dev` yet; the next full dev
+   build creates it.
+6. **The checks** (`dbt/metric_checks/<metric>.sql`, `scripts/check_metrics.py`) run each
+   metric through `mf query` and an independent query through `dbt show`, and compare them
+   group by group. The spend family is checked against `mart_account_monthly_spend`, the budget
+   metrics against `fct_transactions` with `dim_budget` (re-deriving the periods with the
+   `budget_period_start` macro), and active cards against silver's `cards`. Result on `dev`,
+   2026-12-08: 10 of 10 pass (84 months, 13 categories, 4 period types, 2 card types). MetricFlow
+   also keeps the unknown member's group, at zero.
+   Slice 1 had built only gold on `dev` (deferred to prod), so `--state` defers the checks the
+   same way and silver came from prod.
+7. **For the agent's `list_metrics`:** `scripts/metrics_catalog.py` reads dbt's
+   `semantic_manifest.json` (from `dbt parse`, no AWS) and returns, per metric: its description,
+   gold model, measures with aggregation and SQL, a ratio's formula, time dimension, and the
+   dimensions as `mf query --group-by` names them. The pytest runs `dbt parse` itself, so
+   CI also fails on an invalid semantic model, since parse runs MetricFlow's validation.
+8. **Limits:** `mf` always reads `target/semantic_manifest.json` and the profile's default
+   target, so the checks run on `dev` only. A metric's meaning is a contract: changing it needs
+   an ADR, as a column's meaning does (ADR 0040).
+
 ## ADRs (to write as the slices land)
 
 - 0042: gold's descriptions are generated where they can be and required everywhere; dbt
