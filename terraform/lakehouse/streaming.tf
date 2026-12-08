@@ -19,7 +19,7 @@ locals {
   stream_checkpoints  = "streaming/checkpoints"
   stream_log_dir      = "/lhs/glue/stream"
   msk_cluster_name    = "lhs-stream"
-  stream_topic_prefix = "lhs." # every topic of the showcase: lhs.gate.v1, lhs.transactions.v1
+  stream_topic_prefix = "lhs." # every topic of the showcase: lhs.gate.v1, lhs.transactions.v1, .v2
   stream_group_prefix = "lhs-stream"
   # A name, so lhs-airflow's policy doesn't depend on the task definition existing (pipeline.tf).
   stream_producer_family = "lhs-stream-producer"
@@ -34,6 +34,13 @@ locals {
     "aws-msk-iam-auth-2.4.0-all.jar",
   ]
   stream_jar_dir = "${local.repo}/spark/.jars/stream"
+  # Spark's Avro functions for the Avro stream (ADR 0041); Glue doesn't bundle them. Fetched by
+  # spark/scripts/fetch_jars.sh, since the local tests need it too.
+  stream_avro_jar = "spark-avro_2.13-4.1.1.jar"
+  stream_jar_paths = merge(
+    { for j in local.stream_jars : j => "${local.stream_jar_dir}/${j}" },
+    { (local.stream_avro_jar) = "${local.repo}/spark/.jars/${local.stream_avro_jar}" },
+  )
 
   # The AWS APIs the Glue job calls from inside the VPC, which has no NAT (ADR 0032). S3 has the
   # gateway endpoint in network.tf.
@@ -235,14 +242,14 @@ resource "aws_s3_object" "stream_gate_script" {
 }
 
 resource "aws_s3_object" "stream_jar" {
-  for_each = toset(local.stream_jars)
+  for_each = local.stream_jar_paths
 
   bucket = aws_s3_bucket.zone["ops"].id
   key    = "${local.stream_jobs_prefix}/jars/${each.key}"
-  source = "${local.stream_jar_dir}/${each.key}"
+  source = each.value
   # Not etag: the two ~10 MB jars go up in parts, so S3's ETag is never their MD5 and every plan
   # would show a change. source_hash is compared locally.
-  source_hash = filemd5("${local.stream_jar_dir}/${each.key}")
+  source_hash = filemd5(each.value)
 }
 
 # Slice 3: the job's entry point, the spark/src zip (lhs_bronze and lhs_stream; the same archive
@@ -328,7 +335,7 @@ resource "aws_glue_job" "stream_gate" {
 
 resource "aws_glue_job" "stream" {
   name              = "lhs-stream-transactions"
-  description       = "lhs.transactions.v1 from MSK Serverless to lhs_stream.transaction_events and spend_by_minute"
+  description       = "lhs.transactions.v2 (Avro, ADR 0041) from MSK Serverless to lhs_stream.transaction_events and spend_by_minute"
   role_arn          = aws_iam_role.stream_glue.arn
   glue_version      = "6.0"
   worker_type       = "G.1X"
@@ -357,7 +364,8 @@ resource "aws_glue_job" "stream" {
     "--job-bookmark-option"    = "job-bookmark-disable"
     "--run-mode"               = "stream"
     "--bootstrap"              = local.msk_bootstrap
-    "--topic"                  = "lhs.transactions.v1"
+    "--topic"                  = aws_glue_schema.transactions_v2.schema_name
+    "--value-format"           = "avro"
     "--checkpoint"             = "s3://${local.bucket_names["ops"]}/${local.stream_checkpoints}/lhs_stream"
     "--group-prefix"           = local.stream_group_prefix
     "--spec"                   = "s3://${aws_s3_object.stream_spec.bucket}/${aws_s3_object.stream_spec.key}"

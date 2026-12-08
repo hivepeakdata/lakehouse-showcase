@@ -51,22 +51,26 @@ class KafkaRow:
 class Topic:
     """Assigns partitions and offsets the way a broker would, across days and batches."""
 
-    def __init__(self) -> None:
+    def __init__(self, name: str = TOPIC) -> None:
+        self.name = name
         self._next: dict[int, int] = defaultdict(int)
 
     def publish(self, key: bytes | None, value: bytes | None, timestamp_ms: int) -> KafkaRow:
         partition = zlib.crc32(key or b"") % PARTITIONS
         offset = self._next[partition]
         self._next[partition] += 1
-        return KafkaRow(key, value, partition, offset, timestamp_ms)
+        return KafkaRow(key, value, partition, offset, timestamp_ms, self.name)
 
 
-def landing_day(topic: Topic, landing: Path, platform: str, day: date) -> list[KafkaRow]:
+def landing_day(
+    topic: Topic, landing: Path, platform: str, day: date, encoder: st.ValueEncoder | None = None
+) -> list[KafkaRow]:
+    """The day's messages as `sim stream` encodes them: JSON (v1), or `encoder`'s (Avro, v2)."""
     df = st.read_landing_day(str(landing), platform, day)
     assert df is not None, f"no landing folder for {day}"
     return [
         topic.publish(m.key, m.value, m.timestamp_ms)
-        for m in st.encode(st.replay_order(df, day), day)
+        for m in st.encode(st.replay_order(df, day), day, encoder)
     ]
 
 

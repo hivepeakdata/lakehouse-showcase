@@ -2,7 +2,7 @@
 # Replay landing days of transactions to Kafka with `sim stream` (streaming design D4, ADR 0030).
 # The stream producer ECS task runs this, as the pipeline tasks run sim_run.sh.
 #
-#   scripts/stream_produce.sh create-topic                       create lhs.transactions.v1 (6
+#   scripts/stream_produce.sh create-topic                       create lhs.transactions.v2 (6
 #                                                                partitions) if missing, publish
 #                                                                nothing: run it before the Glue
 #                                                                job starts (slice 1's finding)

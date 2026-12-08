@@ -20,6 +20,7 @@ CATALOG = "lhs"
 JAR_DIR = Path(__file__).resolve().parents[2] / ".jars"
 ICEBERG_JAR = "iceberg-spark-runtime-4.1_2.13-1.11.0.jar"
 AWS_BUNDLE_JAR = "iceberg-aws-bundle-1.11.0.jar"
+AVRO_JAR = "spark-avro_2.13-4.1.1.jar"  # `from_avro` for the Avro stream (ADR 0041)
 
 
 def _jar(name: str) -> Path:
@@ -38,7 +39,7 @@ def local_session(warehouse: str | Path, app_name: str = "lhs-bronze-local") -> 
     spark = (
         SparkSession.builder.master("local[2]")
         .appName(app_name)
-        .config("spark.jars", str(iceberg_jar()))
+        .config("spark.jars", f"{iceberg_jar()},{_jar(AVRO_JAR)}")
         .config(
             "spark.sql.extensions",
             "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
@@ -60,7 +61,7 @@ def glue_session(warehouse: str, app_name: str = "lhs-bronze-check") -> SparkSes
     """A single-machine session whose `lhs` catalog is the Glue Data Catalog, with data read
     through S3FileIO, the same settings the Glue jobs use (terraform/lakehouse/glue.tf). AWS
     credentials and the region come from the environment (AWS_REGION and exported credentials)."""
-    jars = ",".join(str(j) for j in (_jar(ICEBERG_JAR), _jar(AWS_BUNDLE_JAR)))
+    jars = ",".join(str(j) for j in (_jar(ICEBERG_JAR), _jar(AWS_BUNDLE_JAR), _jar(AVRO_JAR)))
     return (
         SparkSession.builder.master("local[2]")
         .appName(app_name)

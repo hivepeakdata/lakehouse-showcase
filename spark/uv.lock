@@ -100,8 +100,10 @@ version = "0.1.0"
 source = { editable = "../simulator" }
 dependencies = [
     { name = "aws-msk-iam-sasl-signer-python" },
+    { name = "boto3" },
     { name = "confluent-kafka" },
     { name = "faker" },
+    { name = "fastavro" },
     { name = "numpy" },
     { name = "polars" },
     { name = "pyarrow" },
@@ -113,8 +115,10 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aws-msk-iam-sasl-signer-python", specifier = ">=1.0" },
+    { name = "boto3", specifier = ">=1.44.18" },
     { name = "confluent-kafka", specifier = ">=2.6" },
     { name = "faker", specifier = ">=30" },
+    { name = "fastavro", specifier = ">=1.14.0" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "polars", specifier = ">=1.0" },
     { name = "pyarrow", specifier = ">=17" },
@@ -141,6 +145,20 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/d9/64/eace8e5941eaf51b62d56a54e3ab8380934b0ab2deef2c640ed1153ea47f/faker-40.54.0.tar.gz", hash = "sha256:38fba73e32699a9f1071724d67e5a66a84bf057987cffb27c9d0c979fda3f135", size = 2037669, upload-time = "2026-11-10T22:05:54.089Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/85/2d/031405437c6ccdc5fb24fc8cc715fbe5fbf9af492749ad070d9cc85f69dc/faker-40.54.0-py3-none-any.whl", hash = "sha256:2dd88ee8cb63a9149e19ef48bdd73879bc3854d8ba2d6c1535e902a762e603f7", size = 2071041, upload-time = "2026-11-10T22:05:51.787Z" },
+]
+
+[[package]]
+name = "fastavro"
+version = "1.14.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/4b/97/8557beef06338b44da3f0b0ab663b6b1108dc1584e9118a5b1af559a02b2/fastavro-1.14.0.tar.gz", hash = "sha256:4f613bc4d666ccc25b6568197f223ecab691016147ed3ac9b851bd75446f0e75", size = 1178146, upload-time = "2026-12-02T19:35:40.055Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/51/c8/b6b4f526bb9fbcac72ca6a263a95af87a439fa96259ff625cf687bc505f7/fastavro-1.14.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:b582ed023de6851e7f6331b40551439dcfee50245fa1934cec01aadb5eb28062", size = 3595815, upload-time = "2026-12-02T19:36:08.901Z" },
+    { url = "https://files.pythonhosted.org/packages/38/bd/a1967d9f22e97018ff08b6d3b97c11b7aaef060cdc01a0516854e83ac9bb/fastavro-1.14.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:114661bc875a796473420bda64b1a6d13f439fc2477e8f4de3a64e4dfb450766", size = 3681984, upload-time = "2026-12-02T19:36:11.911Z" },
+    { url = "https://files.pythonhosted.org/packages/c9/ca/ad43f5c25f4e3e3ae59b4daaa18835800be19fc77d94e65e3ed64c4b1a12/fastavro-1.14.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:ac346ca21e8dfe65ae9ce20b17eba21de57495fec62ea0bd8deb15cf7353fc79", size = 3488101, upload-time = "2026-12-02T19:36:14.104Z" },
+    { url = "https://files.pythonhosted.org/packages/fe/cc/9e7191de3f80ea3839023424ce277de13189232ca570a4fd2ea3e4823735/fastavro-1.14.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:002fe4b095acf6a74ffb1c1d50d056720b48bcf50f3e2883ff86dfd2a88501d8", size = 3629487, upload-time = "2026-12-02T19:36:16.361Z" },
+    { url = "https://files.pythonhosted.org/packages/92/fb/5b0a9f6bdafdb8698719e557127cc658c547f080c9fffb26024f88e29c6f/fastavro-1.14.0-cp313-cp313-win_amd64.whl", hash = "sha256:7537da515995aa34b64d3b9544d959efdcb1bc136d017ff95ecdf583fcf18926", size = 471933, upload-time = "2026-12-02T19:36:17.527Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/73/66b288e45edca231d122cec67c102f928cafb4e666d93e7772ec2b9d87da/fastavro-1.14.0-cp313-cp313-win_arm64.whl", hash = "sha256:8f9859d03dff364c55a7bcd34733ab2198b418668180c326780adf04af410dc2", size = 433820, upload-time = "2026-12-02T19:36:18.731Z" },
 ]
 
 [[package]]

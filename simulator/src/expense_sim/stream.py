@@ -44,7 +44,8 @@ import pyarrow.parquet as pq
 from expense_sim.rng import RunRng
 
 TABLE = "transactions"
-DEFAULT_TOPIC = "lhs.transactions.v1"
+DEFAULT_TOPIC = "lhs.transactions.v1"  # JSON (ADR 0030); Avro is v2 (expense_sim.avro, ADR 0041)
+TOPICS = {"json": DEFAULT_TOPIC, "avro": "lhs.transactions.v2"}
 DEFAULT_PARTITIONS = 6
 DEFAULT_SPEED = 1440.0  # a day in a minute
 DEFAULT_SHUFFLE_SHARE = 0.1
@@ -135,22 +136,35 @@ class Message:
     release_us: int
 
 
-def encode(ordered: pl.DataFrame, day: date) -> list[Message]:
-    """Messages for rows from `replay_order`, in that order (vectorized JSON, no per-row code)."""
+class ValueEncoder(Protocol):
+    """Turns ordered landing rows (with `_event_seq`) into message values, one per row."""
+
+    def values(self, rows: pl.DataFrame, day: date) -> list[bytes]: ...
+
+
+class JsonEncoder:
+    """v1's values (ADR 0030): vectorized JSON, no per-row code."""
+
+    def values(self, rows: pl.DataFrame, day: date) -> list[bytes]:
+        data_cols = [c for c in rows.columns if c != "_event_seq"]
+        as_json = rows.select(
+            *[_json_ready(c, rows.schema[c]) for c in data_cols],
+            pl.lit(day.isoformat()).alias("_landing_date"),
+            pl.col("_event_seq"),
+        )
+        return [line.encode() for line in as_json.write_ndjson().splitlines()]
+
+
+def encode(ordered: pl.DataFrame, day: date, encoder: ValueEncoder | None = None) -> list[Message]:
+    """Messages for rows from `replay_order`, in that order; JSON (v1) unless `encoder` says."""
     if not ordered.height:
         return []
-    data_cols = [c for c in ordered.columns if c not in ("_release_us", "_event_seq")]
-    as_json = ordered.select(
-        *[_json_ready(c, ordered.schema[c]) for c in data_cols],
-        pl.lit(day.isoformat()).alias("_landing_date"),
-        pl.col("_event_seq"),
-    )
-    lines = as_json.write_ndjson().splitlines()
+    lines = (encoder or JsonEncoder()).values(ordered.drop("_release_us"), day)
     keys = ordered["id"].to_list()
     stamps = ordered["updated_at"].dt.epoch("ms").to_list()
     releases = ordered["_release_us"].to_list()
     return [
-        Message(k.encode(), v.encode(), ts, r)
+        Message(k.encode(), v, ts, r)
         for k, v, ts, r in zip(keys, lines, stamps, releases, strict=True)
     ]
 
@@ -356,6 +370,7 @@ def stream_days(
     shuffle_seconds: float = 0.0,
     shuffle_share: float = DEFAULT_SHUFFLE_SHARE,
     pacer: Pacer | None = None,
+    encoder: ValueEncoder | None = None,
     on_day: Callable[[DayResult], None] = lambda _r: None,
     flush_timeout_s: float = 60.0,
 ) -> StreamSummary:
@@ -373,7 +388,7 @@ def stream_days(
         else:
             rng = shuffle_rng(seed, day) if shuffle_seconds > 0 else None
             ordered = replay_order(df, day, rng, shuffle_seconds, shuffle_share)
-            messages = encode(ordered, day)
+            messages = encode(ordered, day, encoder)
             for m in messages:
                 pacer.wait_for(m.release_us)
                 sink.produce(topic, m)

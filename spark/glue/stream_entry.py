@@ -9,7 +9,9 @@ the same `lhs_stream.job.start` the local tests run with a file source instead o
 Job arguments (Terraform's defaults, terraform/lakehouse/streaming.tf):
   --run-mode      stream (default) | check | maintain
   --bootstrap     MSK Serverless SASL/IAM bootstrap address ("none" when no window is open)
-  --topic         lhs.transactions.v1
+  --topic         lhs.transactions.v2 (Avro, ADR 0041); lhs.transactions.v1 is phase 2's JSON
+  --value-format  avro (default) | json: how the value is encoded. Avro writer schemas come
+                  from the Glue Schema Registry (registry lhs, schema named as the topic)
   --checkpoint    s3://lhs-<acct>-ops/streaming/checkpoints/lhs_stream
   --group-prefix  lhs-stream (consumer groups the role may use)
   --spec          s3://lhs-<acct>-ops/jobs/.../platforms.yml     --platform  expense_product
@@ -42,6 +44,8 @@ from lhs_bronze.spec import load_spec
 from lhs_stream.cli import days_from, run_checks
 from lhs_stream.job import run_until_idle, start
 from lhs_stream.maintenance import Policy, run_maintenance
+from lhs_stream.registry import writer_schemas
+from lhs_stream.values import AvroValues, JsonValues, ValueDecoder
 
 CATALOG = "lhs"  # configured by the job's --conf (terraform/lakehouse/streaming.tf)
 
@@ -67,7 +71,8 @@ def main(argv: list[str]) -> None:
     p = argparse.ArgumentParser(prog="stream_entry")
     p.add_argument("--run-mode", choices=["stream", "check", "maintain"], default="stream")
     p.add_argument("--bootstrap", default="none")
-    p.add_argument("--topic", default="lhs.transactions.v1")
+    p.add_argument("--topic", default="lhs.transactions.v2")
+    p.add_argument("--value-format", choices=["avro", "json"], default="avro")
     p.add_argument("--checkpoint")
     p.add_argument("--group-prefix", default="lhs-stream")
     p.add_argument("--spec", required=True)
@@ -115,7 +120,15 @@ def main(argv: list[str]) -> None:
         .options(**IAM_OPTIONS)
         .load()
     )
-    query, writer = start(spark, source, CATALOG, spec, args.checkpoint, args.JOB_RUN_ID)
+    values: ValueDecoder = JsonValues()
+    if args.value_format == "avro":
+        writers, reader = writer_schemas(args.topic, args.region)
+        values = AvroValues(writers, reader)
+        ids = ", ".join(str(v) for v in writers)
+        print(f"lhs_stream: Avro writer schema version(s) {ids}", flush=True)
+    query, writer = start(
+        spark, source, CATALOG, spec, args.checkpoint, args.JOB_RUN_ID, values=values
+    )
     print(f"lhs_stream: {args.topic} -> {CATALOG}.lhs_stream, query {query.id}", flush=True)
     if args.stop_when_idle > 0:
         run_until_idle(query, writer, args.stop_when_idle)

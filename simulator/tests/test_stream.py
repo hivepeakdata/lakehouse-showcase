@@ -284,7 +284,7 @@ def test_cli_create_only_creates_the_topic_and_publishes_nothing(monkeypatch):
     monkeypatch.setattr(st, "KafkaSink", fake_sink)
     result = CliRunner().invoke(cli.app, ["stream", "--bootstrap", "b:9098", "--create-only"])
     assert result.exit_code == 0, result.output
-    assert sinks[0].topics == {st.DEFAULT_TOPIC: 6}
+    assert sinks[0].topics == {st.TOPICS["avro"]: 6}  # Avro (v2) is the default (ADR 0041)
     assert sinks[0].sent == []
     assert "created" in result.output
 
@@ -293,10 +293,10 @@ def test_cli_replays_a_day(monkeypatch, run: Run):
     sink = FakeSink()
     monkeypatch.setattr(st, "KafkaSink", lambda *_a: sink)
     args = ["stream", "--bootstrap", "b:9098", "--from", str(DAY), "--to", "2026-10-16"]
-    args += ["--landing", str(run.landing), "--speed", "0"]
+    args += ["--landing", str(run.landing), "--speed", "0", "--format", "json"]
     result = CliRunner().invoke(cli.app, args)
     assert result.exit_code == 0, result.output
-    assert sink.topics and len(sink.sent) > 0
+    assert set(sink.topics) == {st.DEFAULT_TOPIC} and len(sink.sent) > 0
     assert f"{len(sink.sent):,}/{len(sink.sent):,} delivered" in result.output
 
 

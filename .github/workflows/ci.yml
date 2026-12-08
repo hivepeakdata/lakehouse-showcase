@@ -78,8 +78,11 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
 
+      # The Kafka contract (ADR 0041): contracts/kafka/*.avsc is generated from platforms.yml.
       - if: matrix.project == 'simulator'
-        run: uv run sim validate
+        run: |
+          uv run sim validate
+          uv run sim avro-schema --check
 
       # dbt: silver's and truth's tests (and silver's pii meta) and lhs_gold_pii's models are
       # generated from platforms.yml (silver-gold D5, ADR 0038), gold's ODCS files from _gold.yml

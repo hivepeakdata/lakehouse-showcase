@@ -5,8 +5,10 @@ Kafka's columns (`key`, `value`, `topic`, `partition`, `offset`, `timestamp`). O
 Spark's Kafka source (spark/glue/stream_entry.py); in the tests a file source. Each micro-batch
 goes through `StreamWriter.process` (`foreachBatch`, every 30 s on Glue):
 
-1. Parse the value with the schema from `platforms.yml` (`schema.message_schema`). A message
-   that doesn't parse is kept, with `_parse_error` saying why and the value in `_raw`.
+1. Parse the value with the schema from `platforms.yml` (`schema.message_schema`): JSON on v1,
+   Avro behind the Glue Schema Registry's header on v2 (`lhs_stream.values`, ADR 0041). A
+   message that doesn't parse is kept, with `_parse_error` saying why and the value in `_raw`
+   (base64 for Avro).
 2. Append the batch to `transaction_events`, raw like bronze: no dedup, no renames (ADR 0014).
 3. MERGE into `spend_by_minute`: the windows the watermark closed in this batch, and the batch's
    late events.
@@ -50,7 +52,6 @@ from dataclasses import dataclass
 
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql import types as T
 from pyspark.sql.functions import partitioning
 from pyspark.sql.streaming import StreamingQuery
 
@@ -67,9 +68,9 @@ from lhs_stream.schema import (
     spend_schema,
     table_ident,
 )
+from lhs_stream.values import JsonValues, ValueDecoder
 
 TRIGGER = {"processingTime": "30 seconds"}
-TIMESTAMP_FORMAT = "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX"  # sim stream: microseconds and a Z, always
 SPEND_KEY = ("account_id", "window_start", "status")
 
 # Snapshot summary keys on transaction_events commits.
@@ -78,7 +79,6 @@ BATCH_ID = "lhs.batch-id"
 WATERMARK_BEFORE = "lhs.watermark-before-us"
 WATERMARK = "lhs.watermark-us"
 
-_CORRUPT = "_corrupt_record"
 _WINDOW_US = int(WINDOW.total_seconds() * 1_000_000)
 _DELAY_US = int(WATERMARK_DELAY.total_seconds() * 1_000_000)
 _BIND_TIMEOUT_S = 300
@@ -87,34 +87,25 @@ _BIND_TIMEOUT_S = 300
 # ---------------------------------------------------------------- parsing
 
 
-def parse(source: DataFrame, spec: Spec, batch_id: int, run_id: str) -> DataFrame:
-    """Kafka rows to `transaction_events` rows. Never drops a row."""
-    msg = message_schema(spec)
-    with_corrupt = T.StructType([*msg.fields, T.StructField(_CORRUPT, T.StringType())])
-    options = {
-        "mode": "PERMISSIVE",
-        "columnNameOfCorruptRecord": _CORRUPT,
-        "timestampFormat": TIMESTAMP_FORMAT,
-    }
-    value = F.col("value").cast("string")
+def parse(
+    source: DataFrame,
+    spec: Spec,
+    batch_id: int,
+    run_id: str,
+    values: ValueDecoder | None = None,
+) -> DataFrame:
+    """Kafka rows to `transaction_events` rows. Never drops a row. `values` decodes the message
+    value: JSON (v1, the default) or Avro behind the registry's header (v2; `lhs_stream.values`)."""
+    values = values or JsonValues()
     df = source.select(
-        value.alias("_value"),
-        F.from_json(value, with_corrupt, options).alias("_v"),
+        F.col("value").alias("_value"),
         F.col("topic").alias("_topic"),
         F.col("partition").cast("int").alias("_kafka_partition"),
         F.col("offset").cast("long").alias("_offset"),
         F.col("timestamp").alias("_kafka_ts"),
-    )
-    # With a corrupt-record column, PERMISSIVE parsing never returns a null struct: anything
-    # that isn't a JSON object of the schema's types (`not json`, `[1]`, `null`, `"amount":
-    # "abc"`, a timestamp without microseconds and Z) fills `_corrupt_record`.
-    error = (
-        F.when(F.col("_value").isNull(), F.lit("null value"))
-        .when(
-            F.col(f"_v.{_CORRUPT}").isNotNull(),
-            F.lit("malformed JSON or a value of the wrong type"),
-        )
-        .when(F.col("_v._landing_date").isNull(), F.lit("no _landing_date"))
+    ).withColumn("_v", values.struct(F.col("_value"), message_schema(spec)))
+    error = values.error(F.col("_value"), F.col("_v")).when(
+        F.col("_v._landing_date").isNull(), F.lit("no _landing_date")
     )
     lineage: dict[str, Column] = {
         "_topic": F.col("_topic"),
@@ -125,7 +116,7 @@ def parse(source: DataFrame, spec: Spec, batch_id: int, run_id: str) -> DataFram
         "_micro_batch_id": F.lit(batch_id),
         "_run_id": F.lit(run_id),
         "_parse_error": error,
-        "_raw": F.when(error.isNotNull(), F.col("_value")),
+        "_raw": F.when(error.isNotNull(), values.raw(F.col("_value"))),
     }
     return df.select(
         *[
@@ -246,10 +237,18 @@ class BatchResult:
 class StreamWriter:
     """The `foreachBatch` function. `bind` gives it the streaming query's id once started."""
 
-    def __init__(self, catalog: str, spec: Spec, run_id: str, query_id: str | None = None):
+    def __init__(
+        self,
+        catalog: str,
+        spec: Spec,
+        run_id: str,
+        query_id: str | None = None,
+        values: ValueDecoder | None = None,
+    ):
         self.catalog = catalog
         self.spec = spec
         self.run_id = run_id
+        self.values = values
         self.query_id = query_id
         self._bound = threading.Event()
         if query_id is not None:
@@ -274,7 +273,7 @@ class StreamWriter:
         spark = source.sparkSession
         events_ident = table_ident(self.catalog, EVENTS)
         spark.sql(f"REFRESH TABLE {events_ident}")
-        events = parse(source, self.spec, batch_id, self.run_id).persist()
+        events = parse(source, self.spec, batch_id, self.run_id, self.values).persist()
         try:
             counts = events.agg(
                 F.count(F.lit(1)).alias("n"),
@@ -438,10 +437,11 @@ def start(
     run_id: str,
     trigger: dict | None = None,
     query_name: str = "lhs_stream",
+    values: ValueDecoder | None = None,
 ) -> tuple[StreamingQuery, StreamWriter]:
     """Start the query; the caller waits on it (`awaitTermination`) or stops it."""
     ensure_tables(spark, catalog, spec)
-    writer = StreamWriter(catalog, spec, run_id)
+    writer = StreamWriter(catalog, spec, run_id, values=values)
     query = (
         source.writeStream.queryName(query_name)
         .foreachBatch(writer)

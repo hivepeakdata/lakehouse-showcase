@@ -1,13 +1,16 @@
-"""Command-line entry point: `sim validate`, `sim backfill`, `sim day`, `sim stream`."""
+"""Command-line entry point: `sim validate`, `sim backfill`, `sim day`, `sim stream`,
+`sim avro-schema`."""
 
 from __future__ import annotations
 
 import os
+import uuid
 from datetime import date
 from pathlib import Path
 
 import typer
 
+from expense_sim import avro
 from expense_sim import stream as streaming
 from expense_sim.config import DEFAULT_SPEC_PATH, load_spec
 from expense_sim.simulate import RunSummary, run_backfill, run_day
@@ -118,7 +121,15 @@ def stream(
         streaming.DEFAULT_SHUFFLE_SHARE, help="Share of events --shuffle-seconds delays"
     ),
     seed: int = typer.Option(None, help="Seed for the shuffle (default: spec seed)"),
-    topic: str = typer.Option(streaming.DEFAULT_TOPIC),
+    value_format: str = typer.Option(
+        "avro", "--format", help="avro (lhs.transactions.v2, ADR 0041) or json (v1, ADR 0030)"
+    ),
+    topic: str = typer.Option(None, help="Default: lhs.transactions.v2 for avro, v1 for json"),
+    schema_version_id: str = typer.Option(
+        None,
+        help="avro: the registry's schema version id to frame with, instead of looking it up "
+        "(a local Kafka run without AWS)",
+    ),
     partitions: int = typer.Option(streaming.DEFAULT_PARTITIONS, help="When creating the topic"),
     bootstrap: str = typer.Option(
         os.environ.get("LHS_KAFKA_BOOTSTRAP", ""),
@@ -131,7 +142,11 @@ def stream(
     ),
     spec: Path = SpecOption,
 ) -> None:
-    """Replay landing days of transactions to Kafka, in event-time order (ADR 0030)."""
+    """Replay landing days of transactions to Kafka, in event-time order (ADRs 0030, 0041)."""
+    if value_format not in streaming.TOPICS:
+        typer.echo("error: --format must be avro or json", err=True)
+        raise typer.Exit(2)
+    topic = topic or streaming.TOPICS[value_format]
     if not bootstrap or bootstrap == "none":
         typer.echo("error: no Kafka bootstrap (is a streaming window open?)", err=True)
         raise typer.Exit(2)
@@ -151,6 +166,16 @@ def stream(
     typer.echo(f"topic {topic}: {state}")
     if create_only:
         return
+    encoder: streaming.ValueEncoder = streaming.JsonEncoder()
+    if value_format == "avro":
+        schema_json = avro.avro_schema_json(s, platform)
+        version_id = (
+            uuid.UUID(schema_version_id)
+            if schema_version_id
+            else avro.resolve_version_id(schema_json, region)
+        )
+        encoder = avro.AvroEncoder(schema_json, version_id)
+        typer.echo(f"avro: {avro.REGISTRY}/{avro.SCHEMA_NAME} version {version_id}")
     days = streaming.days_between(from_, to or from_)
     seed_ = seed if seed is not None else s.defaults.seed
     typer.echo(
@@ -172,6 +197,7 @@ def stream(
         speed=speed,
         shuffle_seconds=shuffle_seconds,
         shuffle_share=shuffle_share,
+        encoder=encoder,
         on_day=report,
     )
     typer.echo(
@@ -183,3 +209,24 @@ def stream(
         typer.echo(f"  delivery error: {err}", err=True)
     if summary.delivered != summary.messages:
         raise typer.Exit(1)
+
+
+@app.command("avro-schema")
+def avro_schema(
+    out: Path = typer.Option(avro.SCHEMA_PATH, help="Where to write the .avsc"),
+    check: bool = typer.Option(False, "--check", help="Fail if the file differs; write nothing"),
+    spec: Path = SpecOption,
+) -> None:
+    """Generate the Avro schema of lhs.transactions.v2 from the spec (ADR 0041)."""
+    s = load_spec(spec)
+    (platform,) = s.platforms
+    text = avro.avro_schema_json(s, platform)
+    if check:
+        if not out.exists() or out.read_text() != text:
+            typer.echo(f"{out} is out of date: run `uv run sim avro-schema`", err=True)
+            raise typer.Exit(1)
+        typer.echo(f"{out}: up to date")
+        return
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text)
+    typer.echo(f"wrote {out}")
