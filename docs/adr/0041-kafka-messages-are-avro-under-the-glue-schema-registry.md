@@ -50,6 +50,19 @@ after slice 3: build it, in one streaming window.
    `stream check` (ADR 0033) is unchanged and must pass: Avro changes the envelope, not the rows.
 7. **spark-avro is a jar we ship,** like the Kafka source (ADR 0031): Glue doesn't bundle it.
 
+## The topic's version is not the contract's
+
+`lhs.transactions.v2` is v2 because the envelope changed (JSON to Avro, decision 1). The
+`transactions` contract is also at 2.0, but for another reason: the 2024-07-01 rename (ADR 0036).
+The match is a coincidence, and the two numbers move independently:
+
+- **The topic's number tracks the envelope, plus any change its readers can't absorb.** A new
+  encoding, or a change the registry refuses, means a new topic and a window in which both run.
+- **A contract change the reader absorbs stays on the topic,** even a major one. A rename arrives
+  as `schema_drift`, and the generated schema carries both names, so it adds a field (BACKWARD
+  compatible) instead of replacing one. The contract diff (ADR 0036) still calls it major and
+  asks for its ADR. That ADR also decides whether the topic needs a new number.
+
 ## What the registry protects, and what it doesn't
 
 - **It refuses a retype.** Shown in slice 4: `mcc` from string to long was stored as version 2

@@ -4,10 +4,13 @@
 #
 # The definition is contracts/kafka/lhs.transactions.v2.avsc, generated from platforms.yml by
 # `sim avro-schema` (CI fails if it is out of date). A changed definition is registered as a new
-# schema version on the next apply, and the registry refuses one that isn't BACKWARD compatible
-# with the latest: the apply fails and nothing is registered. Producers never register (no
-# auto-registration): `sim stream` only looks up the id of the version matching its own
-# definition, so it can't publish a schema this file didn't register.
+# schema version on the next apply. One that isn't BACKWARD compatible with the latest is stored
+# with status FAILURE, yet the apply still reports success: the provider (6.73) doesn't check
+# the status, and no data source exposes it (slice 4, ADR 0041). The signs are a plan that keeps
+# showing the change and a producer that refuses to start. Producers never register (no
+# auto-registration): `sim stream` only looks up the id of the AVAILABLE version matching its
+# own definition, so it can't publish a schema this file didn't register, or one the registry
+# refused.
 
 locals {
   schema_registry  = "lhs"
