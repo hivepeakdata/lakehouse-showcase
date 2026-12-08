@@ -85,6 +85,7 @@ def test_gold_pii_is_where_d4_says() -> None:
         "dim_user.last_name": "direct",
         "dim_user.email": "direct",
         "dim_account.legal_name": "quasi",
+        "dim_account.tax_id": "sensitive",
         "dim_card.last_four": "quasi",
     }
 

@@ -14,7 +14,7 @@ models:
     contract:
       enforced: true
     meta:
-      contract_version: '1.0'
+      contract_version: '1.1'  # 1.1: tax_id added, masked (ADR 0038)
   data_tests:
   - contract_types_exact
   columns:
@@ -40,6 +40,13 @@ models:
     config:
       meta:
         pii: quasi
+  - name: tax_id
+    description: The entity's EIN, masked to its last four digits (**-***6789; ADR 0038). The raw
+      value is in lhs_gold_pii.dim_business_entity_pii.
+    data_type: varchar
+    config:
+      meta:
+        pii: sensitive
   - name: industry_naics
     data_type: varchar
   - name: state
@@ -57,7 +64,7 @@ models:
     contract:
       enforced: true
     meta:
-      contract_version: '1.0'
+      contract_version: '2.0'  # 2.0: names and email masked, same types (ADR 0040)
   data_tests:
   - contract_types_exact
   columns:
@@ -65,16 +72,22 @@ models:
     data_type: varchar
     data_tests: [unique, not_null]
   - name: first_name
+    description: The first name's initial and a dot (J.; ADR 0038). The raw value is in
+      lhs_gold_pii.dim_user_pii.
     data_type: varchar
     config:
       meta:
         pii: direct
   - name: last_name
+    description: The last name's initial and a dot (D.; ADR 0038). The raw value is in
+      lhs_gold_pii.dim_user_pii.
     data_type: varchar
     config:
       meta:
         pii: direct
   - name: email
+    description: First letter, *** and the domain (j***@acme.com; ADR 0038). The domain is the
+      account's. The raw value is in lhs_gold_pii.dim_user_pii.
     data_type: varchar
     config:
       meta:

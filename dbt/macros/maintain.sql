@@ -32,14 +32,15 @@
     {{ return(props) }}
 {%- endmacro %}
 
-{#- The silver and gold tables of the target: models materialized as tables or incrementally
-    (staging views have no files), each with whether it is a versions (incremental) table. -#}
+{#- The silver and gold tables of the target (gold_pii included, ADR 0038): models materialized
+    as tables or incrementally (staging views have no files), each with whether it is a versions
+    (incremental) table. -#}
 {% macro maintained_tables(only=none) -%}
     {%- set found = [] -%}
     {%- for node in graph.nodes.values() | sort(attribute='name') -%}
         {%- set layer = node.fqn[1] if node.fqn | length > 2 else none -%}
         {%- if node.resource_type == 'model'
-              and layer in ('silver', 'gold')
+              and layer in ('silver', 'gold', 'gold_pii')
               and node.config.materialized in ('table', 'incremental')
               and (only is none or node.name in only) -%}
             {%- do found.append({

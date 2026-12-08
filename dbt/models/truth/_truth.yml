@@ -64,6 +64,18 @@ models:
         current: true
         landed: ref('transactions_versions')
         window_days: 5
+  - gold_pii_matches_truth:
+      name: truth_business_entities_gold_pii
+      arguments:
+        pii: ref('dim_business_entity_pii')
+        pii_key: business_entity_key
+        masked: ref('dim_account')
+        masked_key: business_entity_id
+        key: id
+        columns: [tax_id]
+        versioned: false
+        landed: ref('transactions_versions')
+        window_days: 5
 - name: truth_accounts
   description: Truth accounts up to the last landing day, copied once per reconcile
   data_tests:
@@ -112,6 +124,20 @@ models:
         column: email
         kind: 'null'
         max_share: 0.001
+  - gold_pii_matches_truth:
+      name: truth_users_gold_pii
+      arguments:
+        pii: ref('dim_user_pii')
+        pii_key: user_key
+        masked: ref('dim_user')
+        masked_key: user_key
+        key: id
+        columns: [first_name, last_name, email]
+        versioned: true
+        landed: ref('transactions_versions')
+        window_days: 5
+        allowed:
+          email: ['null']
 - name: truth_account_user_memberships
   description: Truth account_user_memberships up to the last landing day, copied once per reconcile
   data_tests:

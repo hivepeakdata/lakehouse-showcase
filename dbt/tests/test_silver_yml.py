@@ -97,7 +97,8 @@ def test_every_silver_table_is_reconciled() -> None:
     silver = set()
     for model in truth["models"]:
         for args in _by_name(model["data_tests"]).values():
-            silver.add(args["silver"])
+            if "silver" in args:  # gold_pii_matches_truth checks gold (test_gold_pii.py)
+                silver.add(args["silver"])
     files = {p.stem for p in (ROOT / "models" / "silver").glob("*.sql")}
     assert silver == {f"ref('{f}')" for f in files}
 

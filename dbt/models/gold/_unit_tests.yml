@@ -1,0 +1,37 @@
+version: 2
+
+# Gold's masking rules (ADR 0038, macro pii_mask): fixtures in, the masked columns out. They run
+# in Athena like every dbt unit test. Only the columns listed under `expect` are compared.
+unit_tests:
+  - name: dim_user_masks_names_and_email
+    description: >
+      Names become an initial and a dot, an email its first letter, *** and the domain; a null
+      email stays null. The unknown member keeps its labels.
+    model: dim_user
+    given:
+      - input: ref('users')
+        rows:
+          - {id: u1, first_name: Jane, last_name: Doe, email: jane.doe@acme.com}
+          - {id: u2, first_name: Li, last_name: Wu, email: null}
+    expect:
+      rows:
+        - {user_key: u1, first_name: J., last_name: D., email: j***@acme.com, is_unknown_member: false}
+        - {user_key: u2, first_name: L., last_name: W., email: null, is_unknown_member: false}
+        - {user_key: 00000000-0000-0000-0000-000000000000, first_name: Unknown, last_name: Unknown, email: null, is_unknown_member: true}
+
+  - name: dim_account_masks_tax_id
+    description: The EIN keeps only its last four digits; an account without an entity has none.
+    model: dim_account
+    given:
+      - input: ref('accounts')
+        rows:
+          - {id: a1, business_entity_id: e1}
+          - {id: a2, business_entity_id: e9}
+      - input: ref('business_entities')
+        rows:
+          - {id: e1, legal_name: Harper Logistics LLC, tax_id: 12-3456789}
+    expect:
+      rows:
+        - {account_key: a1, legal_name: Harper Logistics LLC, tax_id: "**-***6789"}
+        - {account_key: a2, legal_name: null, tax_id: null}
+        - {account_key: 00000000-0000-0000-0000-000000000000, legal_name: null, tax_id: null}

@@ -4,7 +4,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: lhs-gold-dim_user
 name: dim_user
-version: '1.0'
+version: '2.0'
 status: active
 domain: expense-management
 description:
@@ -46,6 +46,7 @@ schema:
     physicalName: first_name
     logicalType: string
     physicalType: varchar
+    description: The first name's initial and a dot (J.; ADR 0038). The raw value is in lhs_gold_pii.dim_user_pii.
     classification: direct
     tags:
     - pii
@@ -53,6 +54,7 @@ schema:
     physicalName: last_name
     logicalType: string
     physicalType: varchar
+    description: The last name's initial and a dot (D.; ADR 0038). The raw value is in lhs_gold_pii.dim_user_pii.
     classification: direct
     tags:
     - pii
@@ -60,6 +62,8 @@ schema:
     physicalName: email
     logicalType: string
     physicalType: varchar
+    description: First letter, *** and the domain (j***@acme.com; ADR 0038). The domain is the account's.
+      The raw value is in lhs_gold_pii.dim_user_pii.
     classification: direct
     tags:
     - pii

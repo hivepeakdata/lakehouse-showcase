@@ -4,7 +4,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: lhs-gold-dim_account
 name: dim_account
-version: '1.0'
+version: '1.1'
 status: active
 domain: expense-management
 description:
@@ -75,6 +75,15 @@ schema:
     logicalType: string
     physicalType: varchar
     classification: quasi
+    tags:
+    - pii
+  - name: tax_id
+    physicalName: tax_id
+    logicalType: string
+    physicalType: varchar
+    description: The entity's EIN, masked to its last four digits (**-***6789; ADR 0038). The raw value
+      is in lhs_gold_pii.dim_business_entity_pii.
+    classification: sensitive
     tags:
     - pii
   - name: industry_naics

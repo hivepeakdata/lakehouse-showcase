@@ -23,6 +23,13 @@ models:
     gold:
       +schema: lhs_gold
       +materialized: table   # rebuilt each run (D8)
+    # The raw values of gold's masked columns (ADR 0038), generated from the spec by
+    # scripts/gen_gold_pii.py: lookups keyed like gold, readable only by lhs-dbt, lhs-reconcile,
+    # lhs-pii-reader and lhs-finance. The prefix is registered with Lake Formation in hybrid mode
+    # (ADR 0039); each model tags its columns from the spec's pii classes after every build.
+    gold_pii:
+      +schema: lhs_gold_pii
+      +materialized: table
     # One copy of each truth table per reconcile (ADR 0024), read by the truth tests; enabled only
     # under reconcile targets. Hive parquet: a scratch copy rebuilt every run needs no Iceberg
     # history. lhs-reconcile's workgroup enforces its result location, so Athena writes a Hive CTAS
@@ -44,6 +51,14 @@ models:
 vars:
   max_delay_days: 5
   max_settle_days: 3
+  # How gold masks each column the spec classes direct or sensitive (ADR 0038; quasi columns stay
+  # as they are). The pii_mask macro implements each rule; pytest requires exactly the spec's
+  # direct and sensitive columns here.
+  pii_masks:
+    first_name: initial    # J.
+    last_name: initial
+    email: email           # j***@acme.com: the domain is the account's, kept for analysis
+    tax_id: last_four      # **-***6789
 
 # Truth (D7, ADR 0017): the sources and the reconciliation tests on them exist only under the
 # reconcile targets, so the pipeline's graph never contains a node that reads truth, whatever

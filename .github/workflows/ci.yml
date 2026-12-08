@@ -81,12 +81,14 @@ jobs:
       - if: matrix.project == 'simulator'
         run: uv run sim validate
 
-      # dbt: silver's and truth's tests (and silver's pii meta) are generated from platforms.yml
-      # (silver-gold D5), gold's ODCS files from _gold.yml (ADR 0037); a stale generated file
-      # fails the build. `git status` also catches a generated file that was never committed.
+      # dbt: silver's and truth's tests (and silver's pii meta) and lhs_gold_pii's models are
+      # generated from platforms.yml (silver-gold D5, ADR 0038), gold's ODCS files from _gold.yml
+      # (ADR 0037); a stale generated file fails the build. `git status` also catches a generated
+      # file that was never committed.
       - if: matrix.project == 'dbt'
         run: |
           uv run python scripts/gen_silver_yml.py
+          uv run python scripts/gen_gold_pii.py
           uv run python scripts/gen_contracts.py
           git diff --exit-code
           test -z "$(git status --porcelain)" || { git status --porcelain; exit 1; }

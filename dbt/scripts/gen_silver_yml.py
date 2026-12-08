@@ -1,7 +1,7 @@
 """Generate silver's tests from platforms.yml: models/silver/_silver.yml (keys, accepted values,
 residual thresholds), models/truth/_truth.yml (the truth sources, and the reconciliation tests
-on each truth table's per-reconcile copy, D7) and the copies' models, models/truth/truth_<t>.sql
-(ADR 0024).
+on each truth table's per-reconcile copy, D7, including gold's raw and masked personal data,
+ADR 0038) and the copies' models, models/truth/truth_<t>.sql (ADR 0024).
 
 The spec is the contract (D5): keys, accepted values, residual classes and thresholds are
 generated, never hand-copied. Whole files are generated because dbt allows one properties entry
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from gen_gold_pii import pii_tables
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT.parent / "simulator" / "config" / "platforms.yml"
@@ -179,7 +180,12 @@ def _residual_classes(spec: dict) -> dict[str, dict[str, dict[str, float | None]
     return out
 
 
-def _truth_table(table: dict[str, Any], classes: dict[str, dict], window_days: int) -> dict:
+def _truth_table(
+    table: dict[str, Any],
+    classes: dict[str, dict],
+    window_days: int,
+    pii: dict[str, Any] | None = None,
+) -> dict:
     name = table["name"]
     pk = next(c["name"] for c in table["columns"] if c.get("primary_key"))
     changing = any(c["name"] == "updated_at" for c in table["columns"])
@@ -219,6 +225,26 @@ def _truth_table(table: dict[str, Any], classes: dict[str, dict], window_days: i
                         max_share=max_share,
                     )
                 )
+    if pii is not None:
+        # Gold's two copies of the restricted columns, raw and masked (ADR 0038).
+        cols = [c["name"] for c in pii["columns"]]
+        pii_allowed = {c: allowed[c] for c in cols if c in allowed}
+        tests.append(
+            _arg(
+                "gold_pii_matches_truth",
+                name=f"truth_{name}_gold_pii",
+                pii=f"ref('{pii['model']}')",
+                pii_key=pii["key"],
+                masked=f"ref('{pii['masked']}')",
+                masked_key=pii["masked_key"],
+                key=pk,
+                columns=cols,
+                versioned=changing,
+                landed="ref('transactions_versions')",
+                window_days=window_days,
+                **({"allowed": pii_allowed} if pii_allowed else {}),
+            )
+        )
     return {
         "name": f"truth_{name}",
         "description": f"Truth {name} up to the last landing day, copied once per reconcile",
@@ -255,7 +281,10 @@ def render_truth(spec_path: Path = SPEC) -> str:
         "schema": "lhs_truth",
         "tables": [{"name": t["name"]} for t in tables],
     }
-    models = [_truth_table(t, classes.get(t["name"], {}), window_days) for t in tables]
+    pii = {t["table"]: t for t in pii_tables(spec_path)}
+    models = [
+        _truth_table(t, classes.get(t["name"], {}), window_days, pii.get(t["name"])) for t in tables
+    ]
     body = yaml.dump(
         {"version": 2, "sources": [source], "models": models},
         Dumper=_Dumper,
