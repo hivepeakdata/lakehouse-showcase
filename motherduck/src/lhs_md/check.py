@@ -18,7 +18,7 @@ from lhs_md.pii import denied_silver_tables
 
 ATHENA_PROFILE = "lhs-dbt"
 ATHENA_WORKGROUP = "lhs-dbt"
-NEGATIVE_TABLE = ("lhs_silver", "transactions_versions")  # merged daily, so it has a parent
+NEGATIVE_TABLE = ("lhs_silver", "transactions_versions")  # merged daily: older snapshots
 
 Columns = dict[tuple[str, str], list[tuple[str, str]]]  # (schema, table) -> [(column, family)]
 Result = tuple[int, int, float]  # rows, checksum, seconds
@@ -144,11 +144,12 @@ def check(
         )
 
     # Negative proof: the same check must be able to fail. DuckDB reads the negative table at
-    # its parent snapshot; Athena's result at the current one must differ.
+    # its newest older snapshot with other data (not a compaction's parent); Athena's result
+    # at the current one must differ.
     t = next(t for t in tables if (t.schema, t.name) == NEGATIVE_TABLE)
-    parent = fp.parent_snapshot(md_session, t)
+    parent = fp.older_snapshot(fp.table_metadata(md_session, t), t.snapshot)
     if parent is None:
-        print(f"negative: {t.schema}.{t.name} has no parent snapshot; skipped")
+        print(f"negative: {t.schema}.{t.name} has no older snapshot with other data; skipped")
     else:
         older = fp.Table(t.schema, t.name, parent)
         for name, con in cons.items():
@@ -156,7 +157,7 @@ def check(
             differs = (rows, checksum) != results["athena"][t][:2]
             ok &= differs
             print(
-                f"negative ({name}): {t.schema}.{t.name} at parent snapshot {parent}: "
+                f"negative ({name}): {t.schema}.{t.name} at older snapshot {parent}: "
                 f"rows={rows} checksum={checksum}: {'differs, as it must' if differs else 'SAME'}"
             )
     print("check passed" if ok else "check FAILED")

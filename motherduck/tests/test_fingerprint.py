@@ -100,3 +100,33 @@ def test_both_read_the_pinned_snapshot_and_quote_columns():
         'FROM lhs."lhs_gold"."dim_user" AT (VERSION => 123)'
     )
     assert '"we""ird"' in fp.athena_sql(t, cols) and '"we""ird"' in fp.duckdb_sql(t, cols, "lhs")
+
+
+def _meta(*snaps: tuple[int, int | None, str, int]) -> dict:
+    return {
+        "snapshots": [
+            {
+                "snapshot-id": sid,
+                **({"parent-snapshot-id": parent} if parent is not None else {}),
+                "summary": {"operation": op, "total-records": str(rows)},
+            }
+            for sid, parent, op, rows in snaps
+        ]
+    }
+
+
+def test_older_snapshot_skips_a_compaction_to_the_last_data_change():
+    meta = _meta((1, None, "append", 100), (2, 1, "overwrite", 120), (3, 2, "replace", 120))
+    assert fp.older_snapshot(meta, 3) == 1
+
+
+def test_older_snapshot_is_the_parent_after_a_merge():
+    meta = _meta((1, None, "append", 100), (2, 1, "overwrite", 120))
+    assert fp.older_snapshot(meta, 2) == 1
+
+
+def test_older_snapshot_is_none_without_older_data():
+    assert fp.older_snapshot(_meta((1, None, "append", 100)), 1) is None
+    # an expired ancestor (VACUUM) ends the walk
+    assert fp.older_snapshot(_meta((2, 1, "replace", 100)), 2) is None
+    assert fp.older_snapshot(_meta((1, None, "append", 100)), 9) is None

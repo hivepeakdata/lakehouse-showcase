@@ -171,12 +171,24 @@ def current_snapshots(
     return sorted(tables, key=lambda t: (t.schema, t.name))
 
 
-def parent_snapshot(session, table: Table) -> int | None:
-    """The snapshot before `table.snapshot` (for the negative check)."""
+def older_snapshot(meta: dict, snapshot: int) -> int | None:
+    """The newest ancestor of `snapshot` with another row count, from a table's metadata (for
+    the negative check). The parent alone isn't enough: a maintenance `replace` (compaction)
+    or a merge that changed nothing has a parent holding the same data. None if the history
+    has no such snapshot (a table just rebuilt, or expired by VACUUM)."""
+    snaps = {s["snapshot-id"]: s for s in meta["snapshots"]}
+    if snapshot not in snaps:
+        return None
+    rows = snaps[snapshot]["summary"].get("total-records")
+    parent = snaps[snapshot].get("parent-snapshot-id")
+    while parent in snaps:
+        if snaps[parent]["summary"].get("total-records") != rows:
+            return parent
+        parent = snaps[parent].get("parent-snapshot-id")
+    return None
+
+
+def table_metadata(session, table: Table) -> dict:
     t = session.client("glue").get_table(DatabaseName=table.schema, Name=table.name)["Table"]
     bucket, key = t["Parameters"]["metadata_location"].removeprefix("s3://").split("/", 1)
-    meta = json.loads(session.client("s3").get_object(Bucket=bucket, Key=key)["Body"].read())
-    for snap in meta["snapshots"]:
-        if snap["snapshot-id"] == table.snapshot:
-            return snap.get("parent-snapshot-id")
-    return None
+    return json.loads(session.client("s3").get_object(Bucket=bucket, Key=key)["Body"].read())

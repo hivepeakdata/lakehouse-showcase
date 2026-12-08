@@ -737,10 +737,13 @@ All on 2026-12-07/08 (UTC), on prod data at scale 0.1 up to the `done/2026-12-06
   select from Free, Lite, or Business plans"). The same reads ran in plain DuckDB under the
   same role through the same Glue REST catalog; MotherDuck adds only where the query runs.
   Once a plan is chosen, `md pii` without `--no-motherduck` covers it.
-- **Known gap, unchanged by this slice:** `md check`'s negative self-test reads the previous
-  snapshot of `transactions_versions`. Before the destroy, the current snapshot was a
-  maintenance `replace`, whose parent holds the same data, so the self-test said SAME. After
-  the rebuild there was no parent and it was skipped. The check itself passed both times.
+- **The negative self-test, fixed after the gate:** `md check` read `transactions_versions`
+  at its parent snapshot. Before the destroy the current snapshot was a maintenance `replace`,
+  whose parent holds the same data, so the self-test said SAME. After the rebuild there was no
+  parent and it was skipped. It now reads the newest ancestor with another row count
+  (`fingerprint.older_snapshot`, unit-tested). After the first scheduled day it read
+  1,699,426 rows against Athena's 1,701,084 at the current snapshot: "differs, as it must".
+  The check itself passed every time.
 
 ## ADRs
 
