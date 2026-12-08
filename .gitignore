@@ -26,6 +26,8 @@ truth/
 # dbt
 target/
 dbt_packages/
+# dbt docs site, built in CI (phase 4 slice 1)
+docs-site/
 logs/
 .user.yml
 

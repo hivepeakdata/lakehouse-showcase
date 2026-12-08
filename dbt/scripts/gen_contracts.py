@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from gen_gold_docs import blocks, resolve
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLD_YML = ROOT / "models" / "gold" / "_gold.yml"
@@ -120,7 +121,7 @@ def _property(col: dict[str, Any], keys: list[str]) -> dict[str, Any]:
         "physicalType": col["data_type"],
     }
     if col.get("description"):
-        prop["description"] = col["description"]
+        prop["description"] = col["description"]  # doc() references resolved by render()
     if col["name"] in keys:
         prop["primaryKey"] = True
         prop["primaryKeyPosition"] = keys.index(col["name"]) + 1
@@ -189,8 +190,15 @@ def render_model(model: dict[str, Any]) -> str:
 
 
 def render(gold_yml: Path = GOLD_YML) -> dict[str, str]:
-    """File name -> contents, one per gold model with an enforced contract."""
+    """File name -> contents, one per gold model with an enforced contract. Descriptions are
+    written as dbt renders them: a doc() reference becomes the spec's text (gen_gold_docs)."""
     models = yaml.safe_load(gold_yml.read_text())["models"]
+    docs = blocks()
+    for m in models:
+        m["description"] = resolve(m.get("description"), docs)
+        for c in m["columns"]:
+            if c.get("description"):
+                c["description"] = resolve(c["description"], docs)
     return {
         f"{m['name']}.odcs.yaml": render_model(m)
         for m in models

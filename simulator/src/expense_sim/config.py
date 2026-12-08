@@ -123,6 +123,9 @@ class Column(_Strict):
     values: list[str] | None = None
     format: str | None = None
     pii: PiiClass | None = None
+    # For readers: what a value means. Generated into gold's column descriptions and Glue
+    # comments (dbt/scripts/gen_gold_docs.py, ADR 0042); the simulator ignores it.
+    description: str | None = None
     notes: str | None = None
 
     @field_validator("data_type")

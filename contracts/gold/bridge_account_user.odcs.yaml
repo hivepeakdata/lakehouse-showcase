@@ -38,6 +38,7 @@ schema:
     physicalName: membership_key
     logicalType: string
     physicalType: varchar
+    description: 'The membership''s id (account_user_memberships.id): one user in one account.'
     primaryKey: true
     primaryKeyPosition: 1
     required: true
@@ -46,28 +47,35 @@ schema:
     physicalName: account_key
     logicalType: string
     physicalType: varchar
+    description: The account (dim_account.account_key).
     required: true
   - name: user_key
     physicalName: user_key
     logicalType: string
     physicalType: varchar
+    description: The member (dim_user.user_key).
     required: true
   - name: role
     physicalName: role
     logicalType: string
     physicalType: varchar
+    description: 'The member''s role in the account. An account''s first user is always its admin. Values:
+      admin, cardholder, bookkeeper.'
   - name: created_at
     physicalName: created_at
     logicalType: timestamp
     physicalType: timestamp(6)
+    description: When the user joined the account (UTC).
   - name: removed_at
     physicalName: removed_at
     logicalType: timestamp
     physicalType: timestamp(6)
+    description: When the user was removed from the account (UTC); null while still a member.
   - name: is_active
     physicalName: is_active
     logicalType: boolean
     physicalType: boolean
+    description: True while the membership stands (removed_at is null).
   customProperties:
   - property: tableFormat
     value: iceberg

@@ -38,6 +38,8 @@ schema:
     physicalName: card_key
     logicalType: string
     physicalType: varchar
+    description: The card's id (cards.id). A reissued card is a new card with a new key. The unknown member's
+      key is the nil UUID 00000000-0000-0000-0000-000000000000.
     primaryKey: true
     primaryKeyPosition: 1
     required: true
@@ -46,30 +48,41 @@ schema:
     physicalName: account_key
     logicalType: string
     physicalType: varchar
+    description: The card's account (dim_account.account_key).
   - name: budget_key
     physicalName: budget_key
     logicalType: string
     physicalType: varchar
+    description: The budget the card spends against (dim_budget.budget_key). Every authorization is checked
+      against this budget's amount for the period (ADR 0005).
   - name: cardholder_user_key
     physicalName: cardholder_user_key
     logicalType: string
     physicalType: varchar
+    description: The user who holds the card (dim_user.user_key).
   - name: card_type
     physicalName: card_type
     logicalType: string
     physicalType: varchar
+    description: 'Whether the card is virtual or physical. A card reissued on expiry keeps the type of
+      the card it replaces. Values: virtual, physical.'
   - name: card_status
     physicalName: card_status
     logicalType: string
     physicalType: varchar
+    description: 'The card''s current status. A card is canceled by its own lifecycle, at expiry, or when
+      its account closes, its cardholder leaves or its budget is archived. Values: active, frozen, canceled.'
   - name: spend_limit
     physicalName: spend_limit
     logicalType: number
     physicalType: decimal(18,2)
+    description: The card's own limit per period of its budget, in USD; null means only the budget limits
+      it. Never above the budget's amount.
   - name: last_four
     physicalName: last_four
     logicalType: string
     physicalType: varchar
+    description: The last four digits of the card number.
     classification: quasi
     tags:
     - pii
@@ -77,18 +90,23 @@ schema:
     physicalName: expiration_date
     logicalType: date
     physicalType: date
+    description: 'The card''s expiry date: the last day of its expiry month.'
   - name: created_at
     physicalName: created_at
     logicalType: timestamp
     physicalType: timestamp(6)
+    description: When the card was issued (UTC).
   - name: canceled_at
     physicalName: canceled_at
     logicalType: timestamp
     physicalType: timestamp(6)
+    description: When the card was canceled (UTC); null unless status is canceled.
   - name: is_unknown_member
     physicalName: is_unknown_member
     logicalType: boolean
     physicalType: boolean
+    description: True only on the unknown-member row, which facts point to where their parent hasn't landed
+      yet or the id arrived null (ADR 0020). Filter it out to count real cards.
     required: true
   customProperties:
   - property: tableFormat

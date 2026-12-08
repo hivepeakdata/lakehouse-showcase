@@ -38,6 +38,7 @@ schema:
     physicalName: account_key
     logicalType: string
     physicalType: varchar
+    description: The account (dim_account.account_key).
     primaryKey: true
     primaryKeyPosition: 1
     required: true
@@ -45,6 +46,7 @@ schema:
     physicalName: month
     logicalType: date
     physicalType: date
+    description: First day of the calendar month (UTC) of the transaction date.
     primaryKey: true
     primaryKeyPosition: 2
     required: true
@@ -52,6 +54,7 @@ schema:
     physicalName: merchant_category
     logicalType: string
     physicalType: varchar
+    description: The merchant's category (dim_merchant); 'unknown' for transactions with the unknown merchant.
     primaryKey: true
     primaryKeyPosition: 3
     required: true
@@ -59,22 +62,30 @@ schema:
     physicalName: purchase_count
     logicalType: integer
     physicalType: bigint
+    description: Purchases in the account, month and category, canceled ones included.
   - name: canceled_count
     physicalName: canceled_count
     logicalType: integer
     physicalType: bigint
+    description: Purchases in the account, month and category that were canceled.
   - name: approved_spend
     physicalName: approved_spend
     logicalType: number
     physicalType: decimal(38,2)
+    description: Sum of purchases not canceled (pending or cleared) in the account, month and category.
+      Refunds are not netted.
   - name: refunded_amount
     physicalName: refunded_amount
     logicalType: number
     physicalType: decimal(38,2)
+    description: Sum of refunds not canceled in the account, month and category, as a positive amount
+      (by the refund's own date).
   - name: account_approved_spend
     physicalName: account_approved_spend
     logicalType: number
     physicalType: decimal(38,2)
+    description: 'approved_spend over every category of the account and month, repeated on each category
+      row: take it once per account and month, never sum it across rows.'
   - name: credit_limit
     physicalName: credit_limit
     logicalType: number
@@ -84,6 +95,8 @@ schema:
     physicalName: credit_utilization
     logicalType: number
     physicalType: double
+    description: account_approved_spend divided by credit_limit (1.0 = at the limit); null where credit_limit
+      is null (the unknown member).
   customProperties:
   - property: tableFormat
     value: iceberg

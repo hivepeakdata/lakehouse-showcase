@@ -85,18 +85,41 @@ jobs:
           uv run sim avro-schema --check
 
       # dbt: silver's and truth's tests (and silver's pii meta) and lhs_gold_pii's models are
-      # generated from platforms.yml (silver-gold D5, ADR 0038), gold's ODCS files from _gold.yml
-      # (ADR 0037); a stale generated file fails the build. `git status` also catches a generated
+      # generated from platforms.yml (silver-gold D5, ADR 0038), gold's spec-sourced descriptions
+      # too (ADR 0042), gold's ODCS files from _gold.yml (ADR 0037); a stale generated file fails the build. `git status` also catches a generated
       # file that was never committed.
       - if: matrix.project == 'dbt'
         run: |
           uv run python scripts/gen_silver_yml.py
           uv run python scripts/gen_gold_pii.py
+          uv run python scripts/gen_gold_docs.py
           uv run python scripts/gen_contracts.py
           git diff --exit-code
           test -z "$(git status --porcelain)" || { git status --porcelain; exit 1; }
 
       - run: uv run pytest ${{ matrix.pytest_args }}
+
+      # dbt: the docs site, gold's readable catalog (phase 4 D1), built without credentials.
+      # `dbt parse` and `--no-compile` need no connection; `--empty-catalog` skips the warehouse
+      # query that would fill types and row counts, so the site shows the declared types from
+      # the YAML, the descriptions and the lineage. The account id only fills profile strings.
+      - if: matrix.project == 'dbt'
+        env:
+          LHS_ACCOUNT_ID: "000000000000"
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+        run: |
+          uv run dbt parse --profiles-dir . --target-path docs-site
+          uv run dbt docs generate --no-compile --empty-catalog --profiles-dir . --target-path docs-site
+      - if: matrix.project == 'dbt'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dbt-docs
+          path: |
+            dbt/docs-site/index.html
+            dbt/docs-site/manifest.json
+            dbt/docs-site/catalog.json
+          if-no-files-found: error
+          retention-days: 30
 
   # The contract diff (ADR 0036): platforms.yml's tables and gold's enforced contracts at HEAD
   # against the base, every change classified, and a failure where the version didn't move as

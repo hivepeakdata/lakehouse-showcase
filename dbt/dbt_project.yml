@@ -23,6 +23,12 @@ models:
     gold:
       +schema: lhs_gold
       +materialized: table   # rebuilt each run (D8)
+      # Descriptions to Glue as table and column comments (phase 4 D1, ADR 0042): dbt-athena
+      # updates the Glue table after each build. Readers of the Glue API see them; Athena and the
+      # Iceberg REST catalog read the Iceberg schema instead, which this doesn't touch.
+      +persist_docs:
+        relation: true
+        columns: true
     # The raw values of gold's masked columns (ADR 0038), generated from the spec by
     # scripts/gen_gold_pii.py: lookups keyed like gold, readable only by lhs-dbt, lhs-reconcile,
     # lhs-pii-reader and lhs-finance. The prefix is registered with Lake Formation in hybrid mode

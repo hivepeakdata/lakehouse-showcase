@@ -19,23 +19,36 @@ models:
   - contract_types_exact
   columns:
   - name: account_key
+    description: >-
+      The account's id (accounts.id); facts and marts join on it. The unknown member's key is the
+      nil UUID 00000000-0000-0000-0000-000000000000.
     data_type: varchar
     data_tests: [unique, not_null]
   - name: account_name
+    description: '{{ doc("spec__accounts__name") }}'
     data_type: varchar
   - name: account_status
+    description: '{{ doc("spec__accounts__status") }}'
     data_type: varchar
   - name: created_at
+    description: '{{ doc("spec__accounts__created_at") }}'
     data_type: timestamp(6)
   - name: status_changed_at
+    description: '{{ doc("spec__accounts__status_changed_at") }}'
     data_type: timestamp(6)
   - name: closed_at
+    description: '{{ doc("spec__accounts__closed_at") }}'
     data_type: timestamp(6)
   - name: credit_limit
+    description: '{{ doc("spec__accounts__credit_limit") }}'
     data_type: decimal(18,2)
   - name: business_entity_id
+    description: >-
+      The legal entity the account belongs to (business_entities.id); an entity can have more than
+      one account.
     data_type: varchar
   - name: legal_name
+    description: '{{ doc("spec__business_entities__legal_name") }}'
     data_type: varchar
     config:
       meta:
@@ -48,14 +61,21 @@ models:
       meta:
         pii: sensitive
   - name: industry_naics
+    description: '{{ doc("spec__business_entities__industry_naics") }}'
     data_type: varchar
   - name: state
+    description: '{{ doc("spec__business_entities__state") }}'
     data_type: varchar
   - name: employee_count_band
+    description: '{{ doc("spec__business_entities__employee_count_band") }}'
     data_type: varchar
   - name: formed_date
+    description: '{{ doc("spec__business_entities__formed_date") }}'
     data_type: date
   - name: is_unknown_member
+    description: >-
+      True only on the unknown-member row, which facts point to where their parent hasn't landed yet
+      or the id arrived null (ADR 0020). Filter it out to count real accounts.
     data_type: boolean
     data_tests: [not_null]
 - name: dim_user
@@ -69,6 +89,10 @@ models:
   - contract_types_exact
   columns:
   - name: user_key
+    description: >-
+      The user's id (users.id). A user can belong to several accounts: join through
+      bridge_account_user. The unknown member's key is the nil UUID
+      00000000-0000-0000-0000-000000000000.
     data_type: varchar
     data_tests: [unique, not_null]
   - name: first_name
@@ -93,10 +117,15 @@ models:
       meta:
         pii: direct
   - name: is_active
+    description: '{{ doc("spec__users__is_active") }}'
     data_type: boolean
   - name: created_at
+    description: '{{ doc("spec__users__created_at") }}'
     data_type: timestamp(6)
   - name: is_unknown_member
+    description: >-
+      True only on the unknown-member row, which facts point to where their parent hasn't landed yet
+      or the id arrived null (ADR 0020). Filter it out to count real users.
     data_type: boolean
     data_tests: [not_null]
 - name: dim_card
@@ -110,32 +139,50 @@ models:
   - contract_types_exact
   columns:
   - name: card_key
+    description: >-
+      The card's id (cards.id). A reissued card is a new card with a new key. The unknown member's
+      key is the nil UUID 00000000-0000-0000-0000-000000000000.
     data_type: varchar
     data_tests: [unique, not_null]
   - name: account_key
+    description: The card's account (dim_account.account_key).
     data_type: varchar
   - name: budget_key
+    description: >-
+      The budget the card spends against (dim_budget.budget_key). Every authorization is checked
+      against this budget's amount for the period (ADR 0005).
     data_type: varchar
   - name: cardholder_user_key
+    description: The user who holds the card (dim_user.user_key).
     data_type: varchar
   - name: card_type
+    description: '{{ doc("spec__cards__type") }}'
     data_type: varchar
   - name: card_status
+    description: '{{ doc("spec__cards__status") }}'
     data_type: varchar
   - name: spend_limit
+    description: '{{ doc("spec__cards__spend_limit") }}'
     data_type: decimal(18,2)
   - name: last_four
+    description: '{{ doc("spec__cards__last_four") }}'
     data_type: varchar
     config:
       meta:
         pii: quasi
   - name: expiration_date
+    description: '{{ doc("spec__cards__expiration_date") }}'
     data_type: date
   - name: created_at
+    description: '{{ doc("spec__cards__created_at") }}'
     data_type: timestamp(6)
   - name: canceled_at
+    description: '{{ doc("spec__cards__canceled_at") }}'
     data_type: timestamp(6)
   - name: is_unknown_member
+    description: >-
+      True only on the unknown-member row, which facts point to where their parent hasn't landed yet
+      or the id arrived null (ADR 0020). Filter it out to count real cards.
     data_type: boolean
     data_tests: [not_null]
 - name: dim_budget
@@ -149,27 +196,44 @@ models:
   - contract_types_exact
   columns:
   - name: budget_key
+    description: >-
+      The budget's id (budgets.id). The unknown member's key is the nil UUID
+      00000000-0000-0000-0000-000000000000.
     data_type: varchar
     data_tests: [unique, not_null]
   - name: account_key
+    description: The budget's account (dim_account.account_key).
     data_type: varchar
   - name: owner_user_key
+    description: >-
+      The user who owns the budget (dim_user.user_key). Not reassigned if the owner later leaves the
+      account.
     data_type: varchar
   - name: budget_name
+    description: '{{ doc("spec__budgets__name") }}'
     data_type: varchar
   - name: period
+    description: '{{ doc("spec__budgets__period") }}'
     data_type: varchar
   - name: amount
+    description: '{{ doc("spec__budgets__amount") }}'
     data_type: decimal(18,2)
   - name: start_date
+    description: '{{ doc("spec__budgets__start_date") }}'
     data_type: date
   - name: end_date
+    description: '{{ doc("spec__budgets__end_date") }}'
     data_type: date
   - name: is_archived
+    description: '{{ doc("spec__budgets__is_archived") }}'
     data_type: boolean
   - name: created_at
+    description: '{{ doc("spec__budgets__created_at") }}'
     data_type: timestamp(6)
   - name: is_unknown_member
+    description: >-
+      True only on the unknown-member row, which facts point to where their parent hasn't landed yet
+      or the id arrived null (ADR 0020). Filter it out to count real budgets.
     data_type: boolean
     data_tests: [not_null]
 - name: dim_merchant
@@ -183,17 +247,27 @@ models:
   - contract_types_exact
   columns:
   - name: merchant_key
+    description: >-
+      The merchant's id (merchants.id). The unknown member's key is the nil UUID
+      00000000-0000-0000-0000-000000000000.
     data_type: varchar
     data_tests: [unique, not_null]
   - name: merchant_name
+    description: '{{ doc("spec__merchants__name") }}'
     data_type: varchar
   - name: merchant_category
+    description: '{{ doc("spec__merchants__category") }}'
     data_type: varchar
   - name: mcc
+    description: '{{ doc("spec__merchants__mcc") }}'
     data_type: varchar
   - name: country
+    description: '{{ doc("spec__merchants__country") }}'
     data_type: varchar
   - name: is_unknown_member
+    description: >-
+      True only on the unknown-member row, which facts point to where their parent hasn't landed yet
+      or the id arrived null (ADR 0020). Filter it out to count real merchants.
     data_type: boolean
     data_tests: [not_null]
 - name: bridge_account_user
@@ -207,21 +281,29 @@ models:
   - contract_types_exact
   columns:
   - name: membership_key
+    description: >-
+      The membership's id (account_user_memberships.id): one user in one account.
     data_type: varchar
     data_tests: [unique, not_null]
   - name: account_key
+    description: The account (dim_account.account_key).
     data_type: varchar
     data_tests: [not_null]
   - name: user_key
+    description: The member (dim_user.user_key).
     data_type: varchar
     data_tests: [not_null]
   - name: role
+    description: '{{ doc("spec__account_user_memberships__role") }}'
     data_type: varchar
   - name: created_at
+    description: '{{ doc("spec__account_user_memberships__created_at") }}'
     data_type: timestamp(6)
   - name: removed_at
+    description: '{{ doc("spec__account_user_memberships__removed_at") }}'
     data_type: timestamp(6)
   - name: is_active
+    description: True while the membership stands (removed_at is null).
     data_type: boolean
 - name: fct_transactions
   description: >-
@@ -239,9 +321,15 @@ models:
         compare: ref('transactions')
   columns:
   - name: transaction_id
+    description: >-
+      The transaction's id (transactions.id). Purchases and refunds are rows of their own; a refund
+      points to its purchase in original_transaction_id.
     data_type: varchar
     data_tests: [unique, not_null]
   - name: account_key
+    description: >-
+      The account charged (dim_account.account_key). Never null: the unknown member where that row
+      hasn't landed yet.
     data_type: varchar
     data_tests:
     - not_null
@@ -256,6 +344,9 @@ models:
           id_column: transaction_id
           date_column: transaction_date
   - name: card_key
+    description: >-
+      The card used (dim_card.card_key). Never null: the unknown member where that row hasn't landed
+      yet.
     data_type: varchar
     data_tests:
     - not_null
@@ -270,6 +361,9 @@ models:
           id_column: transaction_id
           date_column: transaction_date
   - name: budget_key
+    description: >-
+      The budget charged (the card's budget) (dim_budget.budget_key). Never null: the unknown member
+      where that row hasn't landed yet.
     data_type: varchar
     data_tests:
     - not_null
@@ -284,6 +378,9 @@ models:
           id_column: transaction_id
           date_column: transaction_date
   - name: user_key
+    description: >-
+      The cardholder (dim_user.user_key). Never null: the unknown member where that row hasn't
+      landed yet.
     data_type: varchar
     data_tests:
     - not_null
@@ -298,6 +395,9 @@ models:
           id_column: transaction_id
           date_column: transaction_date
   - name: merchant_key
+    description: >-
+      The merchant (dim_merchant.merchant_key). Never null: the unknown member where the merchant
+      hasn't landed or merchant_id arrived null (a source defect kept in silver).
     data_type: varchar
     data_tests:
     - not_null
@@ -312,28 +412,42 @@ models:
           id_column: transaction_id
           date_column: transaction_date
   - name: transaction_date
+    description: '{{ doc("spec__transactions__transaction_date") }}'
     data_type: date
   - name: type
+    description: '{{ doc("spec__transactions__type") }}'
     data_type: varchar
   - name: status
+    description: '{{ doc("spec__transactions__status") }}'
     data_type: varchar
   - name: amount
+    description: '{{ doc("spec__transactions__amount") }}'
     data_type: decimal(18,2)
   - name: currency
+    description: '{{ doc("spec__transactions__currency") }}'
     data_type: varchar
   - name: original_amount
+    description: '{{ doc("spec__transactions__original_amount") }}'
     data_type: decimal(18,2)
   - name: original_currency
+    description: '{{ doc("spec__transactions__original_currency") }}'
     data_type: varchar
   - name: authorized_at
+    description: '{{ doc("spec__transactions__authorized_at") }}'
     data_type: timestamp(6)
   - name: cleared_at
+    description: '{{ doc("spec__transactions__cleared_at") }}'
     data_type: timestamp(6)
   - name: mcc
+    description: '{{ doc("spec__transactions__mcc") }}'
     data_type: varchar
   - name: merchant_name
+    description: >-
+      The merchant's clean name from dim_merchant, not the raw card statement descriptor; 'Unknown'
+      with the unknown member.
     data_type: varchar
   - name: merchant_category
+    description: The merchant's category from dim_merchant; 'unknown' with the unknown member.
     data_type: varchar
   - name: original_transaction_id
     data_type: varchar
@@ -350,6 +464,9 @@ models:
     description: The refund of this purchase, if any (a refund is always in full).
     data_tests: [unique]
   - name: updated_at
+    description: >-
+      When the source last changed the transaction: its creation, or its move from pending to
+      cleared or canceled.
     data_type: timestamp(6)
 - name: mart_budget_period_spend
   description: Spend per budget and budget period against the budget's amount (D8, ADR 0005).
@@ -365,34 +482,55 @@ models:
         columns: [budget_key, period_start]
   columns:
   - name: budget_key
+    description: The budget (dim_budget.budget_key).
     data_type: varchar
   - name: account_key
+    description: The budget's account (dim_account.account_key).
     data_type: varchar
   - name: budget_name
+    description: '{{ doc("spec__budgets__name") }}'
     data_type: varchar
   - name: period
+    description: '{{ doc("spec__budgets__period") }}'
     data_type: varchar
   - name: period_start
+    description: >-
+      First day of the budget period holding the transaction date: its calendar month, quarter or
+      year (UTC), or start_date for a one_time budget.
     data_type: date
   - name: period_end
+    description: Last day of the budget period, inclusive (end_date for a one_time budget).
     data_type: date
   - name: budget_amount
+    description: '{{ doc("spec__budgets__amount") }}'
     data_type: decimal(18,2)
   - name: purchase_count
+    description: Purchases in the period, canceled ones included.
     data_type: bigint
   - name: canceled_count
+    description: Purchases in the period that were canceled.
     data_type: bigint
   - name: approved_spend
+    description: >-
+      Sum of purchases not canceled (pending or cleared) in the period, by transaction date: what
+      counts against the budget's amount (ADR 0005). Refunds are not netted.
     data_type: decimal(38,2)
   - name: cleared_spend
+    description: Sum of cleared purchases in the period.
     data_type: decimal(38,2)
   - name: pending_spend
+    description: Sum of purchases still pending in the period.
     data_type: decimal(38,2)
   - name: canceled_amount
+    description: Sum of canceled purchases in the period (not spend).
     data_type: decimal(38,2)
   - name: refunded_amount
+    description: >-
+      Sum of refunds not canceled in the period, as a positive amount. Refunds don't restore a
+      budget, so approved_spend doesn't net them.
     data_type: decimal(38,2)
   - name: remaining_amount
+    description: budget_amount minus approved_spend.
     data_type: decimal(38,2)
 - name: mart_account_monthly_spend
   description: Spend per account, month and merchant category against the credit limit at month end (D8).
@@ -408,20 +546,35 @@ models:
         columns: [account_key, month, merchant_category]
   columns:
   - name: account_key
+    description: The account (dim_account.account_key).
     data_type: varchar
   - name: month
+    description: First day of the calendar month (UTC) of the transaction date.
     data_type: date
   - name: merchant_category
+    description: >-
+      The merchant's category (dim_merchant); 'unknown' for transactions with the unknown merchant.
     data_type: varchar
   - name: purchase_count
+    description: Purchases in the account, month and category, canceled ones included.
     data_type: bigint
   - name: canceled_count
+    description: Purchases in the account, month and category that were canceled.
     data_type: bigint
   - name: approved_spend
+    description: >-
+      Sum of purchases not canceled (pending or cleared) in the account, month and category. Refunds
+      are not netted.
     data_type: decimal(38,2)
   - name: refunded_amount
+    description: >-
+      Sum of refunds not canceled in the account, month and category, as a positive amount (by the
+      refund's own date).
     data_type: decimal(38,2)
   - name: account_approved_spend
+    description: >-
+      approved_spend over every category of the account and month, repeated on each category row:
+      take it once per account and month, never sum it across rows.
     data_type: decimal(38,2)
   - name: credit_limit
     data_type: decimal(18,2)
@@ -433,4 +586,7 @@ models:
           # (the literal is macros/gold.sql's unknown_key())
           where: "account_key <> '00000000-0000-0000-0000-000000000000'"
   - name: credit_utilization
+    description: >-
+      account_approved_spend divided by credit_limit (1.0 = at the limit); null where credit_limit
+      is null (the unknown member).
     data_type: double

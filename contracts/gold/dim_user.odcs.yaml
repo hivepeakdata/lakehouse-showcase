@@ -38,6 +38,8 @@ schema:
     physicalName: user_key
     logicalType: string
     physicalType: varchar
+    description: 'The user''s id (users.id). A user can belong to several accounts: join through bridge_account_user.
+      The unknown member''s key is the nil UUID 00000000-0000-0000-0000-000000000000.'
     primaryKey: true
     primaryKeyPosition: 1
     required: true
@@ -71,14 +73,18 @@ schema:
     physicalName: is_active
     logicalType: boolean
     physicalType: boolean
+    description: False once the user has no remaining membership in an account that isn't closed.
   - name: created_at
     physicalName: created_at
     logicalType: timestamp
     physicalType: timestamp(6)
+    description: When the user was created (UTC), on or after their first account was opened.
   - name: is_unknown_member
     physicalName: is_unknown_member
     logicalType: boolean
     physicalType: boolean
+    description: True only on the unknown-member row, which facts point to where their parent hasn't landed
+      yet or the id arrived null (ADR 0020). Filter it out to count real users.
     required: true
   customProperties:
   - property: tableFormat

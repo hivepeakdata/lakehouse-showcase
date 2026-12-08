@@ -38,6 +38,8 @@ schema:
     physicalName: account_key
     logicalType: string
     physicalType: varchar
+    description: The account's id (accounts.id); facts and marts join on it. The unknown member's key
+      is the nil UUID 00000000-0000-0000-0000-000000000000.
     primaryKey: true
     primaryKeyPosition: 1
     required: true
@@ -46,34 +48,46 @@ schema:
     physicalName: account_name
     logicalType: string
     physicalType: varchar
+    description: 'The account''s trade or display name: its entity''s legal name without the suffix, sometimes
+      shortened (''Acme Holdings, LLC'' is ''Acme'').'
   - name: account_status
     physicalName: account_status
     logicalType: string
     physicalType: varchar
+    description: 'The account''s current status. Only an active account can be charged; suspended accounts
+      may return to active, closed is final. Values: active, suspended, closed.'
   - name: created_at
     physicalName: created_at
     logicalType: timestamp
     physicalType: timestamp(6)
+    description: When the account was opened (UTC).
   - name: status_changed_at
     physicalName: status_changed_at
     logicalType: timestamp
     physicalType: timestamp(6)
+    description: When the account's status last changed (UTC); its created_at if it never has.
   - name: closed_at
     physicalName: closed_at
     logicalType: timestamp
     physicalType: timestamp(6)
+    description: When the account was closed (UTC); null unless status is closed.
   - name: credit_limit
     physicalName: credit_limit
     logicalType: number
     physicalType: decimal(18,2)
+    description: The account's monthly revolving credit limit in USD. It only rises over time; this is
+      today's value (silver's accounts_versions has the history).
   - name: business_entity_id
     physicalName: business_entity_id
     logicalType: string
     physicalType: varchar
+    description: The legal entity the account belongs to (business_entities.id); an entity can have more
+      than one account.
   - name: legal_name
     physicalName: legal_name
     logicalType: string
     physicalType: varchar
+    description: The entity's official legal name, with its suffix (LLC, Inc., Corp., L.P., PLLC).
     classification: quasi
     tags:
     - pii
@@ -90,22 +104,29 @@ schema:
     physicalName: industry_naics
     logicalType: string
     physicalType: varchar
+    description: 'The entity''s industry: a 2-digit NAICS sector code. Values: 54, 23, 44, 62, 72, 51,
+      31, 48, 53, 81.'
   - name: state
     physicalName: state
     logicalType: string
     physicalType: varchar
+    description: The US state where the entity is registered (two-letter code).
   - name: employee_count_band
     physicalName: employee_count_band
     logicalType: string
     physicalType: varchar
+    description: 'The entity''s headcount band. Values: 1-10, 11-50, 51-200, 201-1000, 1000+.'
   - name: formed_date
     physicalName: formed_date
     logicalType: date
     physicalType: date
+    description: The date the entity was legally formed, before its first account was opened.
   - name: is_unknown_member
     physicalName: is_unknown_member
     logicalType: boolean
     physicalType: boolean
+    description: True only on the unknown-member row, which facts point to where their parent hasn't landed
+      yet or the id arrived null (ADR 0020). Filter it out to count real accounts.
     required: true
   customProperties:
   - property: tableFormat

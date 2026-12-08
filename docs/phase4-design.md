@@ -373,6 +373,89 @@ Slice 1 has no dependency on the others; 2 can run beside 1; 3 needs 1 (descript
 up for their `dev` checks; 3 and 4 need it up throughout. Slice 5 needs 4 (the harness and
 the answer key) and 2 (the metrics behind the semantic model), and the stack up while it runs.
 
+## As built: slice 1 (2026-12-08)
+
+**Done.** Every gold model and all 104 gold columns are described. `test_gold_docs.py` fails
+CI on an undescribed column. One `dev` build with `persist_docs` put every comment in Glue. D1's
+verify items are answered below, and two findings change what D1 promised (findings 2 and 3).
+ADR 0042 records the decision.
+
+- **Descriptions come from a new spec key, `description`, not from `notes`** (the owner's
+  choice, 2026-12-08). Most notes describe how the simulator generates a value
+  (`transactions.type`: "an outcome of params.refund_share, not a draw"). Only about 10 of the 44
+  carried-through spec columns had a note a reader could use. `platforms.yml` now has a
+  reader-facing `description` on those 44 columns; `notes` stay the simulator's. The
+  simulator's config model accepts the key and ignores it (`sim validate`, the simulator's
+  tests and `sim avro-schema --check` pass), and `contract_diff.py` ignores it (descriptions are
+  not schema).
+- **Generated through dbt doc blocks.** `dbt/scripts/gen_gold_docs.py` writes
+  `models/gold/_spec_docs.md`: one block per described spec column, holding the description
+  plus its accepted values where they fit in 255 characters (`business_entities.state`'s list
+  doesn't). The 47 gold columns that carry a spec column through (renamed at most) refer to
+  their block with `{{ doc("spec__<table>__<column>") }}` in `_gold.yml`. The other 57 are
+  written by hand: 50 written in this slice and the 7 that were already there. Those are the
+  keys, the measures, the masked columns and `is_unknown_member`. `gen_contracts.py` resolves
+  the references, so the ODCS files carry the same text (no version change: descriptions are
+  not schema, and `contract_diff.py` reports OK). CI's generated-file check reruns the generator.
+- **The test** (`dbt/tests/test_gold_docs.py`, run in CI's dbt job): every gold model and column
+  has a description once doc references are resolved; every description fits 255 characters;
+  `_spec_docs.md` is up to date; every reference resolves, to a column of the spec column's name
+  or its entity-prefixed rename (`card_type` for `cards.type`).
+- **The docs site in CI, no credentials:** `dbt parse`, then
+  `dbt docs generate --no-compile --empty-catalog`. Neither opens a connection (a plain
+  `docs generate` compiles the models, and dbt-athena's compile looks up relations in Glue).
+  `--empty-catalog` skips the catalog query, so the site shows the declared types, the
+  descriptions and the lineage but no row counts. Kept as the `dbt-docs` artifact for 30 days
+  (`actions/upload-artifact` v7.0.2, pinned by SHA).
+
+**D1's verify items, answered:**
+
+1. **dbt-athena 1.11.1 persists table and column comments on Iceberg tables: yes, to Glue.**
+   `persist_docs_to_glue` runs after the build and calls `glue:UpdateTable` with the table
+   description (also the `comment` parameter), each column's `Comment`, and the `meta` as
+   parameters. On `dev` (2026-12-08, `--select path:models/gold`, deferred to prod silver so
+   `lhs_silver_dev` stayed empty): 9 of 9 tables have a description and 104 of 104 columns a
+   comment, read with `lhs-showcase-readonly`. Each column's `pii` class and each table's
+   `contract_version` landed as Glue parameters too.
+2. **The enforced contract and `contract_types_exact` still pass** with `persist_docs`: the
+   build ran 9 models, 56 data tests and 2 unit tests, all passing. `persist_docs` runs after
+   the CTAS and the contract check, and changes no column or type.
+3. **Finding: Athena and DuckDB don't show the comments.** For an Iceberg table, both read the
+   schema from the Iceberg metadata file, not from Glue's column list. dbt-athena writes only
+   Glue's. Athena's `information_schema.columns` returned 0 comments of 104. DuckDB 1.5.6
+   through the Glue Iceberg REST catalog also showed none. The current metadata file of
+   `dim_user` has no `doc` on any field. So D1's line "every engine that reads Glue sees the
+   same text" holds for readers of the Glue API (the console, `GetTable`, the agent's
+   `describe_table` in slice 3) and the dbt manifest. It does not hold for SQL engines.
+4. **Finding: an Athena schema change replaces Glue's comments.** A test on `dev` ran
+   `ALTER TABLE lhs_gold_dev.dim_merchant CHANGE COLUMN mcc mcc string COMMENT '...'`. Athena
+   wrote the comment into the Iceberg schema, and it showed up in `information_schema` and in
+   DuckDB through the REST catalog. But Athena then rewrote Glue's column list from the Iceberg
+   schema, which erased the other 5 persisted column comments and the table description. A
+   `dbt run` of `dim_merchant` restored them, since gold is rebuilt on every run. This is how
+   SQL engines could see the descriptions: a post-hook per gold model that sets every column's
+   comment with `ALTER TABLE ... CHANGE COLUMN`, followed by `persist_docs` (dbt-athena runs it
+   after post-hooks, so the table description returns too). It costs one Iceberg commit per
+   column per build (104 a run, no data scanned). Not built: it changes D1's mechanism, so it is
+   the owner's call.
+5. **B, Glue business metadata: not adopted, it stays the production answer.** Glossaries,
+   terms and form types now have a Glue API (`CreateGlossary`, `CreateGlossaryTerm`,
+   `AssociateGlossaryTerms` with column scope, generally available in November 2026 in 32
+   Regions, us-west-2 among them). They cost little: reads at the Data Catalog request rate,
+   which has a free tier, while writes and storage have none (Glue pricing page, read
+   2026-12-08). But:
+   - the pinned AWS provider (6.73) has no resource for them, only DataZone's glossary, which
+     needs a domain (D1 C);
+   - `GetTable` doesn't return them, only `GetAsset` and `SearchAssets`, so neither Athena nor
+     the Iceberg REST catalog nor DuckDB shows them;
+   - even `lhs-showcase-readonly` is denied `glue:ListGlossaries` (AWS's `ReadOnlyAccess`
+     doesn't include the new actions yet);
+   - the agent could read them only through a fifth tool, which D4 doesn't have.
+
+   It would also mean turning on the catalog's asset discovery for the account, a standing
+   setting outside Terraform. Visible only in the Glue console and through its own API: by
+   D1's rule it stays the production answer, beside C.
+
 ## ADRs (to write as the slices land)
 
 - 0042: gold's descriptions are generated where they can be and required everywhere; dbt

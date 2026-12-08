@@ -78,6 +78,8 @@ dbt/              dbt project on Athena (uv): staging views, silver, truth tests
   scripts/gen_silver_yml.py   generates silver/_silver.yml and truth/_truth.yml from platforms.yml
   scripts/gen_contracts.py    generates contracts/gold/ from gold/_gold.yml (enforced contracts)
   scripts/gen_gold_pii.py     generates models/gold_pii/ from the spec's pii classes
+  scripts/gen_gold_docs.py    generates models/gold/_spec_docs.md (gold's descriptions) from the
+                              spec's `description` keys (ADR 0042)
 motherduck/       MotherDuck and DuckDB over silver, gold and lhs_stream (uv):
                   `md secret | check | queries | pii`, the cross-engine fingerprint and the PII
                   proof; queries/ holds the showcase SQL (ADRs 0026-0027, 0038)
@@ -311,6 +313,7 @@ uv run dbt run-operation maintain         # OPTIMIZE, VACUUM, data guards (D6)
 uv run python scripts/gen_silver_yml.py   # after a spec change: regenerate silver and truth tests
 uv run python scripts/gen_contracts.py    # after a _gold.yml change: regenerate contracts/gold/
 uv run python scripts/gen_gold_pii.py     # after a pii change in the spec: regenerate gold_pii/
+uv run python scripts/gen_gold_docs.py    # after a spec description change: regenerate gold's docs
 uv run python ../scripts/contract_diff.py # before a commit: contract changes vs HEAD (ADR 0036)
 # reconciliation (D7): truth tests under lhs-reconcile; reconcile_dev checks the _dev databases
 AWS_PROFILE=lhs-reconcile uv run dbt build --target reconcile_dev --select tag:truth --no-populate-cache

@@ -38,6 +38,7 @@ schema:
     physicalName: budget_key
     logicalType: string
     physicalType: varchar
+    description: The budget's id (budgets.id). The unknown member's key is the nil UUID 00000000-0000-0000-0000-000000000000.
     primaryKey: true
     primaryKeyPosition: 1
     required: true
@@ -46,42 +47,57 @@ schema:
     physicalName: account_key
     logicalType: string
     physicalType: varchar
+    description: The budget's account (dim_account.account_key).
   - name: owner_user_key
     physicalName: owner_user_key
     logicalType: string
     physicalType: varchar
+    description: The user who owns the budget (dim_user.user_key). Not reassigned if the owner later leaves
+      the account.
   - name: budget_name
     physicalName: budget_name
     logicalType: string
     physicalType: varchar
+    description: The budget's name (Travel, Software, Marketing, ...), unique within its account.
   - name: period
     physicalName: period
     logicalType: string
     physicalType: varchar
+    description: 'How the budget''s amount renews: each calendar month, quarter or year in UTC, or once
+      (one_time, start_date to end_date). Values: monthly, quarterly, annual, one_time.'
   - name: amount
     physicalName: amount
     logicalType: number
     physicalType: decimal(18,2)
+    description: The budget's limit per period in USD. A purchase that would take the period's approved
+      spend past it is canceled at authorization (ADR 0005).
   - name: start_date
     physicalName: start_date
     logicalType: date
     physicalType: date
+    description: 'The day the budget starts: its creation date (UTC).'
   - name: end_date
     physicalName: end_date
     logicalType: date
     physicalType: date
+    description: The last day of a one_time budget; null for recurring budgets.
   - name: is_archived
     physicalName: is_archived
     logicalType: boolean
     physicalType: boolean
+    description: 'True once the budget is archived (final): it takes no new purchases. One_time budgets
+      are archived the day after end_date.'
   - name: created_at
     physicalName: created_at
     logicalType: timestamp
     physicalType: timestamp(6)
+    description: When the budget was created (UTC).
   - name: is_unknown_member
     physicalName: is_unknown_member
     logicalType: boolean
     physicalType: boolean
+    description: True only on the unknown-member row, which facts point to where their parent hasn't landed
+      yet or the id arrived null (ADR 0020). Filter it out to count real budgets.
     required: true
   customProperties:
   - property: tableFormat

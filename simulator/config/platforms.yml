@@ -24,6 +24,9 @@
 #                    direct     identifies a person on its own
 #                    sensitive  regulated or high-harm if leaked
 #                    quasi      identifies with other data; fine for analytics
+#   description:   for readers: what a value means (gold's column descriptions and Glue comments
+#                  are generated from it, ADR 0042). notes are for the simulator: how a value is
+#                  generated. Not part of the contract.
 #   All timestamps are UTC. Dates derived from timestamps use the account's local
 #   date only where noted.
 
@@ -120,9 +123,11 @@ platforms:
         columns:
           - {name: id, data_type: uuid, primary_key: true}
           - name: name
+            description: "The merchant's name, with the source's whitespace and case noise removed in silver."
             data_type: string
             notes: "~60 well-known merchants (AWS, Delta, Uber, Amazon, ...) seeded from a list; Faker company names for the long tail"
           - name: category
+            description: "The merchant's spending category."
             data_type: string
             distribution:
               software: 0.14
@@ -138,10 +143,12 @@ platforms:
               professional_services: 0.06
               other: 0.08
           - name: mcc
+            description: "The merchant's ISO 18245 merchant category code (four digits), consistent with its category."
             data_type: string
             format: "^[0-9]{4}$"
             notes: "real ISO 18245 merchant category code consistent with category"
           - name: country
+            description: "The merchant's country (ISO 3166 two-letter code). Non-US merchants charge in their own currency."
             data_type: string
             distribution: {US: 0.92, CA: 0.02, GB: 0.02, DE: 0.01, MX: 0.01, JP: 0.01, other: 0.01}
             # Every value the column can take: the catch-all "other" is drawn from a pool
@@ -167,6 +174,7 @@ platforms:
         columns:
           - {name: id, data_type: uuid, primary_key: true}
           - name: legal_name
+            description: "The entity's official legal name, with its suffix (LLC, Inc., Corp., L.P., PLLC)."
             data_type: string
             pii: quasi             # names a business, but many are named after their owner
             notes: "official legal name with suffix: LLC, Inc., Corp., L.P., PLLC"
@@ -182,10 +190,12 @@ platforms:
             nullable: true
             null_rate: 0.30
           - name: industry_naics
+            description: "The entity's industry: a 2-digit NAICS sector code."
             data_type: string
             notes: "2-digit NAICS sector"
             distribution: {"54": 0.22, "23": 0.12, "44": 0.10, "62": 0.09, "72": 0.08, "51": 0.08, "31": 0.07, "48": 0.06, "53": 0.06, "81": 0.12}
           - name: state
+            description: "The US state where the entity is registered (two-letter code)."
             data_type: string
             notes: "US state code, weighted roughly by business population"
             distribution: {CA: 0.1282, TX: 0.0917, FL: 0.0872, NY: 0.0688, PA: 0.0349, IL: 0.0339, GA: 0.0312, NC: 0.0294, OH: 0.0284, NJ: 0.0275,
@@ -194,9 +204,10 @@ platforms:
             NV: 0.0101, IA: 0.0092, AR: 0.0083, KS: 0.0083, MS: 0.0073, NM: 0.0064, NE: 0.0064, ID: 0.0055, HI: 0.0046, NH: 0.0046,
             ME: 0.0046, WV: 0.0046, MT: 0.0037, RI: 0.0037, DE: 0.0037, SD: 0.0028, ND: 0.0028, AK: 0.0028, VT: 0.0028, WY: 0.0028}
           - name: employee_count_band
+            description: "The entity's headcount band."
             data_type: string
             distribution: {"1-10": 0.35, "11-50": 0.35, "51-200": 0.20, "201-1000": 0.08, "1000+": 0.02}
-          - {name: formed_date, data_type: date, notes: "between params.earliest_formed_date and the day before the first account's created_at"}
+          - {name: formed_date, data_type: date, notes: "between params.earliest_formed_date and the day before the first account's created_at", description: "The date the entity was legally formed, before its first account was opened."}
         rules:
           - "industry_naics drives merchant category mix and transaction volume for every account under the entity."
           - "employee_count_band drives users, cards and transactions per account."
@@ -217,18 +228,22 @@ platforms:
             data_type: uuid
             references: {table: business_entities, column: id, cardinality: many_to_one}
           - name: name
+            description: "The account's trade or display name: its entity's legal name without the suffix, sometimes shortened ('Acme Holdings, LLC' is 'Acme')."
             data_type: string
             notes: "trade/display name: the legal name without the suffix, sometimes shortened ('Acme Holdings, LLC' -> 'Acme')"
           - name: created_at
+            description: "When the account was opened (UTC)."
             data_type: timestamp_utc
             notes: "start_date..as_of_date with signups growing over time (more recent accounts are more common)"
           - name: status
+            description: "The account's current status. Only an active account can be charged; suspended accounts may return to active, closed is final."
             data_type: string
             distribution: {active: 0.87, suspended: 0.03, closed: 0.10}
             notes: "final status as of as_of_date; reached through lifecycle events"
-          - {name: status_changed_at, data_type: timestamp_utc, notes: ">= created_at"}
-          - {name: closed_at, data_type: timestamp_utc, nullable: true, notes: "set only when status = closed"}
+          - {name: status_changed_at, data_type: timestamp_utc, notes: ">= created_at", description: "When the account's status last changed (UTC); its created_at if it never has."}
+          - {name: closed_at, data_type: timestamp_utc, nullable: true, notes: "set only when status = closed", description: "When the account was closed (UTC); null unless status is closed."}
           - name: credit_limit
+            description: "The account's monthly revolving credit limit in USD. It only rises over time; this is today's value (silver's accounts_versions has the history)."
             data_type: decimal(18,2)
             notes: "monthly (revolving). Underwritten at creation from the account's expected monthly spend times params.credit_headroom, rounded and clipped to params.credit_limit (ADR 0006). Expected monthly spend = purchase intensity (transactions volume.rate, drawn here) x band_factor x industry_factor x the expected purchase amount (Zipf-weighted category medians x exp(sigma^2/2))"
           - {name: updated_at, data_type: timestamp_utc}
@@ -274,8 +289,8 @@ platforms:
           - {name: first_name, data_type: string, pii: direct}
           - {name: last_name, data_type: string, pii: direct}
           - {name: email, data_type: string, pii: direct, notes: "unique; firstname.lastname@<company domain derived from account name>"}
-          - {name: created_at, data_type: timestamp_utc, notes: ">= home account created_at"}
-          - {name: is_active, data_type: boolean, notes: "false once the user has no active (not removed) membership in an account that is not closed"}
+          - {name: created_at, data_type: timestamp_utc, notes: ">= home account created_at", description: "When the user was created (UTC), on or after their first account was opened."}
+          - {name: is_active, data_type: boolean, notes: "false once the user has no active (not removed) membership in an account that is not closed", description: "False once the user has no remaining membership in an account that isn't closed."}
           - {name: updated_at, data_type: timestamp_utc}
         rules:
           - "users has no account column; the account link lives only in account_user_memberships."
@@ -298,11 +313,12 @@ platforms:
             data_type: uuid
             references: {table: users, column: id, cardinality: many_to_one}
           - name: role
+            description: "The member's role in the account. An account's first user is always its admin."
             data_type: string
             distribution: {admin: 0.15, cardholder: 0.75, bookkeeper: 0.10}
             notes: "an account's first user is always its admin (so overall admin share is ~half, not 15%: accounts have ~2 users); every other membership draws from this distribution"
-          - {name: created_at, data_type: timestamp_utc, notes: ">= max(user.created_at, account.created_at)"}
-          - {name: removed_at, data_type: timestamp_utc, nullable: true}
+          - {name: created_at, data_type: timestamp_utc, notes: ">= max(user.created_at, account.created_at)", description: "When the user joined the account (UTC)."}
+          - {name: removed_at, data_type: timestamp_utc, nullable: true, description: "When the user was removed from the account (UTC); null while still a member."}
           - {name: updated_at, data_type: timestamp_utc}
         rules:
           - "(account_id, user_id) is unique."
@@ -343,17 +359,19 @@ platforms:
             data_type: uuid
             references: {table: users, column: id, cardinality: many_to_one}
             notes: "an active member of the same account when the budget is created, weighted by role (params.owner_role_weights); not reassigned if the owner later leaves"
-          - {name: name, data_type: string, notes: "from a pool: Travel, Software, Marketing, Office, Meals & Entertainment, Fleet, Events, Recruiting, ...; unique within an account (a numeric suffix once the pool is used up)"}
+          - {name: name, data_type: string, notes: "from a pool: Travel, Software, Marketing, Office, Meals & Entertainment, Fleet, Events, Recruiting, ...; unique within an account (a numeric suffix once the pool is used up)", description: "The budget's name (Travel, Software, Marketing, ...), unique within its account."}
           - name: period
+            description: "How the budget's amount renews: each calendar month, quarter or year in UTC, or once (one_time, start_date to end_date)."
             data_type: string
             distribution: {monthly: 0.60, quarterly: 0.15, annual: 0.10, one_time: 0.15}
           - name: amount
+            description: "The budget's limit per period in USD. A purchase that would take the period's approved spend past it is canceled at authorization (ADR 0005)."
             data_type: decimal(18,2)
             notes: "limit per period: the account's expected monthly spend (see accounts.credit_limit) x params.spend_headroom, rounded to params.amount_round_to, capped at the credit_limit at creation, x params.period_amount_factor (ADR 0006). credit_limit is monthly and only goes up, so the monthly-equivalent amount stays within it"
-          - {name: start_date, data_type: date, notes: "the creation date (UTC)"}
-          - {name: end_date, data_type: date, nullable: true, notes: "set only for one_time budgets: start_date + params.one_time_duration_days"}
-          - {name: is_archived, data_type: boolean, notes: "false at creation; see lifecycle"}
-          - {name: created_at, data_type: timestamp_utc}
+          - {name: start_date, data_type: date, notes: "the creation date (UTC)", description: "The day the budget starts: its creation date (UTC)."}
+          - {name: end_date, data_type: date, nullable: true, notes: "set only for one_time budgets: start_date + params.one_time_duration_days", description: "The last day of a one_time budget; null for recurring budgets."}
+          - {name: is_archived, data_type: boolean, notes: "false at creation; see lifecycle", description: "True once the budget is archived (final): it takes no new purchases. One_time budgets are archived the day after end_date."}
+          - {name: created_at, data_type: timestamp_utc, description: "When the budget was created (UTC)."}
           - {name: updated_at, data_type: timestamp_utc}
         lifecycle:
           - "one_time budgets are archived on the day after end_date (no randomness)"
@@ -407,22 +425,25 @@ platforms:
             references: {table: users, column: id, cardinality: many_to_one}
             notes: "an active member of the account when the card is issued, weighted by role (params.cardholder_role_weights)"
           - name: type
+            description: "Whether the card is virtual or physical. A card reissued on expiry keeps the type of the card it replaces."
             data_type: string
             distribution: {virtual: 0.90, physical: 0.10}
             notes: "reissued cards keep the type of the card they replace"
           - name: status
+            description: "The card's current status. A card is canceled by its own lifecycle, at expiry, or when its account closes, its cardholder leaves or its budget is archived."
             data_type: string
             distribution: {active: 0.50, frozen: 0.04, canceled: 0.46}
             notes: "final status as of as_of_date, reached through lifecycle events and cascades (an outcome, not a draw; calibrated in slice 3). Canceled is high by construction: cascades alone (closed account, removed cardholder, archived budget, incl. every one_time budget) cancel ~25% of cards, and every virtual card is canceled at its 3-year expiry"
           - name: spend_limit
+            description: "The card's own limit per period of its budget, in USD; null means only the budget limits it. Never above the budget's amount."
             data_type: decimal(18,2)
             nullable: true
             null_rate: 0.40
             notes: "null = limited only by the budget. When set: applies per period of the card's budget (ADR 0005): the account's expected monthly spend x params.spend_headroom, rounded to params.spend_limit_round_to (at least that), capped at the budget's monthly amount (amount / budgets.params.period_amount_factor), x the factor (ADR 0006). So it never exceeds the budget's amount"
-          - {name: last_four, data_type: string, format: "^[0-9]{4}$", pii: quasi}   # PCI DSS allows showing it; helps identify a card
-          - {name: expiration_date, data_type: date, notes: "last day of the month, params.expiry_years after created_at"}
-          - {name: created_at, data_type: timestamp_utc}
-          - {name: canceled_at, data_type: timestamp_utc, nullable: true, notes: "set only when status = canceled"}
+          - {name: last_four, data_type: string, format: "^[0-9]{4}$", pii: quasi, description: "The last four digits of the card number."}   # PCI DSS allows showing it; helps identify a card
+          - {name: expiration_date, data_type: date, notes: "last day of the month, params.expiry_years after created_at", description: "The card's expiry date: the last day of its expiry month."}
+          - {name: created_at, data_type: timestamp_utc, description: "When the card was issued (UTC)."}
+          - {name: canceled_at, data_type: timestamp_utc, nullable: true, notes: "set only when status = canceled", description: "When the card was canceled (UTC); null unless status is canceled."}
           - {name: updated_at, data_type: timestamp_utc}
         lifecycle:
           - "active -> frozen at params.freeze_hazard_per_day; returns to active after params.unfreeze_days for params.unfreeze_share of freezes, the rest stay frozen until canceled"
@@ -520,27 +541,30 @@ platforms:
           - name: merchant_name
             data_type: string
             notes: "the merchant's name, exactly, in truth. Raw statement descriptors ('AMZN MKTP US*2K4LM') are a corruption (corruption.descriptor_noise)"
-          - {name: mcc, data_type: string, format: "^[0-9]{4}$", notes: "the merchant's mcc"}
+          - {name: mcc, data_type: string, format: "^[0-9]{4}$", notes: "the merchant's mcc", description: "The merchant's category code, as carried on the transaction."}
           - name: original_transaction_id
             data_type: uuid
             nullable: true
             references: {table: transactions, column: id, cardinality: many_to_one}
             notes: "set iff type = refund: the purchase it refunds"
           - name: type
+            description: "A purchase, or a refund of an earlier cleared purchase (always in full)."
             data_type: string
             distribution: {purchase: 0.975, refund: 0.025}
             notes: "an outcome of params.refund_share, not a draw"
           - name: amount
+            description: "The amount in USD: positive for a purchase, negative for a refund (minus its purchase's amount)."
             data_type: decimal(18,2)
             distribution: {type: lognormal, median: 45, sigma: 1.0, min: 0.50, max: 75000}
             notes: "USD. Purchases: lognormal with the merchant category's median (params.category_median_amount) and this sigma, min and max; `median` here is only the overall reference. Refunds: minus the purchase's amount"
-          - {name: currency, data_type: string, distribution: {USD: 1.0}}
-          - {name: original_amount, data_type: "decimal(18,2)", nullable: true, notes: "set iff the merchant's country is not US: amount / usd_rate, rounded to the currency's decimals"}
-          - {name: original_currency, data_type: string, nullable: true, notes: "set iff original_amount is: params.country_currency of the merchant's country"}
-          - {name: authorized_at, data_type: timestamp_utc, notes: "uniform over the part of the day the card and account are usable (no intra-day curve)"}
-          - {name: cleared_at, data_type: timestamp_utc, nullable: true, notes: "set iff status = cleared"}
-          - {name: transaction_date, data_type: date, notes: "authorized_at's UTC date (local time zones are out of scope)"}
+          - {name: currency, data_type: string, distribution: {USD: 1.0}, description: "The currency of amount: always USD."}
+          - {name: original_amount, data_type: "decimal(18,2)", nullable: true, notes: "set iff the merchant's country is not US: amount / usd_rate, rounded to the currency's decimals", description: "The amount in the merchant's own currency, for a non-US merchant; null for US merchants."}
+          - {name: original_currency, data_type: string, nullable: true, notes: "set iff original_amount is: params.country_currency of the merchant's country", description: "The merchant's currency (ISO 4217), set exactly when original_amount is."}
+          - {name: authorized_at, data_type: timestamp_utc, notes: "uniform over the part of the day the card and account are usable (no intra-day curve)", description: "When the transaction was authorized (UTC)."}
+          - {name: cleared_at, data_type: timestamp_utc, nullable: true, notes: "set iff status = cleared", description: "When the transaction cleared (UTC); null unless status is cleared."}
+          - {name: transaction_date, data_type: date, notes: "authorized_at's UTC date (local time zones are out of scope)", description: "The UTC date of authorized_at: the date marts, months and budget periods use."}
           - name: status
+            description: "Pending until it clears or is canceled (both final). A purchase is canceled only when it would have broken its budget's or card's limit (ADR 0005); refunds are never canceled."
             data_type: string
             distribution: {cleared: 0.96, canceled: 0.04}
             values: [pending, cleared, canceled]   # every value, including the transient one

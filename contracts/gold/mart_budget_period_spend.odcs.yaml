@@ -38,6 +38,7 @@ schema:
     physicalName: budget_key
     logicalType: string
     physicalType: varchar
+    description: The budget (dim_budget.budget_key).
     primaryKey: true
     primaryKeyPosition: 1
     required: true
@@ -45,18 +46,24 @@ schema:
     physicalName: account_key
     logicalType: string
     physicalType: varchar
+    description: The budget's account (dim_account.account_key).
   - name: budget_name
     physicalName: budget_name
     logicalType: string
     physicalType: varchar
+    description: The budget's name (Travel, Software, Marketing, ...), unique within its account.
   - name: period
     physicalName: period
     logicalType: string
     physicalType: varchar
+    description: 'How the budget''s amount renews: each calendar month, quarter or year in UTC, or once
+      (one_time, start_date to end_date). Values: monthly, quarterly, annual, one_time.'
   - name: period_start
     physicalName: period_start
     logicalType: date
     physicalType: date
+    description: 'First day of the budget period holding the transaction date: its calendar month, quarter
+      or year (UTC), or start_date for a one_time budget.'
     primaryKey: true
     primaryKeyPosition: 2
     required: true
@@ -64,42 +71,55 @@ schema:
     physicalName: period_end
     logicalType: date
     physicalType: date
+    description: Last day of the budget period, inclusive (end_date for a one_time budget).
   - name: budget_amount
     physicalName: budget_amount
     logicalType: number
     physicalType: decimal(18,2)
+    description: The budget's limit per period in USD. A purchase that would take the period's approved
+      spend past it is canceled at authorization (ADR 0005).
   - name: purchase_count
     physicalName: purchase_count
     logicalType: integer
     physicalType: bigint
+    description: Purchases in the period, canceled ones included.
   - name: canceled_count
     physicalName: canceled_count
     logicalType: integer
     physicalType: bigint
+    description: Purchases in the period that were canceled.
   - name: approved_spend
     physicalName: approved_spend
     logicalType: number
     physicalType: decimal(38,2)
+    description: 'Sum of purchases not canceled (pending or cleared) in the period, by transaction date:
+      what counts against the budget''s amount (ADR 0005). Refunds are not netted.'
   - name: cleared_spend
     physicalName: cleared_spend
     logicalType: number
     physicalType: decimal(38,2)
+    description: Sum of cleared purchases in the period.
   - name: pending_spend
     physicalName: pending_spend
     logicalType: number
     physicalType: decimal(38,2)
+    description: Sum of purchases still pending in the period.
   - name: canceled_amount
     physicalName: canceled_amount
     logicalType: number
     physicalType: decimal(38,2)
+    description: Sum of canceled purchases in the period (not spend).
   - name: refunded_amount
     physicalName: refunded_amount
     logicalType: number
     physicalType: decimal(38,2)
+    description: Sum of refunds not canceled in the period, as a positive amount. Refunds don't restore
+      a budget, so approved_spend doesn't net them.
   - name: remaining_amount
     physicalName: remaining_amount
     logicalType: number
     physicalType: decimal(38,2)
+    description: budget_amount minus approved_spend.
   customProperties:
   - property: tableFormat
     value: iceberg

@@ -40,6 +40,8 @@ schema:
     physicalName: transaction_id
     logicalType: string
     physicalType: varchar
+    description: The transaction's id (transactions.id). Purchases and refunds are rows of their own;
+      a refund points to its purchase in original_transaction_id.
     primaryKey: true
     primaryKeyPosition: 1
     required: true
@@ -48,75 +50,102 @@ schema:
     physicalName: account_key
     logicalType: string
     physicalType: varchar
+    description: 'The account charged (dim_account.account_key). Never null: the unknown member where
+      that row hasn''t landed yet.'
     required: true
   - name: card_key
     physicalName: card_key
     logicalType: string
     physicalType: varchar
+    description: 'The card used (dim_card.card_key). Never null: the unknown member where that row hasn''t
+      landed yet.'
     required: true
   - name: budget_key
     physicalName: budget_key
     logicalType: string
     physicalType: varchar
+    description: 'The budget charged (the card''s budget) (dim_budget.budget_key). Never null: the unknown
+      member where that row hasn''t landed yet.'
     required: true
   - name: user_key
     physicalName: user_key
     logicalType: string
     physicalType: varchar
+    description: 'The cardholder (dim_user.user_key). Never null: the unknown member where that row hasn''t
+      landed yet.'
     required: true
   - name: merchant_key
     physicalName: merchant_key
     logicalType: string
     physicalType: varchar
+    description: 'The merchant (dim_merchant.merchant_key). Never null: the unknown member where the merchant
+      hasn''t landed or merchant_id arrived null (a source defect kept in silver).'
     required: true
   - name: transaction_date
     physicalName: transaction_date
     logicalType: date
     physicalType: date
+    description: 'The UTC date of authorized_at: the date marts, months and budget periods use.'
   - name: type
     physicalName: type
     logicalType: string
     physicalType: varchar
+    description: 'A purchase, or a refund of an earlier cleared purchase (always in full). Values: purchase,
+      refund.'
   - name: status
     physicalName: status
     logicalType: string
     physicalType: varchar
+    description: 'Pending until it clears or is canceled (both final). A purchase is canceled only when
+      it would have broken its budget''s or card''s limit (ADR 0005); refunds are never canceled. Values:
+      pending, cleared, canceled.'
   - name: amount
     physicalName: amount
     logicalType: number
     physicalType: decimal(18,2)
+    description: 'The amount in USD: positive for a purchase, negative for a refund (minus its purchase''s
+      amount).'
   - name: currency
     physicalName: currency
     logicalType: string
     physicalType: varchar
+    description: 'The currency of amount: always USD.'
   - name: original_amount
     physicalName: original_amount
     logicalType: number
     physicalType: decimal(18,2)
+    description: The amount in the merchant's own currency, for a non-US merchant; null for US merchants.
   - name: original_currency
     physicalName: original_currency
     logicalType: string
     physicalType: varchar
+    description: The merchant's currency (ISO 4217), set exactly when original_amount is.
   - name: authorized_at
     physicalName: authorized_at
     logicalType: timestamp
     physicalType: timestamp(6)
+    description: When the transaction was authorized (UTC).
   - name: cleared_at
     physicalName: cleared_at
     logicalType: timestamp
     physicalType: timestamp(6)
+    description: When the transaction cleared (UTC); null unless status is cleared.
   - name: mcc
     physicalName: mcc
     logicalType: string
     physicalType: varchar
+    description: The merchant's category code, as carried on the transaction.
   - name: merchant_name
     physicalName: merchant_name
     logicalType: string
     physicalType: varchar
+    description: The merchant's clean name from dim_merchant, not the raw card statement descriptor; 'Unknown'
+      with the unknown member.
   - name: merchant_category
     physicalName: merchant_category
     logicalType: string
     physicalType: varchar
+    description: The merchant's category from dim_merchant; 'unknown' with the unknown member.
   - name: original_transaction_id
     physicalName: original_transaction_id
     logicalType: string
@@ -133,6 +162,8 @@ schema:
     physicalName: updated_at
     logicalType: timestamp
     physicalType: timestamp(6)
+    description: 'When the source last changed the transaction: its creation, or its move from pending
+      to cleared or canceled.'
   customProperties:
   - property: tableFormat
     value: iceberg

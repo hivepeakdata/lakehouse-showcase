@@ -38,6 +38,7 @@ schema:
     physicalName: merchant_key
     logicalType: string
     physicalType: varchar
+    description: The merchant's id (merchants.id). The unknown member's key is the nil UUID 00000000-0000-0000-0000-000000000000.
     primaryKey: true
     primaryKeyPosition: 1
     required: true
@@ -46,22 +47,30 @@ schema:
     physicalName: merchant_name
     logicalType: string
     physicalType: varchar
+    description: The merchant's name, with the source's whitespace and case noise removed in silver.
   - name: merchant_category
     physicalName: merchant_category
     logicalType: string
     physicalType: varchar
+    description: 'The merchant''s spending category. Values: software, air_travel, lodging, ground_transport,
+      meals, office_supplies, advertising, fuel, shipping, utilities, professional_services, other.'
   - name: mcc
     physicalName: mcc
     logicalType: string
     physicalType: varchar
+    description: The merchant's ISO 18245 merchant category code (four digits), consistent with its category.
   - name: country
     physicalName: country
     logicalType: string
     physicalType: varchar
+    description: 'The merchant''s country (ISO 3166 two-letter code). Non-US merchants charge in their
+      own currency. Values: US, CA, GB, DE, MX, JP, FR, AU, IN, BR, NL, SG, IE, KR.'
   - name: is_unknown_member
     physicalName: is_unknown_member
     logicalType: boolean
     physicalType: boolean
+    description: True only on the unknown-member row, which facts point to where their parent hasn't landed
+      yet or the id arrived null (ADR 0020). Filter it out to count real merchants.
     required: true
   customProperties:
   - property: tableFormat
