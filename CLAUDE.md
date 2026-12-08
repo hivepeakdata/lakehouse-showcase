@@ -49,6 +49,10 @@ docs/
                          (decided 2026-12-07, ADRs 0035-0041; slices 1, CI, 2,
                          contracts, and 3, PII governance, built 2026-12-07; slices 4,
                          the Kafka contract, and 5, the cost write-up, 2026-12-08: complete)
+  phase4-design.md       phase 4 (decided 2026-12-08, ADRs 0042-0047 to come): gold
+                         descriptions and metrics, an agent on Bedrock with read-only tools
+                         on masked gold, evaluated against truth; optional slice 5,
+                         Snowflake and Cortex Analyst on the same evaluation
   cost.md                what the showcase cost (Cost Explorer, usage APIs, access logs) and
                          what it would cost at other scales or in production (estimates)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,

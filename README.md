@@ -37,6 +37,10 @@ An end-to-end lakehouse on AWS built around a simulated expense-management produ
   $1.46 an hour while streaming, $23 gross from the first charge to 2026-12-08, from Cost
   Explorer with sources and dates, plus labelled estimates for scale 1, hourly runs and
   always-on streaming. [Cost write-up](docs/cost.md)
+- **Phase 4 (designed 2026-12-08):** every gold column described and every metric defined once,
+  then Claude answering questions in plain language through read-only tools on masked gold
+  (Amazon Bedrock, no keys), scored against the simulator's truth; optionally Snowflake's
+  Cortex Analyst on the same questions. [Design](docs/phase4-design.md)
 - **Later:** Snowflake and Databricks on the same tables, reusing MotherDuck's access pattern (one
   read-only role per engine, one shared read policy). Moved out of phase 1 on 2026-12-02:
   MotherDuck already shows an engine outside AWS reading the lakehouse with the same answer as
