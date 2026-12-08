@@ -70,7 +70,7 @@ schema:
     physicalName: removed_at
     logicalType: timestamp
     physicalType: timestamp(6)
-    description: When the user was removed from the account (UTC); null while still a member.
+    description: When the user was removed from the account (UTC), null while still a member.
   - name: is_active
     physicalName: is_active
     logicalType: boolean

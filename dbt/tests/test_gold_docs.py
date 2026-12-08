@@ -79,3 +79,17 @@ def test_spec_sourced_columns_keep_their_name_or_prefix_it() -> None:
                 _, table, column = name.split("__")
                 allowed = {column, f"{PREFIX.get(table, table)}_{column}"}
                 assert c["name"] in allowed, (m["name"], c["name"], name)
+
+
+def test_no_semicolon_in_column_descriptions() -> None:
+    """The Iceberg comment post-hook (macros/iceberg_docs.sql) sends each description in an
+    Athena DDL literal, and Athena refuses a query with a `;` before more text, even inside a
+    literal. The macro fails the build on one; this says so before a build."""
+    docs = gen_gold_docs.blocks()
+    found = [
+        f"{m['name']}.{c['name']}"
+        for m in gold_models()
+        for c in m["columns"]
+        if ";" in gen_gold_docs.resolve(c.get("description"), docs)
+    ]
+    assert not found, found

@@ -23,9 +23,11 @@ models:
     gold:
       +schema: lhs_gold
       +materialized: table   # rebuilt each run (D8)
-      # Descriptions to Glue as table and column comments (phase 4 D1, ADR 0042): dbt-athena
-      # updates the Glue table after each build. Readers of the Glue API see them; Athena and the
-      # Iceberg REST catalog read the Iceberg schema instead, which this doesn't touch.
+      # Descriptions where every reader finds them (phase 4 D1, ADR 0042). The post-hook writes
+      # each column's comment into the Iceberg schema, which Athena and the Iceberg REST catalog
+      # read (macros/iceberg_docs.sql); persist_docs, which dbt-athena runs after the post-hooks,
+      # then writes the table description and the meta (pii, contract_version) to Glue.
+      +post-hook: "{{ iceberg_column_comments() }}"
       +persist_docs:
         relation: true
         columns: true

@@ -80,7 +80,7 @@ schema:
     physicalName: end_date
     logicalType: date
     physicalType: date
-    description: The last day of a one_time budget; null for recurring budgets.
+    description: The last day of a one_time budget, null for recurring budgets.
   - name: is_archived
     physicalName: is_archived
     logicalType: boolean

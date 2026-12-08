@@ -20,7 +20,7 @@ models:
   columns:
   - name: account_key
     description: >-
-      The account's id (accounts.id); facts and marts join on it. The unknown member's key is the
+      The account's id (accounts.id), facts and marts join on it. The unknown member's key is the
       nil UUID 00000000-0000-0000-0000-000000000000.
     data_type: varchar
     data_tests: [unique, not_null]
@@ -44,7 +44,7 @@ models:
     data_type: decimal(18,2)
   - name: business_entity_id
     description: >-
-      The legal entity the account belongs to (business_entities.id); an entity can have more than
+      The legal entity the account belongs to (business_entities.id), an entity can have more than
       one account.
     data_type: varchar
   - name: legal_name
@@ -54,7 +54,7 @@ models:
       meta:
         pii: quasi
   - name: tax_id
-    description: The entity's EIN, masked to its last four digits (**-***6789; ADR 0038). The raw
+    description: The entity's EIN, masked to its last four digits (**-***6789, ADR 0038). The raw
       value is in lhs_gold_pii.dim_business_entity_pii.
     data_type: varchar
     config:
@@ -96,21 +96,21 @@ models:
     data_type: varchar
     data_tests: [unique, not_null]
   - name: first_name
-    description: The first name's initial and a dot (J.; ADR 0038). The raw value is in
+    description: The first name's initial and a dot (J., ADR 0038). The raw value is in
       lhs_gold_pii.dim_user_pii.
     data_type: varchar
     config:
       meta:
         pii: direct
   - name: last_name
-    description: The last name's initial and a dot (D.; ADR 0038). The raw value is in
+    description: The last name's initial and a dot (D., ADR 0038). The raw value is in
       lhs_gold_pii.dim_user_pii.
     data_type: varchar
     config:
       meta:
         pii: direct
   - name: email
-    description: First letter, *** and the domain (j***@acme.com; ADR 0038). The domain is the
+    description: First letter, *** and the domain (j***@acme.com, ADR 0038). The domain is the
       account's. The raw value is in lhs_gold_pii.dim_user_pii.
     data_type: varchar
     config:
@@ -322,7 +322,7 @@ models:
   columns:
   - name: transaction_id
     description: >-
-      The transaction's id (transactions.id). Purchases and refunds are rows of their own; a refund
+      The transaction's id (transactions.id). Purchases and refunds are rows of their own, a refund
       points to its purchase in original_transaction_id.
     data_type: varchar
     data_tests: [unique, not_null]
@@ -443,11 +443,11 @@ models:
     data_type: varchar
   - name: merchant_name
     description: >-
-      The merchant's clean name from dim_merchant, not the raw card statement descriptor; 'Unknown'
+      The merchant's clean name from dim_merchant, not the raw card statement descriptor, 'Unknown'
       with the unknown member.
     data_type: varchar
   - name: merchant_category
-    description: The merchant's category from dim_merchant; 'unknown' with the unknown member.
+    description: The merchant's category from dim_merchant, 'unknown' with the unknown member.
     data_type: varchar
   - name: original_transaction_id
     data_type: varchar
@@ -553,7 +553,7 @@ models:
     data_type: date
   - name: merchant_category
     description: >-
-      The merchant's category (dim_merchant); 'unknown' for transactions with the unknown merchant.
+      The merchant's category (dim_merchant), 'unknown' for transactions with the unknown merchant.
     data_type: varchar
   - name: purchase_count
     description: Purchases in the account, month and category, canceled ones included.
@@ -587,6 +587,6 @@ models:
           where: "account_key <> '00000000-0000-0000-0000-000000000000'"
   - name: credit_utilization
     description: >-
-      account_approved_spend divided by credit_limit (1.0 = at the limit); null where credit_limit
+      account_approved_spend divided by credit_limit (1.0 = at the limit), null where credit_limit
       is null (the unknown member).
     data_type: double

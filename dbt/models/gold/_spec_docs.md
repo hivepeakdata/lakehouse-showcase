@@ -47,19 +47,19 @@ When the account was opened (UTC).
 {% enddocs %}
 
 {% docs spec__accounts__status %}
-The account's current status. Only an active account can be charged; suspended accounts may return to active, closed is final. Values: active, suspended, closed.
+The account's current status. Only an active account can be charged. Suspended accounts may return to active, closed is final. Values: active, suspended, closed.
 {% enddocs %}
 
 {% docs spec__accounts__status_changed_at %}
-When the account's status last changed (UTC); its created_at if it never has.
+When the account's status last changed (UTC), its created_at if it never has.
 {% enddocs %}
 
 {% docs spec__accounts__closed_at %}
-When the account was closed (UTC); null unless status is closed.
+When the account was closed (UTC), null unless status is closed.
 {% enddocs %}
 
 {% docs spec__accounts__credit_limit %}
-The account's monthly revolving credit limit in USD. It only rises over time; this is today's value (silver's accounts_versions has the history).
+The account's monthly revolving credit limit in USD. It only rises over time. This is today's value (silver's accounts_versions has the history).
 {% enddocs %}
 
 {% docs spec__users__created_at %}
@@ -79,7 +79,7 @@ When the user joined the account (UTC).
 {% enddocs %}
 
 {% docs spec__account_user_memberships__removed_at %}
-When the user was removed from the account (UTC); null while still a member.
+When the user was removed from the account (UTC), null while still a member.
 {% enddocs %}
 
 {% docs spec__budgets__name %}
@@ -99,7 +99,7 @@ The day the budget starts: its creation date (UTC).
 {% enddocs %}
 
 {% docs spec__budgets__end_date %}
-The last day of a one_time budget; null for recurring budgets.
+The last day of a one_time budget, null for recurring budgets.
 {% enddocs %}
 
 {% docs spec__budgets__is_archived %}
@@ -119,7 +119,7 @@ The card's current status. A card is canceled by its own lifecycle, at expiry, o
 {% enddocs %}
 
 {% docs spec__cards__spend_limit %}
-The card's own limit per period of its budget, in USD; null means only the budget limits it. Never above the budget's amount.
+The card's own limit per period of its budget, in USD, null means only the budget limits it. Never above the budget's amount.
 {% enddocs %}
 
 {% docs spec__cards__last_four %}
@@ -135,7 +135,7 @@ When the card was issued (UTC).
 {% enddocs %}
 
 {% docs spec__cards__canceled_at %}
-When the card was canceled (UTC); null unless status is canceled.
+When the card was canceled (UTC), null unless status is canceled.
 {% enddocs %}
 
 {% docs spec__transactions__mcc %}
@@ -155,7 +155,7 @@ The currency of amount: always USD.
 {% enddocs %}
 
 {% docs spec__transactions__original_amount %}
-The amount in the merchant's own currency, for a non-US merchant; null for US merchants.
+The amount in the merchant's own currency, for a non-US merchant, null for US merchants.
 {% enddocs %}
 
 {% docs spec__transactions__original_currency %}
@@ -167,7 +167,7 @@ When the transaction was authorized (UTC).
 {% enddocs %}
 
 {% docs spec__transactions__cleared_at %}
-When the transaction cleared (UTC); null unless status is cleared.
+When the transaction cleared (UTC), null unless status is cleared.
 {% enddocs %}
 
 {% docs spec__transactions__transaction_date %}
@@ -175,5 +175,5 @@ The UTC date of authorized_at: the date marts, months and budget periods use.
 {% enddocs %}
 
 {% docs spec__transactions__status %}
-Pending until it clears or is canceled (both final). A purchase is canceled only when it would have broken its budget's or card's limit (ADR 0005); refunds are never canceled. Values: pending, cleared, canceled.
+Pending until it clears or is canceled (both final). A purchase is canceled only when it would have broken its budget's or card's limit (ADR 0005). Refunds are never canceled. Values: pending, cleared, canceled.
 {% enddocs %}

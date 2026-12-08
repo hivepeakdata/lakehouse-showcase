@@ -38,9 +38,17 @@ params.refund_share, not a draw", `merchants.name` lists the seed list and Faker
    comment limit; dbt-athena cuts the rest). `dbt/tests/test_gold_docs.py` fails CI otherwise,
    checks that `_spec_docs.md` is up to date and that every doc reference resolves to a column
    of the same name or its entity-prefixed rename.
-4. **dbt persists descriptions to Glue** (`+persist_docs: {relation: true, columns: true}` on
-   gold): dbt-athena updates the Glue table after each build with the table and column comments
-   and the `meta` (each column's `pii` class, the model's `contract_version`) as parameters.
+4. **Column comments go into the Iceberg schema, and dbt persists everything to Glue.**
+   `persist_docs` alone writes only Glue's column list. Athena and the Iceberg REST catalog
+   (DuckDB, MotherDuck) read an Iceberg table's columns from its metadata file, so on `dev` they
+   showed none of 104 comments. An Athena schema change also rewrites Glue's list from the
+   Iceberg schema, which erases comments that live only in Glue. So a post-hook on every gold
+   model, `iceberg_column_comments()`, writes each comment into the Iceberg schema with
+   `ALTER TABLE ... CHANGE COLUMN ... COMMENT` (same name and type). Then
+   `+persist_docs: {relation: true, columns: true}`, which dbt-athena runs after the post-hooks,
+   writes the table description and the `meta` (each column's `pii` class, the model's
+   `contract_version`) to Glue. Every reader then sees the same column text: the Glue API,
+   Athena, DuckDB and MotherDuck. (Added by the owner's choice after slice 1's finding.)
 5. **The docs site is built in CI without credentials** (`dbt parse`, then
    `dbt docs generate --no-compile --empty-catalog`) and kept as a build artifact. The ODCS
    files carry the same resolved text (`gen_contracts.py`).
@@ -59,12 +67,8 @@ params.refund_share, not a draw", `merchants.name` lists the seed list and Faker
   domain), `GetTable` doesn't return it, and neither Athena nor the Iceberg REST catalog shows
   it. The agent could read it only through a tool D4 doesn't have. It stays the production
   answer beside a SageMaker Catalog domain (D1 C).
-- **SQL engines don't see the descriptions yet.** For Iceberg tables Athena and the Iceberg REST
-  catalog (DuckDB, MotherDuck) read the schema from the Iceberg metadata file, which
-  `persist_docs` doesn't touch: on `dev`, Glue's API showed 104 of 104 comments, Athena's
-  `information_schema` and DuckDB none. And an Athena schema change rewrites Glue's column list
-  from the Iceberg schema, which erases the persisted comments until the next build. Writing
-  each comment into the Iceberg schema as well (`ALTER TABLE ... CHANGE COLUMN ... COMMENT` in a
-  post-hook, then `persist_docs`) would reach every engine; it is left to the owner (phase 4,
-  "As built: slice 1", findings 3 and 4). The agent is not affected: `describe_table` reads Glue
-  and the dbt manifest.
+- Gold rebuilds take longer: 205 s on `dev` against 98 s, for 104 metadata commits and no data
+  scanned. A column description can't contain `;` (Athena's statement check), so the test
+  forbids it.
+- The table description stays in Glue only: Athena refuses `comment` as an Iceberg table
+  property.

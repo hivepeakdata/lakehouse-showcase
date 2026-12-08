@@ -76,7 +76,7 @@ schema:
     physicalName: spend_limit
     logicalType: number
     physicalType: decimal(18,2)
-    description: The card's own limit per period of its budget, in USD; null means only the budget limits
+    description: The card's own limit per period of its budget, in USD, null means only the budget limits
       it. Never above the budget's amount.
   - name: last_four
     physicalName: last_four
@@ -100,7 +100,7 @@ schema:
     physicalName: canceled_at
     logicalType: timestamp
     physicalType: timestamp(6)
-    description: When the card was canceled (UTC); null unless status is canceled.
+    description: When the card was canceled (UTC), null unless status is canceled.
   - name: is_unknown_member
     physicalName: is_unknown_member
     logicalType: boolean

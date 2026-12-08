@@ -40,7 +40,7 @@ schema:
     physicalName: transaction_id
     logicalType: string
     physicalType: varchar
-    description: The transaction's id (transactions.id). Purchases and refunds are rows of their own;
+    description: The transaction's id (transactions.id). Purchases and refunds are rows of their own,
       a refund points to its purchase in original_transaction_id.
     primaryKey: true
     primaryKeyPosition: 1
@@ -97,7 +97,7 @@ schema:
     logicalType: string
     physicalType: varchar
     description: 'Pending until it clears or is canceled (both final). A purchase is canceled only when
-      it would have broken its budget''s or card''s limit (ADR 0005); refunds are never canceled. Values:
+      it would have broken its budget''s or card''s limit (ADR 0005). Refunds are never canceled. Values:
       pending, cleared, canceled.'
   - name: amount
     physicalName: amount
@@ -114,7 +114,7 @@ schema:
     physicalName: original_amount
     logicalType: number
     physicalType: decimal(18,2)
-    description: The amount in the merchant's own currency, for a non-US merchant; null for US merchants.
+    description: The amount in the merchant's own currency, for a non-US merchant, null for US merchants.
   - name: original_currency
     physicalName: original_currency
     logicalType: string
@@ -129,7 +129,7 @@ schema:
     physicalName: cleared_at
     logicalType: timestamp
     physicalType: timestamp(6)
-    description: When the transaction cleared (UTC); null unless status is cleared.
+    description: When the transaction cleared (UTC), null unless status is cleared.
   - name: mcc
     physicalName: mcc
     logicalType: string
@@ -139,13 +139,13 @@ schema:
     physicalName: merchant_name
     logicalType: string
     physicalType: varchar
-    description: The merchant's clean name from dim_merchant, not the raw card statement descriptor; 'Unknown'
+    description: The merchant's clean name from dim_merchant, not the raw card statement descriptor, 'Unknown'
       with the unknown member.
   - name: merchant_category
     physicalName: merchant_category
     logicalType: string
     physicalType: varchar
-    description: The merchant's category from dim_merchant; 'unknown' with the unknown member.
+    description: The merchant's category from dim_merchant, 'unknown' with the unknown member.
   - name: original_transaction_id
     physicalName: original_transaction_id
     logicalType: string

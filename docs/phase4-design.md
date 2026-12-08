@@ -436,8 +436,8 @@ ADR 0042 records the decision.
    SQL engines could see the descriptions: a post-hook per gold model that sets every column's
    comment with `ALTER TABLE ... CHANGE COLUMN`, followed by `persist_docs` (dbt-athena runs it
    after post-hooks, so the table description returns too). It costs one Iceberg commit per
-   column per build (104 a run, no data scanned). Not built: it changes D1's mechanism, so it is
-   the owner's call.
+   column per build (104 a run, no data scanned). The owner chose to build it the same day: see
+   "The Iceberg comments" below.
 5. **B, Glue business metadata: not adopted, it stays the production answer.** Glossaries,
    terms and form types now have a Glue API (`CreateGlossary`, `CreateGlossaryTerm`,
    `AssociateGlossaryTerms` with column scope, generally available in November 2026 in 32
@@ -455,6 +455,29 @@ ADR 0042 records the decision.
    It would also mean turning on the catalog's asset discovery for the account, a standing
    setting outside Terraform. Visible only in the Glue console and through its own API: by
    D1's rule it stays the production answer, beside C.
+
+**The Iceberg comments (2026-12-08, the owner's choice after finding 4).** Every gold model has
+a post-hook, `iceberg_column_comments()` (`dbt/macros/iceberg_docs.sql`). For each described
+column it runs `ALTER TABLE ... CHANGE COLUMN c c <type> COMMENT '...'` with the declared
+type in Hive DDL spelling (`varchar` becomes `string`, `timestamp(6)` becomes `timestamp`); an
+unknown type fails the build. `persist_docs` still runs, after the post-hooks, and restores
+what Athena's rewrite of Glue's columns drops: the table description and the `pii` parameters.
+
+- **On `dev`:** all 67 nodes pass. Glue and Athena's `information_schema` hold the exact
+  rendered description on 104 of 104 columns, DuckDB 1.5.6 through the REST catalog shows a
+  comment on 104 of 104, and Glue keeps all 9 table descriptions and all 6 `pii` parameters.
+  The gold build took 205 s, against 98 s without the hook. The hook adds no Athena data scan.
+  The daily run needs a new task image (`scripts/image_push.sh`) to pick it up.
+- **Quoting in Athena's DDL:** a quote is escaped with a backslash. A doubled quote sends the
+  statement to the Trino parser, which rejects `CHANGE COLUMN`.
+- **No `;` in a column description.** Athena refuses a query whose text has a bare `;` before
+  more text, even inside a literal, and `\;` keeps its backslash. `\u003B` decoded to `;` when
+  sent with boto3, but stayed literal (`\u003B` in the Iceberg doc) when dbt-athena sent the
+  same text; the cause is not known. So the 22 descriptions that had one were reworded, the
+  macro fails the build on a `;`, and `test_gold_docs.py` fails first.
+- **No table comment in Iceberg:** Athena refuses `comment` as an Iceberg table property, so
+  the table description lives in Glue only. Athena and DuckDB show column comments but not the
+  table's.
 
 ## As built: slice 2 (2026-12-08)
 
