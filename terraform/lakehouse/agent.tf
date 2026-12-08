@@ -3,19 +3,22 @@
 # the agent's MCP server and the evaluation harness on the laptop; nothing runs in AWS between
 # questions. It reads lhs_gold (masked, ADR 0038) and nothing else: not silver, not lhs_stream,
 # not lhs_gold_pii, not truth, no _dev twins. It writes only its own Athena results, so a
-# CREATE TABLE AS fails in IAM. It may call one model, through one inference profile.
+# CREATE TABLE AS fails in IAM. It may call two named Claude models, each only through its US profile.
 
 locals {
   agent_db     = "lhs_gold"
   agent_prefix = "warehouse/${local.agent_db}" # "/" after it below keeps lhs_gold_pii and _dev out
 
-  # D3 (slice 3, AWS docs read 2026-12-08): Claude Opus 5.5 is served in-Region only in
-  # eu-west-2. From us-west-2 it is reached through the US geographic inference profile, which
-  # routes to these Regions. Bedrock authorizes the profile in the source Region and the
+  # D3 and D7 (slice 3, AWS docs read 2026-12-08): no current Claude model is served in-Region
+  # in us-west-2; each is reached through its US geographic inference profile, which routes to
+  # the destination Regions below. Bedrock authorizes the profile in the source Region and the
   # foundation model in every destination Region.
-  agent_model_id            = "anthropic.claude-opus-5-5"
-  agent_inference_profile   = "us.${local.agent_model_id}"
-  agent_profile_arn         = "arn:aws:bedrock:${var.region}:${var.showcase_account_id}:inference-profile/${local.agent_inference_profile}"
+  # The agent's model is the first one. Sonnet 4.6 since 2026-12-08: AWS declined this account
+  # any quota for Opus 5.5 (and every Claude model from Opus 4.7 on). Opus 5.5 stays granted so
+  # moving back when AWS allows it is a change to agent/ only. The org SCP names the same profiles.
+  agent_model_ids           = ["anthropic.claude-sonnet-4-6", "anthropic.claude-opus-5-5"]
+  agent_inference_profile   = "us.${local.agent_model_ids[0]}"
+  agent_profile_arns        = [for m in local.agent_model_ids : "arn:aws:bedrock:${var.region}:${var.showcase_account_id}:inference-profile/us.${m}"]
   agent_destination_regions = ["us-east-1", "us-east-2", "us-west-2"]
 }
 
@@ -94,26 +97,29 @@ data "aws_iam_policy_document" "agent" {
     resources = ["${aws_s3_bucket.zone["ops"].arn}/${local.athena_results_prefix}/agent/*"]
   }
 
-  # D3: the US geographic profile in the source Region, and the foundation model in each Region
-  # it may route to, only when reached through that profile. No other model, no other profile,
-  # and no direct InvokeModel on a foundation model.
+  # D3: the US geographic profiles in the source Region, and their foundation models in each
+  # Region they may route to, only when reached through one of those profiles. No other model,
+  # no other profile, and no direct InvokeModel on a foundation model.
   statement {
-    sid       = "InvokeOpusThroughUsProfile"
+    sid       = "InvokeThroughUsProfiles"
     effect    = "Allow"
     actions   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
-    resources = [local.agent_profile_arn]
+    resources = local.agent_profile_arns
   }
 
   statement {
-    sid       = "InvokeOpusInDestinationRegions"
-    effect    = "Allow"
-    actions   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
-    resources = [for r in local.agent_destination_regions : "arn:aws:bedrock:${r}::foundation-model/${local.agent_model_id}"]
+    sid     = "InvokeInDestinationRegions"
+    effect  = "Allow"
+    actions = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+    resources = [
+      for pair in setproduct(local.agent_destination_regions, local.agent_model_ids) :
+      "arn:aws:bedrock:${pair[0]}::foundation-model/${pair[1]}"
+    ]
 
     condition {
       test     = "StringEquals"
       variable = "bedrock:InferenceProfileArn"
-      values   = [local.agent_profile_arn]
+      values   = local.agent_profile_arns
     }
   }
 

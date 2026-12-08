@@ -237,10 +237,11 @@ matching "Working on ..." section below.
 
 - Read `docs/phase4-design.md` (D3-D7) and ADRs 0044-0045 first. Decisions recorded there are
   settled; if one looks wrong, say so instead of working around it.
-- Claude is reached only through Bedrock under the `lhs-agent` role, on the US inference
-  profile `us.anthropic.claude-opus-5-5`; never an Anthropic API key, IAM user or access key
-  (ADRs 0009, 0044). The org SCP exempts exactly that profile: a model change is an apply in
-  `terraform/org` too, with the owner's OK.
+- Claude is reached only through Bedrock under the `lhs-agent` role, on a US inference
+  profile: `us.anthropic.claude-sonnet-4-6` (the model, `config.MODEL`) or
+  `us.anthropic.claude-opus-5-5` (kept for when AWS grants it quota). Never an Anthropic API
+  key, IAM user or access key (ADRs 0009, 0044). The org SCP exempts exactly those profiles:
+  adding a model is an apply in `terraform/org` too, with the owner's OK.
 - Never give `lhs-agent` truth, silver, `lhs_stream` or `lhs_gold_pii` access, or any write.
   `run_query`'s SQL check is defence in depth; IAM is the guarantee, and `agent proof` must
   pass after any change to the role, the workgroup or the tools (ADR 0045).

@@ -58,6 +58,7 @@ class Usage:
     cache_write: int = 0
     cache_read: int = 0
     requests: int = 0
+    model: str = config.MODEL  # whose prices cost_usd uses
 
     def add(self, u: Any) -> None:
         self.input += u.input_tokens or 0
@@ -68,7 +69,7 @@ class Usage:
 
     @property
     def cost_usd(self) -> float:
-        p = config.PRICE_PER_MTOK
+        p = config.PRICES_PER_MTOK[self.model]
         return (
             self.input * p["input"]
             + self.output * p["output"]
@@ -108,7 +109,7 @@ def ask(
         tools=runnable_tools(tools),
         messages=[{"role": "user", "content": question}],
     )
-    usage = Usage()
+    usage = Usage(model=model)
     messages = []
     last = None
     for message in runner:

@@ -541,8 +541,8 @@ SQL. Recorded in
 [ADR 0044](adr/0044-the-agent-reaches-claude-through-bedrock-under-iam-with-no-keys.md) and
 [ADR 0045](adr/0045-the-agent-tools-are-our-own-mcp-server-run-locally-read-only-on-masked-gold.md).
 
-One thing is not done: no call to Opus 5.5 on Bedrock has succeeded yet. The account's applied
-quota for the model is 0 tokens per minute (finding 7). Model spend so far is $0.
+AWS declined this account any quota for Opus 5.5 (finding 7), so the agent's model is now
+Claude Sonnet 4.6, by the owner's decision (finding 8, D7 as built). Model spend so far is $0.
 
 **D3's verify items, answered before anything rests on them** (AWS docs through the read-only
 AWS MCP server, and the AWS Price List API with `lhs-showcase-readonly`, 2026-12-08):
@@ -644,8 +644,37 @@ AWS MCP server, and the AWS Price List API with `lhs-showcase-readonly`, 2026-12
    (L-A103A344), against an AWS default of 30,000,000. Every Claude model from Opus 4.7 on is
    at 0 in this account. Older models have quotas: Sonnet 4.6 6M, Opus 4.6 3M, Haiku 4.5 5M. AWS's
    knowledge center calls this an account-level restriction and says to contact AWS Support.
-   The case is the owner's step. Using an older model instead would change D7, which is the
-   owner's decision. Until then, `agent ask` and slice 4's harness cannot run.
+   The owner asked for the increase (30M, the default) through Service Quotas, which opened a
+   Support case. AWS declined it the same day. Model access "may depend on factors such as
+   regional availability, account history, and usage patterns", and is "subject to change
+   automatically as time passes".
+8. **D7 as built: the agent's model is Claude Sonnet 4.6** (`us.anthropic.claude-sonnet-4-6`),
+   the owner's decision on 2026-12-08 after the refusal. Opus 4.6 (3M tokens per minute) and
+   Sonnet 4.6 (6M) were the strongest models with quota. Prices per million tokens through the
+   US profile:
+
+   | Model | Input | Output | Cache write (5 min) | Cache read |
+   | --- | --- | --- | --- | --- |
+   | Sonnet 4.6 | $3.30 | $16.50 | $4.125 | $0.33 |
+   | Opus 4.6 | $5.50 | $27.50 | | |
+
+   Opus 4.6 costs more than Opus 5.5 would have. Sonnet 4.6 fits slice 4's 40 questions in
+   three arms inside the $25 budget (about $0.15 a question before caching, by D7's token
+   estimate). It needs no code change:
+   - adaptive thinking and explicit effort work (its default effort is `high`, and the agent
+     sets `high`);
+   - its minimum cacheable prompt is 1,024 tokens.
+
+   Opus 5.5 stays in both grants, so moving back when AWS allows it is one line in
+   `agent/src/lhs_agent/config.py`. Two applies, each with the owner's OK, each 0 to add,
+   1 to change, 0 to destroy:
+   - `terraform/org`: the SCP exemption lists both US profiles;
+   - `terraform/lakehouse`: `lhs-agent` may invoke both profiles, and each model only through
+     them.
+
+   Models before Opus 4.7 still need Anthropic's use-case form. `create-foundation-model-agreement`
+   refuses with "You have not filled out the request form" until the owner submits it in the
+   Bedrock console (runbook, step 12).
 
 **D5's proof** (`uv run agent proof`, as `lhs-agent`, 2026-12-08). Every check passed:
 

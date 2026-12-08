@@ -76,3 +76,14 @@ assumptions against AWS's docs and the account on 2026-12-08:
   agreement in place, invocation fails with `AccessDeniedException: ... is not available for
   this account`. AWS's guidance is a Support case. That is the owner's step, and model calls
   wait on it. Nothing in this decision changes, but the first successful call is still to come.
+
+## Amendment, 2026-12-08: the model is Claude Sonnet 4.6
+
+AWS declined the quota request for Opus 5.5 on the same day. The reason given was account
+history and usage patterns, and it "may change automatically as time passes". The owner chose
+Claude Sonnet 4.6 (`us.anthropic.claude-sonnet-4-6`), the cheapest of the two strongest models
+with quota (6M tokens per minute; $3.30 / $16.50 per million input / output tokens through the
+US profile). Everything above holds, with one change: the SCP exemption and `lhs-agent`'s grants
+now name two US profiles, Sonnet 4.6 and Opus 5.5. Opus 5.5 stays so that moving back is a
+change to `agent/` only. Sonnet 4.6 predates Opus 4.7, so the account also needs Anthropic's
+use-case form, the owner's step in the Bedrock console (runbook, step 12).

@@ -85,7 +85,9 @@ def test_ask_request_and_cost(make_tools) -> None:
     )
     a = model.ask("How many?", make_tools(), client=client)
     kw = client.kwargs
-    assert kw["model"] == "us.anthropic.claude-opus-5-5"
+    assert kw["model"] == config.MODEL
+    assert config.MODEL.startswith("us.anthropic.claude-")  # a US profile (ADR 0044)
+    assert config.MODEL in config.PRICES_PER_MTOK
     assert kw["thinking"] == {"type": "adaptive"}
     assert kw["output_config"] == {"effort": config.EFFORT}
     assert kw["system"][0]["cache_control"] == {"type": "ephemeral"}
@@ -97,3 +99,10 @@ def test_ask_request_and_cost(make_tools) -> None:
     want = (300 * p["input"] + 130 * p["output"] + 3000 * p["cache_write_5m"]
             + 3000 * p["cache_read"]) / 1e6  # fmt: skip
     assert a.usage.cost_usd == pytest.approx(want)
+
+
+def test_cost_uses_the_model_asked(make_tools) -> None:
+    client = FakeRunnerClient([_msg("ok", "end_turn", 1_000_000, 0, 0, 0)])
+    a = model.ask("x", make_tools(), client=client, model="us.anthropic.claude-opus-5-5")
+    assert client.kwargs["model"] == "us.anthropic.claude-opus-5-5"
+    assert a.usage.cost_usd == pytest.approx(4.40)

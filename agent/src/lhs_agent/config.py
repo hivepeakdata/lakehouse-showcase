@@ -13,10 +13,12 @@ DATABASE = "lhs_gold"  # masked gold, the only database lhs-agent can read (D5)
 WORKGROUP = "lhs-agent"  # enforced results prefix and scan cutoff (terraform/lakehouse/agent.tf)
 PROFILE = os.environ.get("LHS_AGENT_PROFILE", "lhs-agent")  # assumes lhs-agent from SSO
 
-# D3, verified in slice 3: Opus 5.5 is served in-Region only in eu-west-2; from us-west-2 it is
-# reached through the US geographic inference profile, the only one lhs-agent may invoke.
-MODEL = "us.anthropic.claude-opus-5-5"
-EFFORT = "high"  # D7: explicit (the model's default is medium)
+# D3, verified in slice 3: no current Claude model is served in-Region in us-west-2; each is
+# reached through its US geographic inference profile. lhs-agent (and the org SCP) allow two:
+# Sonnet 4.6, the agent's model since AWS declined this account Opus 5.5 quota (2026-12-08,
+# D7 as built), and Opus 5.5, kept for when AWS allows it. Switching is this line.
+MODEL = "us.anthropic.claude-sonnet-4-6"
+EFFORT = "high"  # D7: explicit (Sonnet 4.6's default is also high; Opus 5.5's is medium)
 MAX_TOKENS = 16000  # per response; non-streaming requests stay well inside the SDK's timeout
 MAX_ITERATIONS = 15  # model turns per question
 
@@ -41,15 +43,24 @@ class ToolConfig:
     metrics: bool = True
 
 
-# Bedrock's price for Claude Opus 5.5 through the US geographic profile, us-west-2, Standard
-# tier, USD per million tokens (AWS Price List API, AmazonBedrockFoundationModels, read
-# 2026-12-08). The global profile is 10% cheaper; the SCP exception names the US profile only.
-PRICE_PER_MTOK = {
-    "input": 4.40,
-    "output": 22.00,
-    "cache_write_5m": 5.50,
-    "cache_read": 0.22,
+# Bedrock's prices through the US geographic profiles, us-west-2, Standard tier, USD per
+# million tokens (AWS Price List API, AmazonBedrockFoundationModels, read 2026-12-08). The
+# global profiles are 10% cheaper; the SCP exception names the US profiles only.
+PRICES_PER_MTOK = {
+    "us.anthropic.claude-sonnet-4-6": {
+        "input": 3.30,
+        "output": 16.50,
+        "cache_write_5m": 4.125,
+        "cache_read": 0.33,
+    },
+    "us.anthropic.claude-opus-5-5": {
+        "input": 4.40,
+        "output": 22.00,
+        "cache_write_5m": 5.50,
+        "cache_read": 0.22,
+    },
 }
+PRICE_PER_MTOK = PRICES_PER_MTOK[MODEL]
 
 
 DEFAULT_TOOLS = ToolConfig()

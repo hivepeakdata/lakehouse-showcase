@@ -26,7 +26,7 @@ uv run agent proof                        # D5: masked reads, denials, CTAS, sca
 uv run agent serve                        # MCP on stdio; Claude Code starts it from ../.mcp.json
 ```
 
-`agent ask "<question>"` runs the tool runner on Bedrock
-(`us.anthropic.claude-opus-5-5`, adaptive thinking, explicit effort, cached system prompt and
-tools). It prints the SQL it ran, the tokens and the cost. It bills the AWS account, so keep it
-to a few questions.
+`agent ask "<question>"` runs the tool runner on Bedrock: `config.MODEL`, which is
+`us.anthropic.claude-sonnet-4-6` (ADR 0044's amendment), with adaptive thinking, explicit
+effort, and the system prompt and tools cached. It prints the SQL it ran, the tokens and the
+cost. It bills the AWS account, so keep it to a few questions.

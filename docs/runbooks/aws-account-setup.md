@@ -382,8 +382,17 @@ aws service-quotas get-service-quota --profile lhs-showcase-readonly --region us
 ```
 
 An applied value of 0 needs an AWS Support case (Service limit increase, Amazon Bedrock,
-us-west-2, the quota above) asking for the default. That is how this account was found on
-2026-12-08. Then check the agent's own access:
+us-west-2, the quota above) asking for the default. This account was found that way on
+2026-12-08, and AWS declined the increase, so the agent uses **Claude Sonnet 4.6**
+(`anthropic.claude-sonnet-4-6`, ADR 0044's amendment). Models before Claude Opus 4.7 need
+Anthropic's use-case form, once per account. Submit it in the Bedrock console, in us-west-2:
+**Model catalog**, Claude Sonnet 4.6, then the request or "submit use case details" button.
+The form asks about the company and the intended use; a personal portfolio project is a fair
+answer. Then create the agreement as above, with `--model-id anthropic.claude-sonnet-4-6`.
+Until the form is in, `create-foundation-model-agreement` fails with "You have not filled out
+the request form".
+
+Then check the agent's own access:
 
 ```bash
 aws sts get-caller-identity --profile lhs-agent   # assumed-role/lhs-agent

@@ -153,7 +153,13 @@ data "aws_iam_policy_document" "deny_other_regions" {
     condition {
       test     = "ArnNotLike"
       variable = "bedrock:InferenceProfileArn"
-      values   = ["arn:aws:bedrock:us-west-2:${aws_organizations_account.showcase.id}:inference-profile/us.anthropic.claude-opus-5-5"]
+      # The agent's profiles: Sonnet 4.6 (its model since AWS declined Opus 5.5 quota,
+      # 2026-12-08) and Opus 5.5 (kept for when AWS allows it). terraform/lakehouse's agent.tf
+      # grants the same two.
+      values = [
+        for m in ["anthropic.claude-sonnet-4-6", "anthropic.claude-opus-5-5"] :
+        "arn:aws:bedrock:us-west-2:${aws_organizations_account.showcase.id}:inference-profile/us.${m}"
+      ]
     }
   }
 }

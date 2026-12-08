@@ -54,7 +54,7 @@ def cmd_ask(args: argparse.Namespace) -> None:
     print(
         f"\n--- {u.requests} requests, {a.elapsed_s:.0f} s, stop {a.stop_reason}; tokens: "
         f"input {u.input}, cache write {u.cache_write}, cache read {u.cache_read}, "
-        f"output {u.output}; cost ${u.cost_usd:.4f} (Bedrock list price, US profile)"
+        f"output {u.output}; cost ${u.cost_usd:.4f} (Bedrock list price, {u.model})"
     )
 
 
