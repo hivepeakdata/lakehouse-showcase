@@ -716,7 +716,8 @@ AWS MCP server, and the AWS Price List API with `lhs-showcase-readonly`, 2026-12
   left under `ops/athena/agent/`; the ops bucket expires `athena/` after 7 days.
 - **Scan cutoff:** reading `fct_transactions` five times (about 266.7 MB against the
   209,715,200-byte cutoff) failed with "Bytes scanned limit was exceeded".
-- **The policy simulator agreed on 29 cases:**
+- **The policy simulator agreed on 27 cases** (first recorded as 29, a miscount; the rerun prints
+  27):
   - silver's PII tables and files, `lhs_gold_pii`, truth's tables and bucket, and the
     reconcile copies: explicit deny;
   - `lhs_silver.transactions`, `lhs_gold_dev`, any Glue create or update and any S3 put in
@@ -755,7 +756,8 @@ That is a question for the simulator's budget rule, and is left as a follow-up.
 - **The proof's checks need the right refusal.** A read or the direct CTAS passes only on "not
   authorized to perform". The cutoff check passes only on "Bytes scanned limit was exceeded".
   The tool's CTAS check passes only on its own refusal. A missing table, a syntax error or a
-  timeout now fails the proof. Before, any failure passed.
+  timeout now fails the proof. Before, any failure passed. Rerun with these checks the same day: all 43 OK. That
+  needed adaptive retries on IAM's policy simulator, which throttled after 13 calls.
 - **`describe_table`'s `unique_keys` is a list of column lists.** It now includes each mart's
   grain from its `unique_combination` test.
 - **Wording:** the role description and the profile output now name two models. That needs

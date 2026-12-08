@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from botocore.config import Config as BotoConfig
 
 from lhs_agent import config
 from lhs_agent.athena import AthenaRunner, QueryFailed
@@ -160,7 +161,11 @@ def cutoff(proof: Proof, tools: LakehouseTools, cutoff_bytes: int, sizes: dict[s
 
 
 def simulate(proof: Proof, admin_session: Any, account: str, buckets: dict[str, str]) -> None:
-    iam = admin_session.client("iam")
+    # SimulatePrincipalPolicy has a low rate limit, and the proof makes about 30 calls in a row:
+    # adaptive retries slow down on Throttling instead of failing the run.
+    iam = admin_session.client(
+        "iam", config=BotoConfig(retries={"max_attempts": 10, "mode": "adaptive"})
+    )
     role = f"arn:aws:iam::{account}:role/lhs-agent"
     region = config.REGION
     glue = f"arn:aws:glue:{region}:{account}"

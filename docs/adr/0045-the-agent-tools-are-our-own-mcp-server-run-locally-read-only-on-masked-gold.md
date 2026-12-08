@@ -59,7 +59,7 @@ cap, and it knows nothing of dbt's descriptions, keys or metrics.
   explicit deny.
 - **CTAS:** the tool refused it. Sent to Athena directly, it failed on `glue:CreateTable`.
 - **Scan cutoff:** a 267 MB query failed with "Bytes scanned limit was exceeded".
-- **Policy simulator:** it agreed on all 29 cases.
+- **Policy simulator:** it agreed on all 27 cases (first written as 29, a miscount).
 
 `docs/phase4-design.md`, "As built: slice 3", records the messages.
 
