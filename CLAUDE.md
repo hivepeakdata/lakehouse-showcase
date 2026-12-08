@@ -30,6 +30,7 @@ scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011), reg
                   image_push.sh: build and push the ECS task image (ADR 0022);
                   stream_produce.sh: create the topic, replay landing days to Kafka (ADR 0030);
                   contract_diff.py: the CI gate on contract versions (ADR 0036; tested in dbt/)
+                  cost_report.sh: what the showcase cost, from Cost Explorer, read-only (D7)
 contracts/gold/   generated ODCS v3 files, one per gold table (dbt/scripts/gen_contracts.py)
 contracts/kafka/  generated Avro schema of lhs.transactions.v2 (`sim avro-schema`, ADR 0041)
 Dockerfile        the pipeline task image (sim_run.sh and dbt_run.sh on ECS Fargate)
@@ -46,8 +47,10 @@ docs/
                          demo windows (complete; ADRs 0029-0034)
   phase3-design.md       phase 3: CI, data contracts, PII governance, cost write-up
                          (decided 2026-12-07, ADRs 0035-0041; slices 1, CI, 2,
-                         contracts, and 3, PII governance, built 2026-12-07; slice 4,
-                         the Kafka contract, 2026-12-08)
+                         contracts, and 3, PII governance, built 2026-12-07; slices 4,
+                         the Kafka contract, and 5, the cost write-up, 2026-12-08: complete)
+  cost.md                what the showcase cost (Cost Explorer, usage APIs, access logs) and
+                         what it would cost at other scales or in production (estimates)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
                          watching and stopping the showcase; opening and closing a streaming
                          window)
@@ -88,8 +91,9 @@ The simulator, S3 landing, bronze, silver and gold (dbt), Airflow and MotherDuck
 phase 1 is done (Airflow's slice 5, the unattended week, ran 2026-11-17 to 11-24:
 `docs/showcase-week.md`; MotherDuck's slices 1-3 passed 2026-12-02). Phase 2, streaming, is
 complete too: its slices 1-4 passed 2026-12-03 to 12-05 (`docs/streaming-design.md`).
-Phase 3's slices 1-4 are built (CI, contracts, PII governance, the Kafka contract; slice 4
-moved the stream to Avro on `lhs.transactions.v2`, ADR 0041); slice 5, the cost write-up, is next.
+Phase 3 is complete: slices 1-5 built 2026-12-07 to 12-08 (CI, contracts, PII governance, the
+Kafka contract, which moved the stream to Avro on `lhs.transactions.v2`, ADR 0041, and the cost
+write-up, `docs/cost.md`).
 Change any of them only to fix a bug or when a later phase needs something, and then follow the
 matching "Working on ..." section below.
 
@@ -332,6 +336,8 @@ cd terraform/<root>
 terraform fmt -recursive && terraform validate
 terraform init                            # backend in the management account's state bucket
 terraform plan                            # safe; apply/destroy only with the owner's OK
+# what it cost, read-only ($0.03 of Cost Explorer requests a run; see docs/cost.md)
+scripts/cost_report.sh --from 2026-12-01 --to 2026-12-09
 ```
 
 ## Conventions

@@ -4,8 +4,8 @@ Status: decided (2026-12-07): the owner accepted every recommendation in D1-D7 t
 Recorded in ADRs 0035-0041. D3 (Avro and the registry) was accepted as an optional slice and
 decided again with the owner on 2026-12-08: build it (option A, ADR 0041). Items marked
 "verify" are checked in the slice named before anything rests on them. Slices 1 (CI), 2
-(contracts) and 3 (PII governance) built 2026-12-07, slice 4 (the Kafka contract) 2026-12-08;
-see the "As built" sections.
+(contracts) and 3 (PII governance) built 2026-12-07, slices 4 (the Kafka contract) and 5 (the
+cost write-up) 2026-12-08: phase 3 is complete. See the "As built" sections.
 Depends on: [simulator design](simulator-design.md) (`platforms.yml` is the contract),
 [bronze design](bronze-design.md) (D5: strict schema per file and landing day, "the data
 contract story of phase 3, early"), [silver and gold design](silver-gold-design.md) (D5:
@@ -852,6 +852,55 @@ checkpoint deleted (10 objects), and the next plan empty.
   closed windows, 1,631 counted + 0 late = 1,631 events, 8 still open  OK`.
 - `mark_streamed` and `maintain` succeeded. Cost: about $0.60 by phase 2's per-hour figures (the
   endpoints bill a whole hour); the bill shows it a day or more later.
+
+## As built: slice 5
+
+Built 2026-12-08. No infrastructure change, no window; every AWS call read-only.
+
+**What was built**
+
+- `scripts/cost_report.sh`: three `ce get-cost-and-usage` queries (daily; by `RECORD_TYPE`,
+  by service and usage type with quantities, by the `root` tag), every page followed, printed
+  as four tables; `--accounts` adds one by linked account with ids cut to their last four
+  digits; `--raw DIR` keeps the responses. Default profile `lhs-showcase-readonly`, default
+  period the last 7 days. Each run bills $0.03. shellcheck clean.
+- [docs/cost.md](cost.md): what it has cost so far, a day, a run (daily and backfill), a
+  streaming hour, five "what if" estimates with their arithmetic, the production answer, the
+  cost decisions in one place, unit prices from the Price List API, and the data's limits.
+  Every number cites a source id with its read date.
+- A README link, and the phase lines here, in CLAUDE.md and in the README.
+
+**D7's "verify" items, answered**
+
+1. **The member account's read-only profile may call Cost Explorer and group by the tags.**
+   `ReadOnlyAccess` in the member account reads its own costs and accepts
+   `--group-by Type=TAG,Key=root`, but `ListCostAllocationTags` is refused ("Linked account
+   doesn't have access to cost allocation tags"): activation and listing stay with the
+   management account. So the script needs no new permission.
+2. **The tags work from 12-07's activation:** $0.038 tagged `lakehouse` on 12-07 (activated
+   21:41 UTC), and every charge but Cost Explorer's own requests on 12-08. Until then the
+   member account was the boundary, as the Airflow design's cost section already relied on.
+3. **The management account's costs need its profile.** There is no read-only permission set
+   there; its $0.16 to date was read with `lhs-mgmt-admin`, read calls only (`ce`, `budgets
+   describe-budget`, `freetier get-account-plan-state`). A billing read-only permission set is
+   the production answer, written down in cost.md, not built.
+
+**Findings**
+
+1. **The day costs $0.14, down from $0.48,** and the access logs tie it to the run: for the
+   12-07 day run they count 11,026 Tier-1 and 31,180 Tier-2 requests against Cost Explorer's
+   quiet-day 10,701 and 34,453. `reconcile`'s truth LISTs (9,727) are still 39% of a run.
+2. **A scale 0.1 backfill is about $0.70, and S3 requests are its largest item** ($0.39:
+   bronze's 191,534 GETs of landing and the simulator's 19,117 PUTs), more than Glue ($0.22).
+3. **The credits ended with November.** They covered all $18.93 of it; December shows none, and
+   the account reports a paid plan with $0 remaining. The budget counts credits, so it saw $0 in
+   November; December's $4.30 is billable.
+4. **Streaming endpoint-hours appear only on 12-05.** The 12-03 and 12-07 windows show MSK but
+   no interface-endpoint hours; left open in cost.md rather than explained away.
+5. **Slice 4's window will bill about $0.44, not $0.60**: the job ran 862 DPU-seconds, not the
+   whole 22 minutes. An estimate until 12-08 posts.
+6. **The Airflow design's showcase-week total moves from $3.38 to $3.42**: 11-24 was partial
+   when that was written; the November figures are now final.
 
 ## ADRs
 
