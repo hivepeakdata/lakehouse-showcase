@@ -307,6 +307,33 @@ aws sts get-caller-identity --profile lhs-simulator          # assumed-role/lhs-
 
 None should show `:root`.
 
+### 11. Lake Formation administrator (once, before phase 3's slice 3)
+
+`terraform/lakehouse` creates an LF-Tag, Lake Formation grants and opt-ins for `lhs_gold_pii`
+(ADR 0039), and only a data lake administrator may. The account's Lake Formation settings are
+not a Terraform resource: the provider's delete of `aws_lakeformation_data_lake_settings`
+empties the "IAM only" defaults for new databases and tables, so a `destroy` would leave every
+later database governed by Lake Formation. This setting is set once and survives every destroy,
+like the account itself.
+
+1. Sign in to the console with **AdministratorAccess** on `lakehouse-showcase`, region
+   **us-west-2**, and open **AWS Lake Formation**.
+2. If a **Welcome to Lake Formation** dialog appears, choose **Add myself** and **Get started**.
+   Otherwise: **Permissions**, **Administrative roles and tasks**, **Data lake
+   administrators**, **Add**, choose the `AWSReservedSSO_AdministratorAccess_...` role,
+   **Confirm**.
+3. Change nothing else. In particular, don't untick **Use only IAM access control for new
+   databases** or **for new tables** under **Data Catalog settings**: every phase relies on them
+   (`IAM_ALLOWED_PRINCIPALS`), and only `lhs_gold_pii`'s prefix is meant to use Lake Formation.
+4. Check, with the read-only profile:
+
+   ```bash
+   aws lakeformation get-data-lake-settings --profile lhs-showcase-readonly --region us-west-2
+   ```
+
+   `DataLakeAdmins` lists the AdministratorAccess role, and both `Create...DefaultPermissions`
+   still grant `ALL` to `IAM_ALLOWED_PRINCIPALS`.
+
 ---
 
 ## If something goes wrong

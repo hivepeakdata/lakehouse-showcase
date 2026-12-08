@@ -11,6 +11,8 @@ locals {
     lhs_staging = "Staging: dbt views over bronze (cast, trim, coalesce the merchant column)"
     lhs_silver  = "Silver: deduplicated row versions and current rows, Iceberg tables built by dbt"
     lhs_gold    = "Gold: dimensions, facts and marts, Iceberg tables built by dbt"
+    # Phase 3 slice 3 (ADR 0038): the raw values of gold's masked columns, for named roles only.
+    lhs_gold_pii = "Gold PII: raw values of the columns lhs_gold masks, Iceberg tables built by dbt (ADR 0038)"
   }
   dbt_databases = merge(
     local.dbt_layers,
@@ -19,7 +21,8 @@ locals {
 
   # Silver and gold data sits under warehouse/<database>... beside bronze. The prefix pattern
   # covers both `lhs_silver.db/` and dbt-athena's `<s3_data_dir>/<schema>/` naming (settled in
-  # slice 2) and the _dev twins. Staging has no data (views), so it gets no S3 prefix.
+  # slice 2) and the _dev twins, and warehouse/lhs_gold* covers lhs_gold_pii (ADR 0038) too.
+  # Staging has no data (views), so it gets no S3 prefix.
   dbt_write_prefixes = ["warehouse/lhs_silver", "warehouse/lhs_gold"]
 
   # --- Truth (ADR 0017) -----------------------------------------------------------------------
@@ -61,6 +64,9 @@ locals {
   workgroups = {
     dbt       = "dbt pipeline runs (lhs-dbt): staging, silver, gold, maintenance"
     reconcile = "Reconciliation against truth (lhs-reconcile), read-only on every table"
+    # Phase 3 slice 3 (pii.tf): the two roles that read lhs_gold_pii through Lake Formation.
+    pii-reader = "Raw names and emails in lhs_gold_pii (lhs-pii-reader, ADR 0039)"
+    finance    = "Raw names, emails and EINs in lhs_gold_pii (lhs-finance, ADR 0039)"
   }
   athena_results_prefix = "athena"
   dbt_artifacts_prefix  = "dbt" # dbt_run.sh: <date>/<run id>/run_results.json, manifest.json
