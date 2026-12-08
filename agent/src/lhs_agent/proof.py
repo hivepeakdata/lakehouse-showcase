@@ -66,6 +66,16 @@ def _tool(tools: LakehouseTools, sql: str) -> tuple[dict[str, Any] | None, str |
         return None, str(e)
 
 
+# What a real refusal says. A check passes only on these, so a syntax error, a missing table or
+# a timeout can't pass for a denial when the proof is rerun.
+IAM_DENIED = "not authorized to perform"
+CUTOFF_EXCEEDED = "bytes scanned limit was exceeded"
+
+
+def iam_denied(err: str | None) -> bool:
+    return err is not None and IAM_DENIED in err
+
+
 def full_read_sql(table: str, columns: list[str]) -> str:
     """Reads every column of a table once (a count per column, added up), to measure its full
     scan. One sum, not a count per column, so the cutoff probe below can use the value: an
@@ -116,7 +126,7 @@ def reads(proof: Proof, tools: LakehouseTools, pii_tables: list[str]) -> None:
     for schema, table in targets:
         res, err = _tool(tools, f"SELECT count(*) FROM {schema}.{table}")
         proof.line(
-            res is None,
+            iam_denied(err),
             f"run_query reads {schema}.{table}: "
             + (f"denied: {err}" if res is None else f"ALLOWED ({res['rows']})"),
         )
@@ -124,13 +134,15 @@ def reads(proof: Proof, tools: LakehouseTools, pii_tables: list[str]) -> None:
 
 def writes(proof: Proof, tools: LakehouseTools, athena: AthenaRunner) -> None:
     ctas = f"CREATE TABLE {config.DATABASE}.agent_write_probe AS SELECT 1 AS x"
-    res, err = _tool(tools, ctas)
-    proof.line(res is None, f"run_query CREATE TABLE AS: {err or 'ALLOWED'}")
+    _, err = _tool(tools, ctas)
+    proof.line(
+        (err or "").startswith("query refused"), f"run_query CREATE TABLE AS: {err or 'ALLOWED'}"
+    )
     try:
         athena.run(ctas, max_rows=1)
         proof.line(False, "Athena CREATE TABLE AS as lhs-agent, past the tool: ALLOWED")
     except QueryFailed as e:
-        proof.line(True, f"Athena CREATE TABLE AS as lhs-agent, past the tool: denied: {e}")
+        proof.line(iam_denied(str(e)), f"Athena CREATE TABLE AS as lhs-agent, past the tool: {e}")
 
 
 def cutoff(proof: Proof, tools: LakehouseTools, cutoff_bytes: int, sizes: dict[str, int]) -> None:
@@ -140,9 +152,8 @@ def cutoff(proof: Proof, tools: LakehouseTools, cutoff_bytes: int, sizes: dict[s
     one = full_read_sql(table, cols)
     sql = "SELECT sum(n) FROM (\n" + "\nUNION ALL\n".join([one] * copies) + "\n) AS reads"
     res, err = _tool(tools, sql)
-    reason = (err or "").lower()
     proof.line(
-        res is None and ("cutoff" in reason or "exhausted" in reason or "limit" in reason),
+        CUTOFF_EXCEEDED in (err or "").lower(),
         f"run_query reading {table} {copies} times (~{copies * sizes[table]:,} bytes, cutoff "
         f"{cutoff_bytes:,}): " + (f"refused: {err}" if res is None else "ALLOWED"),
     )

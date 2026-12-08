@@ -17,7 +17,7 @@ from anthropic import AnthropicBedrock, beta_tool
 from anthropic.lib.tools import ToolError
 
 from lhs_agent import config
-from lhs_agent.prompt import SYSTEM_PROMPT
+from lhs_agent.prompt import system_prompt
 from lhs_agent.tools import DOCS, AgentToolError, LakehouseTools
 
 
@@ -103,7 +103,13 @@ def ask(
         model=model,
         max_tokens=config.MAX_TOKENS,
         max_iterations=config.MAX_ITERATIONS,
-        system=[{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
+        system=[
+            {
+                "type": "text",
+                "text": system_prompt(tools.tool_config),
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
         thinking={"type": "adaptive"},
         output_config={"effort": effort},
         tools=runnable_tools(tools),

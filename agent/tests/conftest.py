@@ -115,6 +115,16 @@ MANIFEST = {
         "t1": _test("model.lhs.dim_user", "unique", "user_key", ["model.lhs.dim_user"]),
         "t2": _test("model.lhs.dim_user", "not_null", "user_key", ["model.lhs.dim_user"]),
         "t3": _test("model.lhs.dim_user", "not_null", "is_unknown_member", ["model.lhs.dim_user"]),
+        "t5": {
+            "resource_type": "test",
+            "attached_node": "model.lhs.fct_transactions",
+            "column_name": None,
+            "test_metadata": {
+                "name": "unique_combination",
+                "kwargs": {"columns": ["account_key", "transaction_key"]},
+            },
+            "depends_on": {"nodes": ["model.lhs.fct_transactions"]},
+        },
         "t4": _test(
             "model.lhs.fct_transactions",
             "relationships",

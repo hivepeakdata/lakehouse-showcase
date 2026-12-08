@@ -60,7 +60,4 @@ PRICES_PER_MTOK = {
         "cache_read": 0.22,
     },
 }
-PRICE_PER_MTOK = PRICES_PER_MTOK[MODEL]
-
-
 DEFAULT_TOOLS = ToolConfig()

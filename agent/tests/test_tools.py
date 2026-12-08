@@ -20,7 +20,7 @@ def test_describe_table(make_tools) -> None:
     out = json.loads(make_tools().describe_table("lhs_gold.dim_user"))
     assert out["table"] == "lhs_gold.dim_user"
     assert out["contract_version"] == "2.0"
-    assert out["unique_keys"] == ["user_key"]
+    assert out["unique_keys"] == [["user_key"]]
     email = next(c for c in out["columns"] if c["name"] == "email")
     assert email == {
         "name": "email",
@@ -33,6 +33,7 @@ def test_describe_table(make_tools) -> None:
 def test_describe_table_references(make_tools) -> None:
     out = json.loads(make_tools().describe_table("fct_transactions"))
     assert out["references"] == {"account_key": "dim_account.account_key"}
+    assert out["unique_keys"] == [["account_key", "transaction_key"]]  # a unique_combination
     assert out["description"] == "One row per transaction."  # dbt's text over Glue's
 
 

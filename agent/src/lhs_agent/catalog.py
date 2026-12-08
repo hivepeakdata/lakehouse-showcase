@@ -56,6 +56,7 @@ class DbtManifest:
                 },
                 "unique": set(),
                 "not_null": set(),
+                "combinations": [],
                 "references": {},
                 "_uid": uid,
             }
@@ -69,6 +70,10 @@ class DbtManifest:
             model = by_uid[t["attached_node"]]
             if meta.get("name") in ("unique", "not_null") and col:
                 model[meta["name"]].add(col)
+            elif meta.get("name") == "unique_combination":  # data_tests/generic, the marts' grain
+                cols = (meta.get("kwargs") or {}).get("columns")
+                if cols:
+                    model["combinations"].append(list(cols))
             elif meta.get("name") == "relationships" and col:
                 other = [u for u in t["depends_on"]["nodes"] if u != t["attached_node"]]
                 if other and other[0] in names:
@@ -141,8 +146,10 @@ class Catalog:
             "Parameters", {}
         ).get("contract_version")
         if dbt:
-            keys = sorted(dbt["unique"] & dbt["not_null"])
-            out["unique_keys"] = keys
+            # Each key is a list of columns: a single unique, not-null column, or a table's
+            # grain from its unique_combination test (the marts').
+            keys = [[c] for c in sorted(dbt["unique"] & dbt["not_null"])]
+            out["unique_keys"] = keys + dbt["combinations"]
             out["references"] = dict(sorted(dbt["references"].items()))
         cols = []
         for c in glue_cols:

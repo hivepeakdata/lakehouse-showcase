@@ -105,6 +105,6 @@ output "agent_role_arn" {
 }
 
 output "agent_inference_profile" {
-  description = "The Bedrock inference profile lhs-agent may invoke (phase 4 D3)."
+  description = "The agent's Bedrock inference profile (phase 4 D3, D7 as built); lhs-agent may also invoke Opus 5.5's."
   value       = local.agent_inference_profile
 }

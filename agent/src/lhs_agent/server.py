@@ -9,12 +9,12 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from lhs_agent.prompt import SYSTEM_PROMPT
+from lhs_agent.prompt import system_prompt
 from lhs_agent.tools import DOCS, AgentToolError, LakehouseTools
 
 
 def build_server(tools: LakehouseTools) -> MCPServer:
-    server = MCPServer(name="lhs-agent", instructions=SYSTEM_PROMPT)
+    server = MCPServer(name="lhs-agent", instructions=system_prompt(tools.tool_config))
     for fn in tools.functions():
         server.tool(
             name=fn.__name__,

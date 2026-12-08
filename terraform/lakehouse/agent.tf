@@ -24,7 +24,7 @@ locals {
 
 resource "aws_iam_role" "agent" {
   name               = "lhs-agent"
-  description        = "The agent's tools and model calls: read masked lhs_gold through Athena, invoke one Claude model on Bedrock (ADRs 0044-0045)"
+  description        = "The agent's tools and model calls: read masked lhs_gold through Athena, invoke two named Claude models on Bedrock through their US profiles (ADRs 0044-0045)"
   assume_role_policy = data.aws_iam_policy_document.sso_admin_trust.json
 }
 

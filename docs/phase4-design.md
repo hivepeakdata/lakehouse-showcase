@@ -740,6 +740,27 @@ was Claude Code's own, not Bedrock, because of finding 7. Athena cost under a te
 Along the way it noticed six open budget periods over their limit, each with pending spend.
 That is a question for the simulator's budget rule, and is left as a follow-up.
 
+**Review fixes (2026-12-08):**
+- **The system prompt now depends on the arm (D6).** It had named the metrics and repeated
+  catalog facts in every arm: the unknown member, money and time types, and the masking
+  formats. That handed arms 1 and 2 part of what they are meant to lack. Now
+  `prompt.system_prompt(ToolConfig)` adds:
+  - the catalog facts only when descriptions are on;
+  - the metric names and `list_metrics` only when metrics are on.
+
+  The safety rules hold in every arm, including that personal data is masked and must not be
+  worked around. A test checks each arm's prompt for the other arms' words. Arm 1's prompt and
+  tools may fall below Sonnet 4.6's 1,024-token minimum for caching. That costs a little more,
+  and doesn't change the score.
+- **The proof's checks need the right refusal.** A read or the direct CTAS passes only on "not
+  authorized to perform". The cutoff check passes only on "Bytes scanned limit was exceeded".
+  The tool's CTAS check passes only on its own refusal. A missing table, a syntax error or a
+  timeout now fails the proof. Before, any failure passed.
+- **`describe_table`'s `unique_keys` is a list of column lists.** It now includes each mart's
+  grain from its `unique_combination` test.
+- **Wording:** the role description and the profile output now name two models. That needs
+  an apply: 0 to add, 1 to change (the role's description), 0 to destroy.
+
 ## ADRs (to write as the slices land)
 
 - 0042: gold's descriptions are generated where they can be and required everywhere; dbt
