@@ -385,12 +385,26 @@ An applied value of 0 needs an AWS Support case (Service limit increase, Amazon 
 us-west-2, the quota above) asking for the default. This account was found that way on
 2026-12-08, and AWS declined the increase, so the agent uses **Claude Sonnet 4.6**
 (`anthropic.claude-sonnet-4-6`, ADR 0044's amendment). Models before Claude Opus 4.7 need
-Anthropic's use-case form, once per account. Submit it in the Bedrock console, in us-west-2:
-**Model catalog**, Claude Sonnet 4.6, then the request or "submit use case details" button.
-The form asks about the company and the intended use; a personal portfolio project is a fair
-answer. Then create the agreement as above, with `--model-id anthropic.claude-sonnet-4-6`.
-Until the form is in, `create-foundation-model-agreement` fails with "You have not filled out
-the request form".
+Anthropic's use-case form, once per account. The console no longer has the Playground that
+showed it, and the Workbench runs prompts without it, but the API refuses with "Model use case
+details have not been submitted for this account". So submit it through the API, as admin. The
+field names are from the Bedrock user guide, "Request access to models"; `intendedUsers` is
+`0` internal, `1` external or `2` both:
+
+```bash
+cat > /tmp/ftu.json <<'JSON'
+{"companyName": "<company>", "companyWebsite": "<https://...>", "intendedUsers": "0",
+ "industryOption": "Technology", "otherIndustryOption": "",
+ "useCases": "Personal portfolio project: a read-only analytics agent that answers questions with SQL over a small, simulated dataset in our own AWS account. No end users, no customer data."}
+JSON
+aws bedrock put-use-case-for-model-access --profile lhs-showcase-admin --region us-west-2 \
+    --form-data fileb:///tmp/ftu.json
+aws bedrock get-use-case-for-model-access --profile lhs-showcase-readonly --region us-west-2
+```
+
+Then create the agreement as above, with `--model-id anthropic.claude-sonnet-4-6`. Until the
+form is in, `create-foundation-model-agreement` fails with "You have not filled out the request
+form". Afterwards the agreement shows `PENDING` for a while, then `AVAILABLE`.
 
 Then check the agent's own access:
 

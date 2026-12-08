@@ -542,7 +542,8 @@ SQL. Recorded in
 [ADR 0045](adr/0045-the-agent-tools-are-our-own-mcp-server-run-locally-read-only-on-masked-gold.md).
 
 AWS declined this account any quota for Opus 5.5 (finding 7), so the agent's model is now
-Claude Sonnet 4.6, by the owner's decision (finding 8, D7 as built). Model spend so far is $0.
+Claude Sonnet 4.6, by the owner's decision (finding 8, D7 as built). Its first agent call
+answered correctly for $0.05 (finding 9).
 
 **D3's verify items, answered before anything rests on them** (AWS docs through the read-only
 AWS MCP server, and the AWS Price List API with `lhs-showcase-readonly`, 2026-12-08):
@@ -672,9 +673,26 @@ AWS MCP server, and the AWS Price List API with `lhs-showcase-readonly`, 2026-12
    - `terraform/lakehouse`: `lhs-agent` may invoke both profiles, and each model only through
      them.
 
-   Models before Opus 4.7 still need Anthropic's use-case form. `create-foundation-model-agreement`
-   refuses with "You have not filled out the request form" until the owner submits it in the
-   Bedrock console (runbook, step 12).
+   Models before Opus 4.7 still need Anthropic's use-case form. The console no longer has the
+   Playground that showed it, and the Workbench ran prompts without it. But the API refused
+   twice:
+   - `create-foundation-model-agreement` with "You have not filled out the request form";
+   - `InvokeModel` with a 404, "Model use case details have not been submitted for this
+     account".
+
+   The form went in through `PutUseCaseForModelAccess`, as admin, with the owner's answers. The
+   agreement went from `PENDING` to `AVAILABLE` in about a minute. The first call still got the
+   404, and a call about two minutes later succeeded (runbook, step 12).
+9. **The first agent call on Bedrock** (2026-12-08, `uv run agent ask`, as `lhs-agent`). The
+   question was "How many active cards are there, by card type?". The agent:
+   - used the `active_cards` metric's definition, excluding the unknown member;
+   - ran one query on `dim_card` (1,028 bytes);
+   - answered virtual 1,018 and physical 144, which an independent query matched.
+
+   It made 4 model requests in 16 s. Tokens: 9,960 input, 1,174 cache write, 3,522 cache read
+   (the cached system prompt and tools, read on each later request), 746 output. Cost: $0.0512
+   at Bedrock's list price. The conversation itself (tool results) is not cached, so it is most
+   of the input; a cache breakpoint on the messages is a lever for slice 4.
 
 **D5's proof** (`uv run agent proof`, as `lhs-agent`, 2026-12-08). Every check passed:
 
