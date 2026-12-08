@@ -1,0 +1,32 @@
+# agent
+
+Phase 4's agent: an MCP server of four read-only tools on masked `lhs_gold`, run on the owner's
+machine as the `lhs-agent` role, and the same tools on Claude through Amazon Bedrock
+(ADRs [0044](../docs/adr/0044-the-agent-reaches-claude-through-bedrock-under-iam-with-no-keys.md)
+and [0045](../docs/adr/0045-the-agent-tools-are-our-own-mcp-server-run-locally-read-only-on-masked-gold.md);
+design: [phase 4](../docs/phase4-design.md), D3-D7).
+
+| Tool | What it returns |
+| --- | --- |
+| `list_tables` | gold's tables, with dbt's description of each |
+| `describe_table` | columns and types (Glue), descriptions, `pii` classes, unique keys, references and the contract version (dbt manifest) |
+| `list_metrics` | slice 2's MetricFlow metrics, from `dbt/target/semantic_manifest.json` |
+| `run_query` | one `SELECT` or `WITH ... SELECT` in workgroup `lhs-agent`: a row limit of at most 1,000, at most 100 rows returned, bytes scanned |
+
+Needs: the `lhs-agent` profile (runbook step 12), and `dbt/target/` from `dbt parse` (no AWS).
+
+```bash
+uv sync
+uv run pytest                             # fake Glue and Athena, no model, no network
+uv run ruff check . && uv run ruff format .
+uv run agent tools list_tables            # one tool, as lhs-agent (LHS_AGENT_PROFILE)
+uv run agent tools describe_table fct_transactions
+uv run agent tools run_query "SELECT count(*) FROM dim_user"
+uv run agent proof                        # D5: masked reads, denials, CTAS, scan cutoff, simulator
+uv run agent serve                        # MCP on stdio; Claude Code starts it from ../.mcp.json
+```
+
+`agent ask "<question>"` runs the tool runner on Bedrock
+(`us.anthropic.claude-opus-5-5`, adaptive thinking, explicit effort, cached system prompt and
+tools). It prints the SQL it ran, the tokens and the cost. It bills the AWS account, so keep it
+to a few questions.

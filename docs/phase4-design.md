@@ -532,6 +532,167 @@ its independent check on `dev`, and `tests/test_metrics.py` lists them without A
    target, so the checks run on `dev` only. A metric's meaning is a contract: changing it needs
    an ADR, as a column's meaning does (ADR 0040).
 
+## As built: slice 3 (2026-12-08)
+
+**Built and proved; model calls waiting on AWS.** `lhs-agent`, its workgroup and the SCP
+exemption are applied. The MCP server works in Claude Code. D5's proof passes with every denial
+recorded below. The demo ([agent-demo.md](agent-demo.md)) answered three questions with their
+SQL. Recorded in
+[ADR 0044](adr/0044-the-agent-reaches-claude-through-bedrock-under-iam-with-no-keys.md) and
+[ADR 0045](adr/0045-the-agent-tools-are-our-own-mcp-server-run-locally-read-only-on-masked-gold.md).
+
+One thing is not done: no call to Opus 5.5 on Bedrock has succeeded yet. The account's applied
+quota for the model is 0 tokens per minute (finding 7). Model spend so far is $0.
+
+**D3's verify items, answered before anything rests on them** (AWS docs through the read-only
+AWS MCP server, and the AWS Price List API with `lhs-showcase-readonly`, 2026-12-08):
+
+1. **Opus 5.5 is not served in-Region in us-west-2.** Its Bedrock model card: "In-Region
+   inference with the bare model ID is available in `eu-west-2` (London) only. From any other
+   Region, use a geo or global inference profile ID." From us-west-2 that is
+   `us.anthropic.claude-opus-5-5` (routes to us-east-1, us-east-2 and us-west-2) or
+   `global.anthropic.claude-opus-5-5` (any commercial Region). The `bedrock-mantle` endpoint,
+   which the SDK's `AnthropicBedrockMantle` client uses, is offered only in us-east-1,
+   ap-southeast-4 and us-gov-west-1, so the agent uses `AnthropicBedrock` on `bedrock-runtime`
+   (which AWS recommends for new applications anyway). Explicit prompt caching works there
+   (at least 512 tokens per checkpoint, at most 4); `tool_choice` takes `auto` and `none` only.
+2. **The region SCP blocks the US profile.** For a geographic profile Bedrock authorizes the
+   profile in the source Region and the foundation model in every destination Region; an SCP
+   that denies a destination Region fails the whole request ("Geographic cross-Region
+   inference", SCP requirements). `lhs-deny-other-regions` denies everything outside us-west-2.
+   The narrowest change AWS documents: keep the deny, and exempt evaluations that carry
+   `bedrock:InferenceProfileArn` equal to our one profile (`ArnNotLike`). Nothing else carries
+   that key, so every other request outside us-west-2 is still denied, and the call itself must
+   still be made in us-west-2. In `terraform/org/organization.tf`: 0 to add, 1 to change (the
+   SCP), 0 to destroy. **Approved by the owner and applied, 2026-12-08.** The global
+   profile would also need `aws:RequestedRegion = unspecified` (or the same exemption) and
+   would route outside the US; not proposed.
+3. **Price, us-west-2, Standard tier, per million tokens** (Price List,
+   `AmazonBedrockFoundationModels`, "Claude Opus 5.5 (Amazon Bedrock Edition)"): through the
+   US profile, input $4.40, output $22.00, cache write $5.50 (5 minutes) or $8.80 (1 hour),
+   cache read $0.22. Through the global profile $4.00 / $20.00 / $5.00 / $8.00 / $0.20, which
+   equals Anthropic's first-party price; the geographic profile costs 10% more. D7's estimate
+   ($0.18 a question before caching) becomes about $0.20 at the US profile's rates. The model is
+   billed through AWS Marketplace, so Cost Explorer shows it under the provider, not Bedrock.
+4. **No use-case form.** Anthropic's first-time-use form applies to models before Claude Opus
+   4.7. Instead, the first invocation in the account starts an AWS Marketplace subscription
+   (product `prod-e5xo6z26ie45g`), which needs `aws-marketplace:Subscribe`,
+   `ViewSubscriptions` and `Unsubscribe` on the caller and a valid payment method; after that
+   every role in the account can invoke without them. So `lhs-agent` gets no Marketplace
+   permission, and the owner makes the first call once, as admin (runbook). The subscription is
+   account-level and survives `destroy`.
+5. **D4 D, an AWS-published MCP server: not adopted.** The closest is awslabs'
+   `aws-dataprocessing-mcp-server` (0.1.28). Running a query needs `--allow-write` and reading
+   its rows needs `--allow-sensitive-data-access`; with both, the same server also creates and
+   deletes workgroups, data catalogs and saved queries (IAM would refuse them, but the tools
+   are offered to the model), it has no row cap, and it knows nothing of the dbt manifest or the
+   metrics. Its read-only check (SELECT, WITH, SHOW, DESCRIBE, EXPLAIN) is close to ours. It
+   stays the answer for general Athena work, as AWS's own MCP server is for account questions.
+
+**Built:**
+
+- **`terraform/lakehouse/agent.tf`:** `lhs-agent` and its policy, plus the `lhs-agent` workgroup
+  (in `silver_gold.tf`). Applied with the owner's OK: 3 to add, 6 to change, 0 to destroy. The
+  changes were the 4 role policies whose documents read the workgroup map, re-read with the same
+  content, and the two uploaded copies of the spec, stale since slice 1's `description` key. The
+  next plan was empty.
+- **The `agent/` project:** the four tools, the MCP server, the Bedrock client, `agent proof`,
+  and 41 tests with fake Glue, fake Athena and no model. CI runs them (`agent` in the matrix).
+  `.mcp.json` at the repo root starts the server for Claude Code. The `lhs-agent` profile is in
+  the runbook (step 12), and `agent/README.md` lists the commands.
+
+- **Descriptions come from the dbt manifest, types from Glue.** Prod `lhs_gold` in Glue has no
+  table or column descriptions yet (it predates slice 1's `persist_docs`; the next prod build
+  from a new image writes them), so `describe_table` takes dbt's text and falls back to Glue's.
+  Either way it is the same text (ADR 0042).
+- **`list_metrics` imports slice 2's `dbt/scripts/metrics_catalog.py`** by path and calls its
+  `load_metrics`; nothing is copied.
+- **Ablation switches for slice 4:** `ToolConfig(descriptions, metrics)` drops descriptions,
+  keys and `pii` classes (arm 1: names and types only) and the metrics tool.
+
+**More findings:**
+
+6. **The scan cutoff is 200 MiB, set from measurement** (`agent proof --measure`, 2026-12-08).
+   A full read of every column, as `lhs-agent`, scanned:
+
+   | Table | Bytes |
+   | --- | --- |
+   | `fct_transactions` | 53,335,843 |
+   | `mart_account_monthly_spend` | 1,163,336 |
+   | `mart_budget_period_spend` | 388,657 |
+   | `dim_card` | 175,016 |
+   | `dim_merchant` | 157,088 |
+   | `dim_budget` | 143,884 |
+   | `bridge_account_user` | 134,733 |
+   | `dim_account` | 85,072 |
+   | `dim_user` | 80,986 |
+
+   All nine tables together are 55.7 MB. The workgroup's cutoff is 209,715,200 bytes, about 4×
+   the largest table, which leaves room for joins and stops a runaway query. It started at 1 GB.
+   The change was a second apply with the owner's OK; Terraform reported 1 changed. Lesson: a
+   probe written as `count(*)` over a `UNION ALL` of single-row aggregates scanned 0 bytes,
+   because Athena's optimizer answered it without reading data. The probe sums column counts
+   instead.
+7. **The account's Bedrock quota for Opus 5.5 is 0.** The first call, as admin, did not start
+   the Marketplace subscription that finding 4 expected: the model's `agreementAvailability`
+   stayed `NOT_AVAILABLE`. The agreement was created explicitly, as admin
+   (`list-foundation-model-agreement-offers`, then `create-foundation-model-agreement`), and it
+   is now `AVAILABLE`. The call still fails, as admin and as `lhs-agent`, with
+   `AccessDeniedException: anthropic.claude-opus-5-5 is not available for this account`.
+   Service Quotas show why. The applied value for "Cross-region model inference tokens per
+   minute for Anthropic Claude Opus 5.5" (L-A4430697) is 0, and so is the global one
+   (L-A103A344), against an AWS default of 30,000,000. Every Claude model from Opus 4.7 on is
+   at 0 in this account. Older models have quotas: Sonnet 4.6 6M, Opus 4.6 3M, Haiku 4.5 5M. AWS's
+   knowledge center calls this an account-level restriction and says to contact AWS Support.
+   The case is the owner's step. Using an older model instead would change D7, which is the
+   owner's decision. Until then, `agent ask` and slice 4's harness cannot run.
+
+**D5's proof** (`uv run agent proof`, as `lhs-agent`, 2026-12-08). Every check passed:
+
+- **`dim_user`:** `run_query` returned 2,196 emails, 0 unmasked (e.g. `b***@atkinsconstruction.com`).
+- **Silver, `lhs_stream` and `lhs_gold_dev`:** reads of silver's four PII tables
+  (`business_entities`, `users` and their `_versions`), plus `lhs_silver.transactions`,
+  `lhs_stream.transaction_events` and `lhs_gold_dev.dim_user`, were denied at the database,
+  before any table: "Insufficient permissions to execute the query. User:
+  arn:aws:sts::…:assumed-role/lhs-agent/… is not authorized to perform: glue:GetDatabase on
+  resource: arn:aws:glue:us-west-2:…:database/lhs_silver because no identity-based policy allows
+  the glue:GetDatabase action".
+- **`lhs_gold_pii`, truth and the reconcile copies:** reads of `dim_user_pii`,
+  `dim_business_entity_pii`, `lhs_truth.users`, `lhs_truth.transactions` and
+  `lhs_reconcile.truth_users` were denied: "… not authorized to perform: glue:GetDatabase on
+  resource: …:database/lhs_gold_pii with an explicit deny in an identity-based policy" (and the
+  same for `lhs_truth` and `lhs_reconcile`).
+- **CTAS:** through `run_query`, it was refused before Athena ("only a SELECT (or WITH ...
+  SELECT) query is allowed"). Sent to Athena directly as `lhs-agent`: "… not authorized to
+  perform: glue:CreateTable on resource: arn:aws:glue:us-west-2:…:catalog because no
+  identity-based policy allows the glue:CreateTable action". Athena added that files may be
+  left under `ops/athena/agent/`; the ops bucket expires `athena/` after 7 days.
+- **Scan cutoff:** reading `fct_transactions` five times (about 266.7 MB against the
+  209,715,200-byte cutoff) failed with "Bytes scanned limit was exceeded".
+- **The policy simulator agreed on 29 cases:**
+  - silver's PII tables and files, `lhs_gold_pii`, truth's tables and bucket, and the
+    reconcile copies: explicit deny;
+  - `lhs_silver.transactions`, `lhs_gold_dev`, any Glue create or update and any S3 put in
+    gold: implicit deny;
+  - gold's tables and files, and both Bedrock actions on the profile: allowed;
+  - the foundation model, with the profile's ARN, in us-east-1, us-east-2 and us-west-2:
+    allowed, which shows the SCP exemption and the role's grant;
+  - a direct foundation-model call and any other model: implicit deny.
+
+**The demo** ([agent-demo.md](agent-demo.md)): a fresh Claude Code session in this repo used
+only the `lhs-agent` MCP tools to answer three questions:
+
+- spend per month, June to November 2026, by slice 2's `spend` metric;
+- the top three merchant categories in November with their shares (professional services
+  21.08%, air travel 17.90%, lodging 13.97%);
+- budgets over their limit in their most recent complete period (none, by period type).
+
+It made 5 `run_query` calls, scanning 3.9 MB in all, and gave its SQL for each answer. The model
+was Claude Code's own, not Bedrock, because of finding 7. Athena cost under a tenth of a cent.
+
+Along the way it noticed six open budget periods over their limit, each with pending spend.
+That is a question for the simulator's budget rule, and is left as a follow-up.
+
 ## ADRs (to write as the slices land)
 
 - 0042: gold's descriptions are generated where they can be and required everywhere; dbt

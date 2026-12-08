@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "lhs-agent": {
+      "command": "uv",
+      "args": ["run", "--quiet", "--project", "agent", "agent", "serve"],
+      "env": { "LHS_AGENT_PROFILE": "lhs-agent" }
+    }
+  }
+}

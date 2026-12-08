@@ -67,6 +67,8 @@ locals {
     # Phase 3 slice 3 (pii.tf): the two roles that read lhs_gold_pii through Lake Formation.
     pii-reader = "Raw names and emails in lhs_gold_pii (lhs-pii-reader, ADR 0039)"
     finance    = "Raw names, emails and EINs in lhs_gold_pii (lhs-finance, ADR 0039)"
+    # Phase 4 slice 3 (agent.tf): the agent's run_query, read-only on masked lhs_gold.
+    agent = "The agent's queries (lhs-agent): read-only on masked lhs_gold (ADR 0045)"
   }
   athena_results_prefix = "athena"
   dbt_artifacts_prefix  = "dbt" # dbt_run.sh: <date>/<run id>/run_results.json, manifest.json
@@ -74,6 +76,15 @@ locals {
   # Cost guard per query (D7): 1 GiB is about four times all of bronze at scale 0.1 (~265 MB),
   # so a full refresh fits and a runaway query stops at about half a cent. Raise for scale 1.
   athena_bytes_cutoff = 1024 * 1024 * 1024
+
+  # Per-workgroup overrides. The agent's (phase 4 D5), set in slice 3 from gold measured as
+  # lhs-agent on 2026-12-08 (`agent proof --measure`, every column of each table read once):
+  # fct_transactions 53.3 MB, all nine tables 55.7 MB. 200 MiB is about four times the largest
+  # table, so any question that reads all of gold fits with room for a self-join and growth,
+  # and a runaway query stops at about a tenth of a cent.
+  athena_bytes_cutoffs = {
+    agent = 200 * 1024 * 1024
+  }
 }
 
 # --- Databases ---------------------------------------------------------------------------------
@@ -169,7 +180,7 @@ resource "aws_athena_workgroup" "lhs" {
   configuration {
     enforce_workgroup_configuration    = true
     publish_cloudwatch_metrics_enabled = true
-    bytes_scanned_cutoff_per_query     = local.athena_bytes_cutoff
+    bytes_scanned_cutoff_per_query     = lookup(local.athena_bytes_cutoffs, each.key, local.athena_bytes_cutoff)
 
     engine_version {
       selected_engine_version = "Athena engine version 3"

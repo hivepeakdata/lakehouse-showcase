@@ -98,3 +98,13 @@ output "pii_reader_role_arns" {
   description = "Roles that read lhs_gold_pii through Lake Formation (phase 3 slice 3, ADR 0039)."
   value       = { for k, r in aws_iam_role.pii_reader : k => r.arn }
 }
+
+output "agent_role_arn" {
+  description = "lhs-agent: the agent's MCP server and harness, read-only on masked lhs_gold (ADR 0045)."
+  value       = aws_iam_role.agent.arn
+}
+
+output "agent_inference_profile" {
+  description = "The Bedrock inference profile lhs-agent may invoke (phase 4 D3)."
+  value       = local.agent_inference_profile
+}

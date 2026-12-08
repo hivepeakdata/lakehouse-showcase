@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [simulator, spark, dbt, airflow, motherduck]
+        project: [simulator, spark, dbt, airflow, motherduck, agent]
         include:
           # The simulator's cold run builds ~16 cached runs; the design doc's command builds
           # them in parallel (simulator slice 4, xdist with a file lock per run).

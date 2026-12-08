@@ -334,6 +334,62 @@ like the account itself.
    `DataLakeAdmins` lists the AdministratorAccess role, and both `Create...DefaultPermissions`
    still grant `ALL` to `IAM_ALLOWED_PRINCIPALS`.
 
+### 12. The agent's profile and its model (once, before phase 4's slice 3)
+
+The agent (`agent/`, ADRs 0044-0045) runs on the laptop as `lhs-agent`, which exists once
+`terraform/lakehouse` is applied. Add to `~/.aws/config`, like `lhs-dbt`:
+
+```ini
+[profile lhs-agent]
+role_arn = arn:aws:iam::<showcase_account_id>:role/lhs-agent
+source_profile = lhs-showcase-admin
+region = us-west-2
+```
+
+Claude Opus 5.5 is an AWS Marketplace product on Bedrock. There is no use-case form for it
+(that applies only to Anthropic models before Claude Opus 4.7), but the first call in the account
+starts the Marketplace subscription, which needs Marketplace permissions `lhs-agent`
+deliberately lacks, and a valid payment method on the account. Make that first call once, as
+admin, after the region SCP's Bedrock exception is applied (`terraform/org`, phase 4 D3):
+
+```bash
+aws bedrock-runtime converse --profile lhs-showcase-admin --region us-west-2 \
+    --model-id us.anthropic.claude-opus-5-5 --inference-config maxTokens=64 \
+    --messages '[{"role":"user","content":[{"text":"Reply with OK."}]}]'
+```
+
+It costs well under a cent. The subscription can take up to 15 minutes to settle; until then
+calls may fail with `AccessDeniedException`. It is account-level, so it survives every `destroy`
+of `terraform/lakehouse`.
+
+On 2026-12-08 the first call did not create the agreement. If
+`aws bedrock get-foundation-model-availability --model-id anthropic.claude-opus-5-5` still shows
+`agreementAvailability` `NOT_AVAILABLE`, create it explicitly, as admin:
+
+```bash
+aws bedrock list-foundation-model-agreement-offers --profile lhs-showcase-admin \
+    --region us-west-2 --model-id anthropic.claude-opus-5-5   # note the offerToken
+aws bedrock create-foundation-model-agreement --profile lhs-showcase-admin \
+    --region us-west-2 --model-id anthropic.claude-opus-5-5 --offer-token <offerToken>
+```
+
+If calls still fail with "`anthropic.claude-opus-5-5` is not available for this account", check
+the quota. A new account can have 0 tokens per minute applied for newer Claude models:
+
+```bash
+aws service-quotas get-service-quota --profile lhs-showcase-readonly --region us-west-2 \
+    --service-code bedrock --quota-code L-A4430697   # cross-region, Opus 5.5
+```
+
+An applied value of 0 needs an AWS Support case (Service limit increase, Amazon Bedrock,
+us-west-2, the quota above) asking for the default. That is how this account was found on
+2026-12-08. Then check the agent's own access:
+
+```bash
+aws sts get-caller-identity --profile lhs-agent   # assumed-role/lhs-agent
+cd agent && uv run agent tools list_tables
+```
+
 ---
 
 ## If something goes wrong

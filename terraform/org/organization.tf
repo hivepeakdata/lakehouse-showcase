@@ -142,6 +142,19 @@ data "aws_iam_policy_document" "deny_other_regions" {
       variable = "aws:RequestedRegion"
       values   = ["us-west-2"]
     }
+
+    # Phase 4 D3 (slice 3): Claude Opus 5.5 reaches us-west-2 only through the US geographic
+    # inference profile, and Bedrock authorizes the foundation model in every Region the profile
+    # may route to (us-east-1, us-east-2, us-west-2). Those evaluations carry
+    # bedrock:InferenceProfileArn; nothing else does, and a missing key makes ArnNotLike true,
+    # so every other request outside us-west-2 is still denied. The call itself must still be
+    # made in us-west-2, where the profile lives (AWS docs, "Geographic cross-Region inference",
+    # SCP requirements, read 2026-12-08).
+    condition {
+      test     = "ArnNotLike"
+      variable = "bedrock:InferenceProfileArn"
+      values   = ["arn:aws:bedrock:us-west-2:${aws_organizations_account.showcase.id}:inference-profile/us.anthropic.claude-opus-5-5"]
+    }
   }
 }
 

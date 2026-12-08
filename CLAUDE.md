@@ -49,10 +49,12 @@ docs/
                          (decided 2026-12-07, ADRs 0035-0041; slices 1, CI, 2,
                          contracts, and 3, PII governance, built 2026-12-07; slices 4,
                          the Kafka contract, and 5, the cost write-up, 2026-12-08: complete)
-  phase4-design.md       phase 4 (decided 2026-12-08, ADRs 0042-0047 to come): gold
+  phase4-design.md       phase 4 (decided 2026-12-08, ADRs 0042-0047): gold
                          descriptions and metrics, an agent on Bedrock with read-only tools
                          on masked gold, evaluated against truth; optional slice 5,
-                         Snowflake and Cortex Analyst on the same evaluation
+                         Snowflake and Cortex Analyst on the same evaluation (slices 1-2
+                         built 2026-12-08; slice 3, the agent, built and proved, model calls
+                         waiting on the account's Bedrock quota)
   cost.md                what the showcase cost (Cost Explorer, usage APIs, access logs) and
                          what it would cost at other scales or in production (estimates)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
@@ -91,6 +93,15 @@ airflow/          workflows for MWAA Serverless (uv project, Python 3.12; ADRs 0
   tests/                 pytest, no network: task rules, templates vs Terraform, D5's table
   local/                 run.sh: the same YAML in local Docker Airflow (UI, screenshots)
   gate/                  slice 1's gate templates, kept for the record (not deployed)
+agent/            phase 4's agent (uv): an MCP server of four read-only tools on masked lhs_gold,
+                  run locally as lhs-agent; the same tools serve the SDK's tool runner on
+                  Bedrock (ADRs 0044-0045)
+  src/lhs_agent/         tools.py (list_tables, describe_table, list_metrics, run_query),
+                         sql_guard.py (one SELECT, row limit), catalog.py (Glue + dbt manifest),
+                         athena.py, server.py (MCP), model.py (Bedrock client, tool runner),
+                         prompt.py, proof.py (`agent proof`, D5)
+  tests/                 fake Glue, fake Athena, no model, no network
+.mcp.json         Claude Code's config for the agent's MCP server (`agent serve`)
 ```
 
 The simulator, S3 landing, bronze, silver and gold (dbt), Airflow and MotherDuck are complete:
@@ -222,6 +233,23 @@ matching "Working on ..." section below.
   version (status FAILURE): a schema change is done only when the next plan is empty and
   `sim stream --create-only` resolves the version.
 
+## Working on the agent (phase 4, agent/)
+
+- Read `docs/phase4-design.md` (D3-D7) and ADRs 0044-0045 first. Decisions recorded there are
+  settled; if one looks wrong, say so instead of working around it.
+- Claude is reached only through Bedrock under the `lhs-agent` role, on the US inference
+  profile `us.anthropic.claude-opus-5-5`; never an Anthropic API key, IAM user or access key
+  (ADRs 0009, 0044). The org SCP exempts exactly that profile: a model change is an apply in
+  `terraform/org` too, with the owner's OK.
+- Never give `lhs-agent` truth, silver, `lhs_stream` or `lhs_gold_pii` access, or any write.
+  `run_query`'s SQL check is defence in depth; IAM is the guarantee, and `agent proof` must
+  pass after any change to the role, the workgroup or the tools (ADR 0045).
+- Tool functions stay plain Python in `tools.py`, shared by the MCP server and the tool
+  runner; the evaluation must use the same functions. `list_metrics` imports
+  `dbt/scripts/metrics_catalog.py`; never copy it.
+- Model calls cost money: keep runs small, and report tokens and cost (`agent ask` prints
+  both). Tests never call a model or AWS.
+
 ## Working on Terraform and AWS
 
 - Read `docs/s3-landing-design.md` and ADRs 0009-0012 first (and `docs/bronze-design.md` or
@@ -250,8 +278,8 @@ matching "Working on ..." section below.
 - Least privilege: every policy names its buckets and actions; no `*` resources on data actions.
   Write policies with `aws_iam_policy_document` data sources, not JSON strings.
 - AWS CLI profiles (from `aws configure sso`): `lhs-mgmt-admin`, `lhs-showcase-admin`,
-  `lhs-showcase-readonly`, `lhs-simulator` (assumes `lhs-simulator-writer`), `lhs-dbt` and
-  `lhs-reconcile` (assume the roles of the same names). Roots in the
+  `lhs-showcase-readonly`, `lhs-simulator` (assumes `lhs-simulator-writer`), `lhs-dbt`,
+  `lhs-reconcile` and `lhs-agent` (assume the roles of the same names). Roots in the
   member account use `lhs-mgmt-admin` for the state backend and `lhs-showcase-admin` for the
   provider. Use the read-only profile for looking around.
 - Shell scripts: `bash` with `set -euo pipefail`, checked with `shellcheck`.
@@ -321,6 +349,13 @@ uv run pytest                             # spec checks, no AWS
 # the pipeline's command (D9): prod by default, DBT_TARGET=dev for the _dev databases
 AWS_PROFILE=lhs-dbt ../scripts/dbt_run.sh day 2026-11-02     # also: backfill [D], maintain
 AWS_PROFILE=lhs-reconcile ../scripts/dbt_run.sh reconcile
+uv run ruff check . && uv run ruff format .
+```
+
+```bash
+cd agent                                  # phase 4's agent (uv), see "Working on the agent"
+uv sync
+uv run pytest                             # fake Glue and Athena, no model, no network
 uv run ruff check . && uv run ruff format .
 ```
 
