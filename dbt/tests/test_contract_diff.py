@@ -205,9 +205,71 @@ def test_gold_reads_only_enforced_models() -> None:
     assert cd.load_gold(gold(GOLD, enforced=False)) == {}
 
 
+def test_gold_tests_are_not_its_contract() -> None:
+    """Accepted values on a gold column are a test (deviation 3), not a versioned contract."""
+    text = gold(GOLD).replace("- not_null", "- accepted_values: {arguments: {values: [a, b]}}")
+    assert "accepted_values" in text
+    assert cd.load_gold(text) == cd.load_gold(gold(GOLD))
+
+
 def test_gold_nullability_is_not_its_contract() -> None:
     """Athena enforces no constraints, so a not_null test moving is not a schema change."""
     assert cd.load_gold(gold(GOLD))["gold:dim_x"].columns["amount"].nullable is None
+
+
+# --- A major bump needs an ADR (ADR 0036 point 5) -----------------------------------------
+
+RENAMED = [("x_key", "varchar"), ("total", "decimal(18,2)"), GOLD[2]]
+
+
+@pytest.mark.parametrize(
+    ("adrs", "ok"),
+    [
+        ({}, False),  # no ADR
+        ({"docs/adr/0099-unrelated.md": "# ADR 0099: something else"}, False),
+        ({"docs/adr/0099-x.md": "dim_xy renamed"}, False),  # a longer name doesn't count
+        ({"docs/adr/0099-x.md": "# ADR 0099: dim_x v2 renames amount to total"}, True),
+    ],
+)
+def test_a_major_bump_needs_an_adr_naming_the_table(adrs: dict[str, str], ok: bool) -> None:
+    result = cd.diff(cd.load_gold(gold(GOLD)), cd.load_gold(gold(RENAMED, "2.0")))
+    assert result.major_bumps == ["gold:dim_x"] and not result.errors
+    cd.check_adrs(result, adrs)
+    assert (not result.errors) is ok, result.errors
+
+
+def test_a_minor_bump_needs_no_adr() -> None:
+    result = cd.diff(cd.load_gold(gold(GOLD)), cd.load_gold(gold([*GOLD, ("n", "date")], "1.1")))
+    assert result.major_bumps == []
+    cd.check_adrs(result, {})
+    assert not result.errors
+
+
+def test_added_adrs_reads_commits_and_the_working_tree(tmp_path, monkeypatch) -> None:
+    """The git side: files added under docs/adr/ between two commits, or to the working tree
+    (untracked included)."""
+    import subprocess
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    (tmp_path / "docs/adr").mkdir(parents=True)
+    (tmp_path / "docs/adr/0001-old.md").write_text("old")
+    git("add", "."), git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "docs/adr/0002-new.md").write_text("dim_x v2")
+    git("add", "."), git("commit", "-qm", "head")
+    monkeypatch.setattr(cd, "REPO", tmp_path)
+    assert cd.added_adrs(base, git("rev-parse", "HEAD")) == {"docs/adr/0002-new.md": "dim_x v2"}
+    (tmp_path / "docs/adr/0003-draft.md").write_text("draft")  # untracked
+    assert set(cd.added_adrs(base, None)) == {"docs/adr/0002-new.md", "docs/adr/0003-draft.md"}
 
 
 # --- The repo's own contracts ---------------------------------------------------------------

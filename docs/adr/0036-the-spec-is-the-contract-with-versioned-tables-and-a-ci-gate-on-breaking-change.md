@@ -32,7 +32,8 @@ Applied in phase 3's slice 2 (2026-12-07; [phase 3 design](../phase3-design.md),
 slice 2"): a change point 3 doesn't name as additive is treated as breaking (making a column
 nullable, adding a non-nullable column); gold's contract is its column names and types, which
 is what dbt enforces; a new table, a first push or a base without versions passes, and a
-removed table warns rather than fails, having no version left to bump.
+removed table warns rather than fails, having no version left to bump. Point 5 is checked too
+(slice 2 review): a major bump fails unless the same change adds an ADR that names the table.
 
 ## Alternatives considered
 
@@ -43,8 +44,8 @@ removed table warns rather than fails, having no version left to bump.
 
 ## Consequences
 
-- A breaking change can still be made, but not silently: CI demands a version bump, and the
-  bump is the reminder to write the ADR.
+- A breaking change can still be made, but not silently: CI demands a version bump and an ADR
+  naming the table, in the same change.
 - Bronze's strict schema check (D5) and the version tell the same story at run time and at
   commit time.
 - No consumer can propose a change by editing a contract file; the producer owns the schema.

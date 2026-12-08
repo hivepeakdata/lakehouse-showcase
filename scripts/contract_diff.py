@@ -7,7 +7,8 @@ Two kinds of contract are compared between a base commit and the new tree:
   distribution's keys, as silver's tests read them, silver-gold D5);
 - gold's published contract, one per model of `dbt/models/gold/_gold.yml` with an enforced
   dbt contract (`gold:<model>`, ADR 0037): column names and data types, which is what dbt
-  enforces (Athena has no constraints, so gold declares no nullability).
+  enforces (Athena has no constraints, so gold declares no nullability, and its tests, accepted
+  values included, are tests, not contract).
 
 Every change is classified by ADR 0036's rules. Additive (minor): a new nullable column, a wider
 decimal (no less integer and fractional room), a new accepted value. Everything else is breaking
@@ -15,6 +16,8 @@ decimal (no less integer and fractional room), a new accepted value. Everything 
 non-nullable, fewer accepted values, and any change the rules don't name as additive (making a
 column nullable, for one: a reader that relied on a value now sees nulls). A breaking change
 needs the next major version, an additive one any higher version; a version never goes down.
+A major version bump also needs an ADR added in the same change (ADR 0036 point 5): a new file
+in docs/adr/ that names the table, so an unrelated ADR doesn't count.
 
 Not failures: a new table (nothing to compare), a table without a version at the base (the
 commit that introduces versions), a first push (no base). A removed table is reported as a
@@ -44,6 +47,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 SPEC_PATH = "simulator/config/platforms.yml"
+ADR_DIR = "docs/adr"
 GOLD_PATH = "dbt/models/gold/_gold.yml"
 PLATFORM = "expense_product"
 
@@ -76,6 +80,7 @@ class Result:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     report: list[str] = field(default_factory=list)
+    major_bumps: list[str] = field(default_factory=list)  # tables whose major version moved
 
 
 def parse_version(v: str | None) -> tuple[int, int] | None:
@@ -122,15 +127,6 @@ def load_spec(text: str | None) -> dict[str, Contract]:
     }
 
 
-def _gold_accepted(col: dict[str, Any]) -> frozenset[str] | None:
-    for test in col.get("data_tests") or []:
-        if isinstance(test, dict) and "accepted_values" in test:
-            body = test["accepted_values"]
-            values = (body.get("arguments") or body).get("values")
-            return frozenset(str(v) for v in values)
-    return None
-
-
 def load_gold(text: str | None) -> dict[str, Contract]:
     """Gold's contracts: the models of a _gold.yml text whose dbt contract is enforced."""
     if text is None:
@@ -143,10 +139,7 @@ def load_gold(text: str | None) -> dict[str, Contract]:
         out[f"gold:{m['name']}"] = Contract(
             version=(cfg.get("meta") or {}).get("contract_version"),
             columns={
-                c["name"]: Column(
-                    data_type=str(c.get("data_type", "")).lower().replace(" ", ""),
-                    accepted=_gold_accepted(c),
-                )
+                c["name"]: Column(data_type=str(c.get("data_type", "")).lower().replace(" ", ""))
                 for c in m.get("columns") or []
             },
         )
@@ -263,7 +256,21 @@ def diff(old: dict[str, Contract], new: dict[str, Contract]) -> Result:
             )
         elif new_v != old_v:
             result.report.append(f"{table}: {o.version} -> {n.version}")
+        if new_v[0] > old_v[0]:
+            result.major_bumps.append(table)
     return result
+
+
+def check_adrs(result: Result, added_adrs: dict[str, str]) -> None:
+    """A major version bump needs an ADR added in the same change that names the table
+    (ADR 0036 point 5). `added_adrs` is path -> text of every file added under docs/adr/."""
+    for table in result.major_bumps:
+        name = table.split(":", 1)[1]
+        if not any(re.search(rf"\b{re.escape(name)}\b", text) for text in added_adrs.values()):
+            result.errors.append(
+                f"{table}: major version bump without an ADR; add one in {ADR_DIR}/ that names "
+                f"{name} (ADR 0036)"
+            )
 
 
 # --- Git ------------------------------------------------------------------------------------
@@ -288,6 +295,17 @@ def _read(ref: str | None, path: str) -> str | None:
         return p.read_text() if p.exists() else None
     done = _git("show", f"{ref}:{path}")
     return done.stdout if done.returncode == 0 else None
+
+
+def added_adrs(base: str, head: str | None) -> dict[str, str]:
+    """Path -> text of the files added under docs/adr/ from base to head (or to the working
+    tree, staged, unstaged and untracked)."""
+    added = _git(
+        "diff", "--name-only", "--diff-filter=A", base, *([head] if head else []), "--", ADR_DIR
+    ).stdout.split()
+    if head is None:
+        added += _git("ls-files", "--others", "--exclude-standard", "--", ADR_DIR).stdout.split()
+    return {path: _read(head, path) or "" for path in added}
 
 
 def contracts_at(ref: str | None) -> dict[str, Contract]:
@@ -320,6 +338,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     result = diff(contracts_at(base), contracts_at(head))
+    if result.major_bumps:
+        check_adrs(result, added_adrs(base, head))
     print(f"contract diff: {base[:12]} -> {head[:12] if head else 'working tree'}")
     for line in result.report:
         print(f"  {line}")

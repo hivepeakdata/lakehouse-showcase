@@ -617,6 +617,14 @@ declaration from the model's node in dbt's graph, so no column list is copied.
   models. Remember to `destroy` `terraform/lakehouse` when the stack is no longer needed (ADR
   0012); this slice applied nothing.
 
+**Review (2026-12-07).** Two fixes to `contract_diff.py`. First, ADR 0036 point 5 was only
+named in the error message: the gate's green run (47940865708) bumped `dim_merchant` to 2.0 with
+no ADR. Now a major version bump also needs a file added under `docs/adr/` in the same change
+(the push's range, or the working tree, untracked included) that names the table as a word, so
+an unrelated ADR doesn't count. Second, gold's loader read `accepted_values` tests as contract,
+against deviation 3; it now reads names and types only (no gold column had one, so nothing
+changed). Tests cover both, the ADR rule also against a temporary git repo.
+
 ## ADRs
 
 - [0035](adr/0035-ci-runs-every-check-on-push-without-cloud-credentials.md): CI runs every
