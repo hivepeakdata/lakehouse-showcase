@@ -152,13 +152,18 @@ def duckdb_sql(table: Table, columns: list[tuple[str, str]], database: str) -> s
     )
 
 
-def current_snapshots(session, schemas: tuple[str, ...]) -> list[Table]:
-    """Every table's current snapshot, from the metadata file its Glue entry names."""
+def current_snapshots(
+    session, schemas: tuple[str, ...], skip: frozenset[tuple[str, str]] = frozenset()
+) -> list[Table]:
+    """Every table's current snapshot, from the metadata file its Glue entry names. `skip`:
+    (schema, table) pairs the session may not open (phase 3: silver's raw PII tables)."""
     glue, s3 = session.client("glue"), session.client("s3")
     tables = []
     for schema in schemas:
         for page in glue.get_paginator("get_tables").paginate(DatabaseName=schema):
             for t in page["TableList"]:
+                if (schema, t["Name"]) in skip:
+                    continue
                 location = t["Parameters"]["metadata_location"]
                 bucket, key = location.removeprefix("s3://").split("/", 1)
                 meta = json.loads(s3.get_object(Bucket=bucket, Key=key)["Body"].read())

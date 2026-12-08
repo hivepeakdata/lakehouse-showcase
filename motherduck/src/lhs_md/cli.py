@@ -1,4 +1,4 @@
-"""`md secret | counts | check | queries`: MotherDuck and plain DuckDB over silver and gold (ADRs 0026-0027).
+"""`md secret | counts | check | queries | pii`: MotherDuck and plain DuckDB over silver and gold (ADRs 0026-0027).
 
 AWS credentials are always the lhs-motherduck role's short-lived session credentials, assumed
 from the owner's SSO session (aws_session); DuckDB's own credential chain can't follow an
@@ -183,6 +183,25 @@ def cmd_queries(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def cmd_pii(args: argparse.Namespace) -> None:
+    import boto3
+    import botocore.session
+
+    from lhs_md.pii import run
+
+    acct = account_id()
+    engines = {}
+    if not args.no_motherduck:
+        cmd_secret(args)
+        engines["motherduck"] = connect_motherduck
+    if not args.no_local:
+        engines["duckdb"] = lambda: connect_local(acct)
+    source = botocore.session.Session(profile=PROFILE).get_scoped_config()["source_profile"]
+    admin = boto3.Session(profile_name=source, region_name=REGION)
+    if not run(admin, acct, f"lhs-{acct}-lakehouse", engines, DATABASE):
+        sys.exit(1)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="md", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(required=True)
@@ -192,6 +211,9 @@ def main() -> None:
     chk = sub.add_parser("check", help="cross-engine fingerprint: Athena vs MotherDuck vs DuckDB")
     chk.add_argument("--no-motherduck", action="store_true", help="skip MotherDuck")
     chk.add_argument("--no-local", action="store_true", help="skip plain DuckDB")
+    pii = sub.add_parser("pii", help="PII proof: denied raw reads, masked emails, LF grants")
+    pii.add_argument("--no-motherduck", action="store_true", help="skip MotherDuck")
+    pii.add_argument("--no-local", action="store_true", help="skip plain DuckDB")
     qs = sub.add_parser("queries", help="showcase queries on Athena and MotherDuck, with cost")
     qs.add_argument("--show", type=int, default=5, help="rows to print per query")
     for name, fn in (
@@ -199,6 +221,7 @@ def main() -> None:
         ("counts", cmd_counts),
         ("check", cmd_check),
         ("queries", cmd_queries),
+        ("pii", cmd_pii),
     ):
         sub.choices[name].set_defaults(fn=fn)
     args = parser.parse_args()

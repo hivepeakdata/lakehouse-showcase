@@ -14,6 +14,7 @@ from collections.abc import Callable
 import boto3
 
 from lhs_md import fingerprint as fp
+from lhs_md.pii import denied_silver_tables
 
 ATHENA_PROFILE = "lhs-dbt"
 ATHENA_WORKGROUP = "lhs-dbt"
@@ -109,7 +110,10 @@ def check(
     database: str,
 ) -> bool:
     """engines: name -> function returning a DuckDB connection with `database` attached."""
-    tables = fp.current_snapshots(md_session, schemas)
+    # Silver's raw PII tables are denied to lhs-motherduck (ADR 0038), so no engine but Athena
+    # can read them; they are compared as far as Athena goes by reconcile instead.
+    skip = frozenset(("lhs_silver", t) for t in denied_silver_tables())
+    tables = fp.current_snapshots(md_session, schemas, skip)
     athena = Athena(region)
     a_cols = athena_columns(athena, schemas)
     print(
