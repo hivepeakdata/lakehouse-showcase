@@ -1,6 +1,6 @@
 # ADR 0030: Kafka messages are landing rows, keyed by transaction id, as JSON
 
-- Status: Accepted by the owner, 2026-12-02
+- Status: Accepted by the owner, 2026-12-02. Message format superseded by [ADR 0041](0041-kafka-messages-are-avro-under-the-glue-schema-registry.md) (2026-12-08): v2 is Avro under the Glue Schema Registry; v1 and this ADR's JSON stay as the record of phase 2.
 - Date: 2026-12-02
 
 ## Context

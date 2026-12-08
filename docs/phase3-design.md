@@ -1,11 +1,11 @@
 # Phase 3 design (CI, data contracts, PII governance, cost)
 
 Status: decided (2026-12-07): the owner accepted every recommendation in D1-D7 the same day.
-Recorded in ADRs 0035-0039. D3 (Avro and the registry) is accepted as an optional slice, to be
-decided again after slice 3 (ADR 0041 if it goes ahead). Items marked "verify" are checked in
-the slice named before anything rests on them. Slices 1 (CI), 2 (contracts) and 3 (PII
-governance) built 2026-12-07; see "As built: slice 1", "As built: slice 2" and "As built:
-slice 3".
+Recorded in ADRs 0035-0041. D3 (Avro and the registry) was accepted as an optional slice and
+decided again with the owner on 2026-12-08: build it (option A, ADR 0041). Items marked
+"verify" are checked in the slice named before anything rests on them. Slices 1 (CI), 2
+(contracts) and 3 (PII governance) built 2026-12-07, slice 4 (the Kafka contract) 2026-12-08;
+see the "As built" sections.
 Depends on: [simulator design](simulator-design.md) (`platforms.yml` is the contract),
 [bronze design](bronze-design.md) (D5: strict schema per file and landing day, "the data
 contract story of phase 3, early"), [silver and gold design](silver-gold-design.md) (D5:
@@ -178,6 +178,14 @@ technology, and the one boundary where the reader today trusts the producer blin
 | C. JSON Schema in the Glue registry | Smaller change on the producer | Less common in Kafka shops than Avro, and the consumer still parses JSON |
 
 **Decided (owner, 2026-12-07).**
+
+**Decided again (owner, 2026-12-08): A,** after slice 3, on a recommendation with the costs
+checked: one window for one day (about $0.60 measured in phase 2; $1-3 allowing a second
+window), about a day of build, the registry free. The two "verify" items were checked first:
+the registry has no charge ("serverless and free to use", AWS Glue docs), and the wire format
+is a fixed 18-byte header the consumer strips before `from_avro` (awslabs SerDe source). The
+smaller alternatives offered were a registry-only version without a window, C, and B. ADR 0041;
+"As built: slice 4".
 
 **Recommendation: A, as an optional last-but-one slice,** decided again after slices 1-3: if
 the budget or the wire-format question says no, B is a fine answer with the reasons written.
@@ -758,6 +766,93 @@ applied with the owner's OK; the next plan is empty. `md pii --no-motherduck` no
 simulates `__ha` and `__dbt_tmp` for each table, and passed: all eight `explicitDeny`, the
 controls `allowed`, every earlier line unchanged.
 
+## As built: slice 4
+
+Built 2026-12-08 (commits f6dff15, 7054a3e; ADR 0041). D3 decided again first (option A).
+
+**What was built.**
+
+- `contracts/kafka/lhs.transactions.v2.avsc`, generated from `platforms.yml` by
+  `sim avro-schema` (`simulator/src/expense_sim/avro.py`): 25 fields, bronze's order (both sides
+  of the rename), every one `["null", T]` with default null, the table's `contract_version` and
+  any `pii` class as schema properties. CI runs `sim avro-schema --check` beside `sim validate`.
+- `terraform/lakehouse/schema_registry.tf`: registry `lhs`, schema `lhs.transactions.v2` (AVRO,
+  BACKWARD), and `kafka-schemas` read policies (GetSchemaByDefinition, GetSchemaVersion,
+  ListSchemaVersions on that registry and schema only) for `lhs-stream-producer` and
+  `lhs-stream-glue`. Always present: the registry has no charge.
+- Producer: `sim stream` defaults to `--format avro` on v2 (`--format json` still writes v1). It
+  looks up the version id of its exact definition and refuses unless the version is `AVAILABLE`,
+  before creating the topic. Bodies are fastavro, framed in the registry's header.
+- Consumer: `lhs_stream.values` (`JsonValues` for v1, `AvroValues` for v2) and
+  `lhs_stream.registry` (writer schemas at job start). The Glue job's defaults are now
+  `--topic lhs.transactions.v2 --value-format avro`; the tables and `stream check` are unchanged.
+- spark-avro 4.1.1: in `spark/scripts/fetch_jars.sh` (tests) and uploaded for the job.
+- Tests (no Kafka, no AWS): simulator `test_avro.py` (the committed file is the generated one,
+  types, the header byte for byte, a round trip of three landing days, the CLI on v2, the lookup,
+  `create-topic` failing on a rejected schema); spark `test_stream_avro.py` (an Avro day equals
+  bronze on both sides of the rename, Avro and JSON parse to the same rows, nine bad values kept
+  with their reasons, an older writer read as a newer schema, `stream check` on an Avro stream,
+  the registry lookup). Simulator, spark (80 tests) and airflow suites pass; CI green.
+
+**Verified before building on it.**
+
+- The wire format: `SerializationDataEncoder` in awslabs/aws-glue-schema-registry writes byte
+  3, a compression byte (0 none, 5 zlib) and the UUID as two big-endian longs (Python's
+  `uuid.bytes`), then the body. 18 bytes, as D3 assumed.
+- Glue doesn't bundle spark-avro: the AWS Glue Avro page says to add the plugin with
+  `--extra-jars`. It is shipped like the Kafka jars.
+- The registry is free ("serverless and free to use", AWS Glue docs), and GetSchemaByDefinition
+  canonicalises and hashes the definition, so whitespace doesn't matter.
+- Message size, one scale-0.05 day: JSON 809 bytes a message, Avro 391 (48%).
+
+**Findings.**
+
+1. **Spark 4's PERMISSIVE `from_avro` returns a struct of nulls, not null,** for a body it can't
+   read (probed locally). The consumer treats an all-null record as malformed; the producer
+   always sets `_landing_date` and `_event_seq`, so a real message never is.
+2. **Spark's `base64` wraps lines at 76 characters;** `_raw` strips the line breaks.
+3. **The incompatible schema was rejected at registration, and Terraform said "Apply
+   complete".** The demo: a scratch, uncommitted spec edit retyped `transactions.mcc` from
+   string to integer; the regenerated schema had `mcc: ["null","long"]`. A targeted apply
+   (`-target=aws_glue_schema.transactions_v2`, since the full plan would also have changed the
+   truth table and the uploaded spec), with the owner's OK, registered version 2, which the
+   registry stored with status `FAILURE`:
+
+   ```
+   $ aws glue list-schema-versions --schema-id RegistryName=lhs,SchemaName=lhs.transactions.v2
+   1  AVAILABLE  606db7f2-08ca-4ed9-9dde-fcca1a7f9498
+   2  FAILURE    76933d0c-614c-424b-adca-fba31dfc6825
+   $ aws glue check-schema-version-validity --data-format AVRO --schema-definition file://...
+   { "Valid": true }        # the definition is valid Avro: the refusal was compatibility
+   $ python -c "...resolve_version_id(<scratch definition>)"
+   RuntimeError: lhs.transactions.v2 version 76933d0c-...: FAILURE
+   ```
+
+   The AWS provider (6.73) registers the version and doesn't fail on `FAILURE`; no data source
+   (aws or awscc) exposes a version's status. With the scratch definition still in the config,
+   the next plan showed the change again (the provider reads the latest `AVAILABLE` version), so
+   the plan never converges; with the spec restored, the plan was empty. The producer refuses a
+   `FAILURE` version, and since this finding it checks before `create-topic` (7054a3e), so a
+   window fails before its Glue job starts. The rejected version stays in the registry,
+   harmless. ADR 0041 says what the registry does and doesn't catch: it refuses a retype, but a
+   rename or a removal of a nullable field is BACKWARD compatible, which is why the contract
+   diff (ADR 0036) stays the gate for those.
+
+**The window** (one, 2026-12-08 16:49 to 17:11 UTC, 22 minutes). Order: apply 1 (registry,
+schema, policies, job arguments; 5/5/0), the rejection demo, `image_push.sh` from 7054a3e,
+the open apply (11/2/4: the window's resources plus the four task definitions pinned to the new
+digest; 1 minute), `lhs_stream_window` with `first = last = 2026-12-07` (`lhs_stream` was
+empty after slice 3's rebuild, so no `streamed/` marker), the close apply (1/2/8), the
+checkpoint deleted (10 objects), and the next plan empty.
+
+- `create-topic`: `avro: lhs/lhs.transactions.v2 version 606db7f2-...`, topic created.
+- Replay: `1,661/1,661 delivered to lhs.transactions.v2 in 60.9 s`.
+- Job: batch 0 1,151 events, batch 1 510, 0 parse errors; stopped itself after 120 s idle.
+- `stream check 2026-12-07  bronze 1,661  stream 1,661 (+0 replayed)  checksum =  spend: 1,628
+  closed windows, 1,631 counted + 0 late = 1,631 events, 8 still open  OK`.
+- `mark_streamed` and `maintain` succeeded. Cost: about $0.60 by phase 2's per-hour figures (the
+  endpoints bill a whole hour); the bill shows it a day or more later.
+
 ## ADRs
 
 - [0035](adr/0035-ci-runs-every-check-on-push-without-cloud-credentials.md): CI runs every
@@ -777,8 +872,9 @@ controls `allowed`, every earlier line unchanged.
 - [0040](adr/0040-a-change-of-meaning-is-a-major-version-dim-user-2-0.md): a change in what a
   column's values mean is a major version, even with the same name and type; `dim_user` 2.0
   (slice 3).
-- 0041 (if slice 4 goes ahead; not yet written): Kafka messages are Avro under the Glue Schema
-  Registry; supersedes 0030.
+- [0041](adr/0041-kafka-messages-are-avro-under-the-glue-schema-registry.md): Kafka messages
+  are Avro under the Glue Schema Registry, generated from the spec; supersedes 0030's message
+  format (D3, slice 4).
 
 ## Out of scope for this phase
 
@@ -796,7 +892,7 @@ All accepted by the owner on 2026-12-07.
 2. D2: `platforms.yml` stays the one source; versioned tables, compatibility rules and a CI
    contract diff; enforced dbt contracts on gold; ODCS files generated for gold.
 3. D3: Avro and the Glue Schema Registry as an optional slice in one streaming window,
-   decided again after slice 3.
+   decided again after slice 3: built (owner, 2026-12-08).
 4. D4: three PII classes in the spec (`direct`, `sensitive`, `quasi`); no Macie.
 5. D5: mask in dbt; raw values in `lhs_gold_pii` for a named role; `lhs-motherduck` denied the
    silver PII tables; raw layers unchanged, SSE-S3 kept.

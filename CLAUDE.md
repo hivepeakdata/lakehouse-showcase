@@ -13,7 +13,8 @@ choice, say why in the PR/commit description, and propose an ADR in `docs/adr/` 
 ```
 simulator/        Python data simulator (uv project), complete
   config/platforms.yml   the spec: tables, columns, volumes, distributions (source of truth)
-  src/expense_sim/       package; stream.py is `sim stream`, the Kafka replay (ADR 0030)
+  src/expense_sim/       package; stream.py is `sim stream`, the Kafka replay (ADR 0030);
+                         avro.py the Avro contract and registry wire format (ADR 0041)
   tests/                 spec tests + invariant tests
   kafka/                 local single-broker Kafka (docker compose) and check_order.py for an
                          end-to-end `sim stream` run; not part of pytest
@@ -30,6 +31,7 @@ scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011), reg
                   stream_produce.sh: create the topic, replay landing days to Kafka (ADR 0030);
                   contract_diff.py: the CI gate on contract versions (ADR 0036; tested in dbt/)
 contracts/gold/   generated ODCS v3 files, one per gold table (dbt/scripts/gen_contracts.py)
+contracts/kafka/  generated Avro schema of lhs.transactions.v2 (`sim avro-schema`, ADR 0041)
 Dockerfile        the pipeline task image (sim_run.sh and dbt_run.sh on ECS Fargate)
 docs/
   simulator-design.md    design and build slices for the simulator
@@ -43,8 +45,9 @@ docs/
   streaming-design.md    phase 2: Kafka (MSK Serverless) and Spark Structured Streaming in
                          demo windows (complete; ADRs 0029-0034)
   phase3-design.md       phase 3: CI, data contracts, PII governance, cost write-up
-                         (decided 2026-12-07, ADRs 0035-0040; slices 1, CI, 2,
-                         contracts, and 3, PII governance, built 2026-12-07)
+                         (decided 2026-12-07, ADRs 0035-0041; slices 1, CI, 2,
+                         contracts, and 3, PII governance, built 2026-12-07; slice 4,
+                         the Kafka contract, 2026-12-08)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
                          watching and stopping the showcase; opening and closing a streaming
                          window)
@@ -52,9 +55,11 @@ docs/
 spark/            PySpark bronze job and the streaming job (uv project)
   src/lhs_bronze/        package: day and backfill jobs, `bronze check`
   src/lhs_stream/        package: the streaming job (foreachBatch to transaction_events and
-                         spend_by_minute) and `stream check` (ADRs 0031, 0033, 0034)
+                         spend_by_minute) and `stream check` (ADRs 0031, 0033, 0034);
+                         values.py decodes JSON (v1) or registry-framed Avro (v2, ADR 0041)
   glue/bronze_entry.py   Glue entry point, the only Glue-aware file (ADR 0013)
   glue/stream_entry.py   the streaming job's Glue entry point, the only file with Kafka options
+                         (and the one that reads writer schemas from the registry)
   tests/                 local Spark and Iceberg, no network
 dbt/              dbt project on Athena (uv): staging views, silver, truth tests, gold
   data_tests/            dbt generic tests;  tests/ is pytest (no AWS)
@@ -83,6 +88,8 @@ The simulator, S3 landing, bronze, silver and gold (dbt), Airflow and MotherDuck
 phase 1 is done (Airflow's slice 5, the unattended week, ran 2026-11-17 to 11-24:
 `docs/showcase-week.md`; MotherDuck's slices 1-3 passed 2026-12-02). Phase 2, streaming, is
 complete too: its slices 1-4 passed 2026-12-03 to 12-05 (`docs/streaming-design.md`).
+Phase 3's slices 1-4 are built (CI, contracts, PII governance, the Kafka contract; slice 4
+moved the stream to Avro on `lhs.transactions.v2`, ADR 0041); slice 5, the cost write-up, is next.
 Change any of them only to fix a bug or when a later phase needs something, and then follow the
 matching "Working on ..." section below.
 
@@ -165,9 +172,11 @@ matching "Working on ..." section below.
   VPC connection, interface endpoints) sits behind `streaming_enabled` in `terraform/lakehouse`,
   default `false`. Opening and closing a window are applies, each with the owner's OK; remind
   the owner to close a window when the work in it is done (ADR 0029).
-- Messages are landing rows of `transactions`, JSON, keyed by transaction id, replayed by
+- Messages are landing rows of `transactions`, keyed by transaction id, replayed by
   `sim stream`; the consumer's schema comes from `platforms.yml`, never hand-copied (ADR 0030).
-  Timestamps are ISO UTC strings with microseconds and `Z`; decimals are strings.
+  Since phase 3 slice 4 they are Avro on `lhs.transactions.v2` under the Glue Schema Registry
+  (ADR 0041); v1 (JSON: ISO UTC timestamps with microseconds and `Z`, decimals as strings)
+  stays as phase 2 left it.
 - The topic is created by `sim stream --create-only` (`stream_produce.sh create-topic`) with
   `retention.ms=-1`, before the Glue job starts: messages carry event time, so the default
   7-day retention would delete a replayed day within minutes (slice 2).
@@ -197,8 +206,11 @@ matching "Working on ..." section below.
   the IAM-only defaults; ADR 0039's amendment).
 - A change in what a column's values mean is a major version, even with the same name and
   type (ADR 0040).
-- D3 (Avro and the Glue Schema Registry) is decided again with the owner after slice 3; it
-  needs a streaming window.
+- Kafka contract (slice 4, ADR 0041): `contracts/kafka/*.avsc` is generated from
+  `platforms.yml` (`sim avro-schema`; CI checks it); Terraform registers versions (BACKWARD);
+  producers never auto-register. The provider reports success when the registry refuses a
+  version (status FAILURE): a schema change is done only when the next plan is empty and
+  `sim stream --create-only` resolves the version.
 
 ## Working on Terraform and AWS
 

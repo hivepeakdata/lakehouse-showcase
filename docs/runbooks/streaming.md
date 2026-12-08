@@ -16,6 +16,23 @@ export AWS_PROFILE=lhs-showcase-admin AWS_REGION=us-west-2
 ACCT="$(aws sts get-caller-identity --query Account --output text)"
 ```
 
+## Before opening: the schema (ADR 0041)
+
+Since phase 3 slice 4 the stream is Avro on `lhs.transactions.v2`, and the producer refuses to
+run unless the registry holds its exact schema as an `AVAILABLE` version. If `platforms.yml`
+changed, regenerate (`cd simulator && uv run sim avro-schema`), commit, apply (Terraform
+registers the version), push a new image (`scripts/image_push.sh`), apply again. Then check:
+
+```bash
+aws glue list-schema-versions --schema-id RegistryName=lhs,SchemaName=lhs.transactions.v2 \
+    --query 'Schemas[].[VersionNumber,Status]' --output text
+```
+
+The newest version must be `AVAILABLE` and `terraform plan` empty. A `FAILURE` version means
+the registry refused the change as not BACKWARD compatible; the apply still said "complete"
+(the provider doesn't surface it). Revert the spec change or make it compatible; don't open a
+window, `create-topic` would fail.
+
 ## Before opening: which days
 
 The stream's watermark is never reset (ADR 0034) and a day streamed in two windows fails
@@ -113,8 +130,9 @@ producer() {   # run the producer task with a command, print its task ARN
    aws glue start-job-run --job-name lhs-stream-transactions
    ```
 
-   The query is up when `/lhs/glue/stream/output` shows `lhs_stream: lhs.transactions.v1 ->
-   lhs.lhs_stream`, about 2 minutes later.
+   The query is up when `/lhs/glue/stream/output` shows `lhs_stream: lhs.transactions.v2 ->
+   lhs.lhs_stream`, about 2 minutes later (after a line naming the Avro writer schema
+   versions it read from the registry; ADR 0041).
 
 3. **Replay** the days, once:
 

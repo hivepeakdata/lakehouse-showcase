@@ -4,7 +4,9 @@ Status: decided (2026-12-02): D1 by the owner (AWS, in demo windows); the owner 
 recommendation in D2-D9 the same day. Recorded in ADRs 0029-0033 (and 0034, from slice 3).
 Slices 1 (the AWS gate) and 2 (the producer, local) and 3 (the streaming job, local and one AWS
 window) passed on 2026-12-03, and slice 4 (the showcase: `lhs_stream_window`, the runbook, the
-measured cost) on 2026-12-05 (see their as-built sections). Phase 2 is complete.
+measured cost) on 2026-12-05 (see their as-built sections). Phase 2 is complete. Phase 3's
+slice 4 (2026-12-08) moved the stream to Avro on `lhs.transactions.v2` under the Glue Schema
+Registry (ADR 0041, superseding 0030's message format); this document describes v1, JSON.
 Depends on: [simulator design](simulator-design.md) (ADR 0001: the same event source drives
 streaming), [bronze design](bronze-design.md) (ADRs 0013-0014: engine-neutral PySpark on Glue
 6.0, bronze is raw), [Airflow design](airflow-design.md) (ADR 0022: steps run as ECS tasks and
