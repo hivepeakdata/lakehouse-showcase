@@ -7,6 +7,7 @@ pacing runs on a fake clock whose `sleep` only moves the clock.
 from __future__ import annotations
 
 import json
+import uuid
 from collections import Counter
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -282,7 +283,8 @@ def test_cli_create_only_creates_the_topic_and_publishes_nothing(monkeypatch):
         return sinks[-1]
 
     monkeypatch.setattr(st, "KafkaSink", fake_sink)
-    result = CliRunner().invoke(cli.app, ["stream", "--bootstrap", "b:9098", "--create-only"])
+    args = ["stream", "--bootstrap", "b:9098", "--create-only"]
+    result = CliRunner().invoke(cli.app, [*args, "--schema-version-id", str(uuid.UUID(int=1))])
     assert result.exit_code == 0, result.output
     assert sinks[0].topics == {st.TOPICS["avro"]: 6}  # Avro (v2) is the default (ADR 0041)
     assert sinks[0].sent == []

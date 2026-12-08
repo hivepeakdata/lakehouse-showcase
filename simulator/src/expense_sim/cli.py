@@ -161,11 +161,9 @@ def stream(
     s = load_spec(spec)
     (platform,) = s.platforms  # one platform today; the topic is one table's events
     s.platforms[platform].table(streaming.TABLE)  # fails loudly if the spec loses the table
-    sink = streaming.KafkaSink(bootstrap, auth, region)
-    state = sink.ensure_topic(topic, partitions)
-    typer.echo(f"topic {topic}: {state}")
-    if create_only:
-        return
+    # Avro: the registry must hold this exact definition as an AVAILABLE version, before
+    # anything else, so `create-topic` already fails on an unregistered or rejected schema
+    # (Terraform reports success even when the registry refuses a version; slice 4).
     encoder: streaming.ValueEncoder = streaming.JsonEncoder()
     if value_format == "avro":
         schema_json = avro.avro_schema_json(s, platform)
@@ -176,6 +174,11 @@ def stream(
         )
         encoder = avro.AvroEncoder(schema_json, version_id)
         typer.echo(f"avro: {avro.REGISTRY}/{avro.SCHEMA_NAME} version {version_id}")
+    sink = streaming.KafkaSink(bootstrap, auth, region)
+    state = sink.ensure_topic(topic, partitions)
+    typer.echo(f"topic {topic}: {state}")
+    if create_only:
+        return
     days = streaming.days_between(from_, to or from_)
     seed_ = seed if seed is not None else s.defaults.seed
     typer.echo(

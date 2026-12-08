@@ -151,3 +151,16 @@ def test_producer_looks_up_the_id_of_its_exact_definition(monkeypatch, schema_js
             "SchemaDefinition": schema_json,
         }
     ]
+
+
+def test_create_topic_fails_before_kafka_on_a_rejected_schema(monkeypatch):
+    sinks = []
+    monkeypatch.setattr(st, "KafkaSink", lambda *_a: sinks.append(FakeSink()) or sinks[-1])
+
+    def rejected(_schema, _region):
+        raise RuntimeError("lhs.transactions.v2 version x: FAILURE")
+
+    monkeypatch.setattr(avro, "resolve_version_id", rejected)
+    result = CliRunner().invoke(cli.app, ["stream", "--bootstrap", "b:9098", "--create-only"])
+    assert result.exit_code != 0 and "FAILURE" in str(result.exception)
+    assert sinks == []  # no topic, so the window's Glue job never starts
