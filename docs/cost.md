@@ -44,6 +44,7 @@ memory.
 | W | `aws mwaa-serverless list-task-instances` for the backfill run: task durations | 2026-12-08 |
 | L | S3 server access logs for 2026-12-08 (ADR 0028), every zone bucket | 2026-12-08 |
 | B | `aws budgets describe-budget` for `lhs-monthly-cost`; `aws freetier get-account-plan-state` | 2026-12-08 |
+| T | `aws cloudtrail lookup-events` (member account, `lhs-showcase-readonly`) for `CreateVpcEndpoint` and `DeleteVpcEndpoints`: when each window's endpoints existed | 2026-12-08 (slice 5 review) |
 | R | This repo: [showcase week](showcase-week.md), [Airflow design's "as measured"](airflow-design.md#cost), [streaming design slice 4](streaming-design.md), ADRs [0024](adr/0024-reconcile-reads-each-truth-table-once-through-its-own-copy.md), [0025](adr/0025-truth-partitions-are-registered-in-glue-not-projected.md), [0028](adr/0028-s3-server-access-logs-are-kept-as-the-cost-evidence.md) | as dated there |
 
 To refresh: `aws sso login --sso-session lhs`, then `scripts/cost_report.sh` with the dates
@@ -70,7 +71,7 @@ before 2026-11-13: August to October are empty (C2).
 | 11-17 | $6.95 | Airflow slice 4's teardown and rebuild; S3 $5.49 of it, 1.02 million Tier-1 requests (R: showcase week) |
 | 11-18 to 11-24 | $3.42 | [The unattended week](showcase-week.md): seven daily runs; S3 $2.83 of it, LISTs from `reconcile` |
 | 11-25 to 11-30 | $2.53 | ADR 0024 deployed 11-26 ($0.98 that day), ADR 0025 on 11-30 ($0.36) |
-| 12-01 to 12-08 | $4.16 | Quiet days, three streaming windows (12-03, 12-05, 12-07), slice 3's destroy and rebuild (12-07/08); the 8th partial |
+| 12-01 to 12-08 | $4.16 | Quiet days, four streaming windows (two on 12-03, one each on 12-05 and 12-07), slice 3's destroy and rebuild (12-07/08); the 8th partial, without phase 3 slice 4's window |
 | **Total** | **$22.98** | Plus the management account's $0.16 = $23.15 |
 
 **By service, member account, 11-13 to 12-08** (C1):
@@ -89,7 +90,8 @@ before 2026-11-13: August to October are empty (C2).
 
 S3 requests are 68% of everything, and nearly all of them were LISTs from reconciliation's
 truth reads before ADRs 0024 and 0025. The work itself (Glue, Athena, Airflow, Fargate) is
-$5.16 over four weeks of building, a week unattended and four streaming windows.
+$5.16 over four weeks of building, a week unattended and four streaming windows (a fifth,
+phase 3 slice 4's on 12-08, had not posted; CloudTrail, see section 3).
 
 ## 1. What does a day cost?
 
@@ -186,11 +188,15 @@ re-read 2026-12-08, P):
   $0.01 = $0.08, Glue 862 DPU-seconds over three job runs (G) × $0.308 / 3,600 = $0.074;
   **about $0.44** (an estimate; slice 4's as-built said "about $0.60", which assumed the job
   ran the whole window).
-- **Not explained by Cost Explorer alone:** endpoint hours appear only on 12-05 (16
-  endpoint-hours). The 12-03 and 12-07 windows show MSK but no endpoint hours (VPC $0.002 and
-  $0.001 those days, the usual public IPv4). Whether those charges posted under another line,
-  or those windows ran without the endpoints, isn't visible from Cost Explorer; the hourly
-  figure above counts the endpoints, so it errs high.
+- **Endpoint hours in Cost Explorer, against CloudTrail:** endpoint hours appear only on 12-05
+  (16 endpoint-hours); the 12-03 and 12-07 windows show MSK but no endpoint hours (VPC $0.002
+  and $0.001 those days, the usual public IPv4) (C1). CloudTrail settles what ran (T): every
+  window created its endpoints and deleted them when it closed, at 14:09 and 17:10 UTC on 12-03,
+  17:57 on 12-05, 18:28 on 12-07 and 16:49 on 12-08 (phase 3 slice 4). Each time five:
+  Terraform's four interface endpoints (glue, sts, logs, monitoring) and one that MSK Serverless
+  creates in the VPC itself (`kafka.amazonaws.com`). So every window ran with its endpoints; the
+  gap is in how or when Cost Explorer posted their hours, not in what ran, and the hourly figure
+  above, which counts them, is the one to quote.
 
 ## The access logs cross-check
 
@@ -306,11 +312,11 @@ apart:
 | Evidence | Access logs kept 14 days (ADR 0028), Cost Explorer by hand | A Cost and Usage Report in Athena, budgets per environment, anomaly detection |
 | Billing access | Read-only in the member account; the management account only through its admin role | A billing read-only permission set in the management account |
 
-The interview line: **"It costs about fourteen cents a day to keep a lakehouse with a
-scheduler, Spark, dbt and a daily reconciliation running, because nothing in it bills while
-idle. The expensive things are the ones that bill by the hour, so streaming runs in windows.
-At this size the cost is in per-request floors, not data, so you find it with access logs,
-not with a calculator."**
+The interview line: **"It costs about fourteen cents a day to keep a lakehouse with a scheduler,
+Spark, dbt and a daily reconciliation running, because almost nothing in it bills while idle:
+storage, pennies a month. The expensive things are the ones that bill by the hour, so streaming
+runs in windows. At this size the cost is in per-request floors, not data, so you find it with
+access logs, not with a calculator."**
 
 ## The cost decisions, in one place
 
