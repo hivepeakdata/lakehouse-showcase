@@ -745,6 +745,19 @@ All on 2026-12-07/08 (UTC), on prod data at scale 0.1 up to the `done/2026-12-06
   1,699,426 rows against Athena's 1,701,084 at the current snapshot: "differs, as it must".
   The check itself passed every time.
 
+**Review (2026-12-08).** The engine deny named silver's PII tables exactly, but dbt-athena makes
+scratch copies under other names (CloudTrail, the 2026-12-08 run): `<t>__ha` and `<t>__bkp`
+while a table is replaced (files under `<t>/`, so the S3 deny held), and
+`<t>_versions__dbt_tmp` during each merge, with its own prefix
+`warehouse/lhs_silver/<t>_versions__dbt_tmp/`. Neither its Glue entry nor its files matched a
+deny, and the engine's `lhs_silver/*` allow covered both, so for the length of a merge
+`lhs-motherduck` could have read that day's new users and business entities raw. The deny
+now also covers `<t>__*` in Glue and S3 for each of the four tables (`__` keeps it off other
+names; `lhs_gold_pii*` already had a wildcard). Plan 0/1/0 (`lhs-motherduck`'s inline policy),
+applied with the owner's OK; the next plan is empty. `md pii --no-motherduck` now also
+simulates `__ha` and `__dbt_tmp` for each table, and passed: all eight `explicitDeny`, the
+controls `allowed`, every earlier line unchanged.
+
 ## ADRs
 
 - [0035](adr/0035-ci-runs-every-check-on-push-without-cloud-credentials.md): CI runs every

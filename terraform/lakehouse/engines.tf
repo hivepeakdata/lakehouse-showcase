@@ -43,7 +43,9 @@ data "aws_iam_policy_document" "engine_read" {
   # Phase 3 slice 3 (ADR 0038): engines read people through gold, masked. An explicit Deny on
   # every silver table with a column the spec classes direct or sensitive (current and
   # versions), and on lhs_gold_pii (and its _dev twin), so no later Allow can open them. The
-  # trailing "/" keeps users/ from matching users_versions/, which has its own entry.
+  # denies cover dbt-athena's scratch tables too: `<t>__ha` and `<t>__bkp` while a table is
+  # replaced, `<t>_versions__dbt_tmp` (its own S3 prefix, the day's new rows) during a merge
+  # (slice 3 review, from CloudTrail). `__` keeps the pattern off any other table's name.
   statement {
     sid       = "DenyRawPiiCatalog"
     effect    = "Deny"
@@ -62,11 +64,17 @@ data "aws_iam_policy_document" "engine_read" {
 locals {
   engine_pii_silver_tables = flatten([for t, _ in local.pii_tables : [t, "${t}_versions"]])
   engine_pii_denied_tables = concat(
-    [for t in local.engine_pii_silver_tables : "${local.glue_table_arn}/lhs_silver/${t}"],
+    flatten([for t in local.engine_pii_silver_tables : [
+      "${local.glue_table_arn}/lhs_silver/${t}",
+      "${local.glue_table_arn}/lhs_silver/${t}__*",
+    ]]),
     ["${local.glue_db_arn}/${local.pii_db}*", "${local.glue_table_arn}/${local.pii_db}*/*"],
   )
   engine_pii_denied_objects = concat(
-    [for t in local.engine_pii_silver_tables : "${aws_s3_bucket.zone["lakehouse"].arn}/warehouse/lhs_silver/${t}/*"],
+    flatten([for t in local.engine_pii_silver_tables : [
+      "${aws_s3_bucket.zone["lakehouse"].arn}/warehouse/lhs_silver/${t}/*",
+      "${aws_s3_bucket.zone["lakehouse"].arn}/warehouse/lhs_silver/${t}__*",
+    ]]),
     ["${aws_s3_bucket.zone["lakehouse"].arn}/${local.pii_prefix}*"],
   )
 }

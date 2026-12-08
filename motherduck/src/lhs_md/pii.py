@@ -128,11 +128,17 @@ def simulate(proof: Proof, admin_session, account: str, bucket: str) -> None:
     iam = admin_session.client("iam")
     role = f"arn:aws:iam::{account}:role/lhs-motherduck"
     glue = f"arn:aws:glue:{admin_session.region_name}:{account}"
-    cases = [(f"{glue}:table/lhs_silver/{t}", "glue:GetTable") for t in denied_silver_tables()]
+    silver = denied_silver_tables()
+    # dbt-athena's scratch tables hold the same rows while a run is under way (slice 3 review):
+    # `<t>__ha`/`<t>__bkp` while a table is replaced, `<t>_versions__dbt_tmp` during a merge,
+    # the last with its own S3 prefix.
+    scratch = [f"{t}__ha" for t in silver if not t.endswith("_versions")]
+    scratch += [f"{t}__dbt_tmp" for t in silver if t.endswith("_versions")]
+    cases = [(f"{glue}:table/lhs_silver/{t}", "glue:GetTable") for t in silver + scratch]
     cases += [(f"{glue}:table/{PII_DB}/dim_user_pii", "glue:GetTable")]
     cases += [
         (f"arn:aws:s3:::{bucket}/warehouse/lhs_silver/{t}/x/data/f.parquet", "s3:GetObject")
-        for t in denied_silver_tables()
+        for t in silver + scratch
     ]
     cases += [
         (f"arn:aws:s3:::{bucket}/warehouse/{PII_DB}/dim_user_pii/x/f.parquet", "s3:GetObject")
