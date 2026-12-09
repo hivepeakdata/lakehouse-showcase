@@ -52,3 +52,6 @@ spark/warehouse/
 
 # Built by Terraform (archive_file) for the Glue jobs
 terraform/lakehouse/.build/
+
+# Slice 4 evaluation: the answer key and run records stay on the owner's machine (ADR 0046)
+agent/eval-out/

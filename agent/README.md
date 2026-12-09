@@ -30,3 +30,22 @@ uv run agent serve                        # MCP on stdio; Claude Code starts it 
 `us.anthropic.claude-sonnet-4-6` (ADR 0044's amendment), with adaptive thinking, explicit
 effort, and the system prompt and tools cached. It prints the SQL it ran, the tokens and the
 cost. It bills the AWS account, so keep it to a few questions.
+
+## The evaluation (slice 4, ADR 0046)
+
+About 40 questions generated from truth with a fixed seed, an answer key computed only as
+`lhs-reconcile` (kept in `eval-out/`, gitignored), and the agent scored by rule in D6's three
+arms: names only, plus descriptions, plus metrics. Results: [docs/agent-eval.md](../docs/agent-eval.md).
+
+```bash
+AWS_PROFILE=lhs-reconcile ../scripts/dbt_run.sh reconcile   # fresh truth copies (ADR 0024)
+uv run agent eval key                     # as lhs-reconcile; keeps a question only if truth == gold
+uv run agent eval run --arm 3 --only canceled_purchases_on_day-1 --cap 15   # a pilot
+uv run agent eval run --arm all --cap 15  # the ablation (costs tokens; stops before the cap)
+uv run agent eval run --arm 3 --effort low --cap 15
+uv run agent eval report                  # accuracy per arm and band, cost, failures
+```
+
+`--cap` is for all of slice 4: every answer, grade and Athena query goes to `eval-out/spend.json`,
+and the harness stops before the ledger plus a reserve would pass it. A stopped run resumes.
+The harness refuses to run if gold changed since the key (a daily run rebuilt it).

@@ -52,9 +52,10 @@ docs/
   phase4-design.md       phase 4 (decided 2026-12-08, ADRs 0042-0047): gold
                          descriptions and metrics, an agent on Bedrock with read-only tools
                          on masked gold, evaluated against truth; optional slice 5,
-                         Snowflake and Cortex Analyst on the same evaluation (slices 1-2
-                         built 2026-12-08; slice 3, the agent, built and proved, model calls
-                         waiting on the account's Bedrock quota)
+                         Snowflake and Cortex Analyst on the same evaluation (slices 1-3
+                         built 2026-12-08; slice 4, the evaluation, built and run 2026-12-09)
+  agent-eval.md          phase 4 slice 4's results: accuracy per arm and band, every failure
+                         with its reason, cost per question (ADR 0046)
   cost.md                what the showcase cost (Cost Explorer, usage APIs, access logs) and
                          what it would cost at other scales or in production (estimates)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
@@ -100,6 +101,11 @@ agent/            phase 4's agent (uv): an MCP server of four read-only tools on
                          sql_guard.py (one SELECT, row limit), catalog.py (Glue + dbt manifest),
                          athena.py, server.py (MCP), model.py (Bedrock client, tool runner),
                          prompt.py, proof.py (`agent proof`, D5)
+  src/lhs_agent/eval/    slice 4's evaluation (ADR 0046): templates.py (questions, truth and
+                         gold SQL), key.py (the key, as lhs-reconcile only), score.py, grade.py
+                         (Claude grades the two behaviour questions), harness.py (arms, cap,
+                         ledger), report.py
+  eval-out/              the key, run records and spend ledger: local only, gitignored
   tests/                 fake Glue, fake Athena, no model, no network
 .mcp.json         Claude Code's config for the agent's MCP server (`agent serve`)
 ```
@@ -251,6 +257,19 @@ matching "Working on ..." section below.
 - Model calls cost money: keep runs small, and report tokens and cost (`agent ask` prints
   both). Tests never call a model or AWS.
 
+## Working on the evaluation (phase 4 slice 4, agent/src/lhs_agent/eval/)
+
+- Read `docs/phase4-design.md` (D6, D7, "As built: slice 4") and ADR 0046 first.
+- The key is computed only as `lhs-reconcile` (`agent eval key` refuses any other role) and
+  stays in `agent/eval-out/`, gitignored; `lhs-agent` never gets truth or key access, and the
+  model gets each question's text and nothing else.
+- A question is kept only when its truth SQL and gold SQL give the same single answer, and no
+  template may read a residual column (`spec.residual_columns`, from `gen_silver_yml.py`):
+  never hand-copy the residual list.
+- Every model call, the grader's included, goes through the harness's ledger and the owner's
+  cap; ask the owner before raising it. The harness refuses to run if gold changed since the
+  key (a daily run): recompute the key first.
+
 ## Working on Terraform and AWS
 
 - Read `docs/s3-landing-design.md` and ADRs 0009-0012 first (and `docs/bronze-design.md` or
@@ -358,6 +377,12 @@ cd agent                                  # phase 4's agent (uv), see "Working o
 uv sync
 uv run pytest                             # fake Glue and Athena, no model, no network
 uv run ruff check . && uv run ruff format .
+# the evaluation (ADR 0046): the key as lhs-reconcile, runs as lhs-agent (cost tokens)
+AWS_PROFILE=lhs-reconcile ../scripts/dbt_run.sh reconcile   # fresh truth copies first
+uv run agent eval key                     # draws the questions, truth == gold or dropped
+uv run agent eval run --arm all --cap 15  # the ablation; stops at the cap, resumes
+uv run agent eval run --arm 3 --effort low --cap 15
+uv run agent eval report                  # accuracy per arm and band, cost, failures
 ```
 
 ```bash

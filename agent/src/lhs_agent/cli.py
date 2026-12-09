@@ -86,6 +86,62 @@ def cmd_proof(args: argparse.Namespace) -> None:
     sys.exit(0 if proof.ok else 1)
 
 
+def cmd_eval(args: argparse.Namespace) -> None:
+    """Slice 4 (D6, ADR 0046): `key` as lhs-reconcile, `run` as lhs-agent, `report` offline."""
+    import boto3
+
+    from lhs_agent.athena import AthenaRunner
+    from lhs_agent.eval import harness, key, report
+
+    if args.eval_command == "key":
+        s = boto3.Session(profile_name=key.RECONCILE_PROFILE, region_name=config.REGION)
+        who = s.client("sts").get_caller_identity()["Arn"]
+        if "/lhs-reconcile/" not in who:
+            sys.exit(f"the key is computed only as lhs-reconcile (ADR 0017), not {who}")
+        runner = AthenaRunner(
+            s.client("athena"), workgroup=key.RECONCILE_WORKGROUP, database="lhs_reconcile"
+        )
+        k = key.build(runner, seed=args.seed)
+        k.save()
+        print(f"{len(k.questions)} questions, {len(k.dropped)} drops; written to {key.KEY_PATH}")
+        return
+
+    k = key.Key.load()
+    if args.eval_command == "report":
+        print(report.render(k))
+        return
+
+    from lhs_agent.eval.grade import grade
+    from lhs_agent.model import ask, bedrock_client
+
+    session = boto3.Session(profile_name=config.PROFILE, region_name=config.REGION)
+    fp = AthenaRunner(session.client("athena")).run(key.FINGERPRINT_SQL).rows[0]
+    if fp != k.fingerprint:
+        sys.exit(
+            f"gold changed since the key was computed ({fp} != {k.fingerprint}): "
+            "run `agent eval key` again"
+        )
+    client = bedrock_client()
+    ledger = harness.Ledger()
+    arms = [1, 2, 3] if args.arm == "all" else [int(args.arm)]
+    only = set(args.only.split(",")) if args.only else None
+    for arm in arms:
+        spec = harness.RunSpec(arm=arm, effort=args.effort)
+        tools = build_tools(harness.ARMS[arm], session=session)
+        harness.run(
+            k,
+            spec,
+            ask=lambda prompt, t, **kw: ask(prompt, t, client=client, **kw),
+            tools=tools,
+            grade=lambda q, r, reply, tpl: grade(client, q, r, reply, tpl),
+            ledger=ledger,
+            cap_usd=args.cap,
+            only=only,
+            limit=args.limit,
+        )
+    print(f"slice 4 spend so far: ${ledger.total:.2f} of ${args.cap:.2f}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="agent", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -107,8 +163,22 @@ def main() -> None:
     proof = sub.add_parser("proof", help="D5's proof: masked reads, denials, cutoff, simulator")
     proof.add_argument("--measure", action="store_true", help="only measure gold's full scans")
 
+    ev = sub.add_parser("eval", help="slice 4's evaluation: key (lhs-reconcile), run, report")
+    evs = ev.add_subparsers(dest="eval_command", required=True)
+    k = evs.add_parser("key", help="draw the questions and compute the key as lhs-reconcile")
+    k.add_argument("--seed", type=int, default=46)
+    r = evs.add_parser("run", help="answer the key's questions on Bedrock (costs tokens)")
+    r.add_argument("--arm", default="all", choices=["1", "2", "3", "all"])
+    r.add_argument("--effort", default=config.EFFORT, choices=["low", "medium", "high"])
+    r.add_argument("--cap", type=float, required=True, help="USD for all of slice 4 (ledger)")
+    r.add_argument("--only", help="comma-separated question ids")
+    r.add_argument("--limit", type=int, help="answer at most this many")
+    evs.add_parser("report", help="accuracy, cost and failures from the run files")
+
     args = parser.parse_args()
-    {"serve": cmd_serve, "tools": cmd_tools, "ask": cmd_ask, "proof": cmd_proof}[args.command](args)
+    {"serve": cmd_serve, "tools": cmd_tools, "ask": cmd_ask, "proof": cmd_proof, "eval": cmd_eval}[
+        args.command
+    ](args)
 
 
 if __name__ == "__main__":

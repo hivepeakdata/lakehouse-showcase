@@ -763,6 +763,46 @@ That is a question for the simulator's budget rule, and is left as a follow-up.
 - **Wording:** the role description and the profile output now name two models. That needs
   an apply: 0 to add, 1 to change (the role's description), 0 to destroy.
 
+## As built: slice 4 (2026-12-09)
+
+**Built and run; results in [agent-eval.md](agent-eval.md).** Recorded in
+[ADR 0046](adr/0046-the-agent-is-evaluated-against-truth-with-the-key-computed-only-under-lhs-reconcile.md).
+Arm 1 33/40, arm 2 33/40, arm 3 38/40 (and 38/40 at effort low), $7.45 in all of the owner's
+$15 cap.
+
+**Built:**
+
+- **`agent/src/lhs_agent/eval/`:** templates (21, three bands plus two behaviour questions),
+  the key (`agent eval key`, which refuses any role but `lhs-reconcile`), rule scoring, Claude's
+  grader for the behaviour rubric, the harness (arms, ledger, cap, resume) and the report.
+  Tests use fake runners and a fake model, no network.
+- **No new infrastructure.** `lhs-reconcile` already reads the truth copies and gold; the key
+  lives in `agent/eval-out/`, gitignored, on the owner's machine. D6's "where `lhs-agent` can't
+  read it" is met by never putting it in AWS at all.
+
+**Findings:**
+
+1. **D6's own example question was not askable.** "Top merchant categories" reaches a
+   transaction through `transactions.merchant_id`, which keeps residual nulls. The template is
+   dropped by rule (residuals read from `platforms.yml` through `gen_silver_yml.py`), and
+   `top_mcc_for_sector` asks the same kind of question on the transaction's own MCC.
+2. **Truth equalled gold on every draw.** One draw was redrawn for a tie (`busiest_day`, April
+   2026), none for a mismatch.
+3. **The metrics are what the catalog adds** (+12.5 points, all in band 3). Descriptions alone
+   made the agent more direct (1.0 queries a question against 1.8) without changing the score.
+4. **Effort low matched effort high at 26% less cost.** Low is the setting to use.
+5. **Two gaps the catalog can't close:** Athena keeps scale 2 on `decimal / decimal` (three
+   misses across arms; a "cast to double" line in the prompt is the follow-up, with a fresh
+   key), and Sonnet 4.6 doesn't treat "biggest" as ambiguous despite the prompt's rule.
+6. **Caching only reached arm 3:** arms 1 and 2's prompt and tools sit under the 1,024-token
+   minimum, as slice 3's review predicted. Cents, not points.
+7. **D7's estimate was high:** $0.04-0.05 a question against $0.18 (estimated at Opus's price,
+   before the switch to Sonnet). A question read about 10,000 input tokens and wrote about
+   1,000, against D7's 20,000-40,000 and 2,000-4,000: questions took fewer turns than assumed.
+8. **The daily schedule was paused for the run** (an apply, with the owner's OK): a scheduled
+   run would have rebuilt gold under the key. The harness's fingerprint check refuses to start
+   or resume on changed gold, but can't catch a change in the middle of a run.
+
 ## ADRs (to write as the slices land)
 
 - 0042: gold's descriptions are generated where they can be and required everywhere; dbt

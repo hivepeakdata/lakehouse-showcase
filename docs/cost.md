@@ -24,6 +24,8 @@ free (see [the data's limits](#the-datas-limits)).
 - **The day got 3.4 times cheaper after it ran:** about $0.48 in the showcase week, $0.24 after
   ADR 0024, $0.14 after ADR 0025. Each step removed S3 LIST requests from reconciliation,
   found with the S3 access logs (ADR 0028).
+- **An agent answer: about $0.04 to $0.05** (Sonnet 4.6 on Bedrock, measured on 40 questions
+  per arm in phase 4's evaluation, E); the model is over 99% of it, Athena about $0.0001.
 - **At the showcase's size, per-run and per-request floors set the cost, not data volume.**
   That's why running the same chain hourly would cost about 20 times as much
   (estimate E2), while ten times the data would cost under three times as much (E1).
@@ -45,6 +47,7 @@ memory.
 | L | S3 server access logs for 2026-12-08 (ADR 0028), every zone bucket | 2026-12-08 |
 | B | `aws budgets describe-budget` for `lhs-monthly-cost`; `aws freetier get-account-plan-state` | 2026-12-08 |
 | T | `aws cloudtrail lookup-events` (member account, `lhs-showcase-readonly`) for `CreateVpcEndpoint` and `DeleteVpcEndpoints`: when each window's endpoints existed | 2026-12-08 (slice 5 review) |
+| E | `agent eval report` over `agent/eval-out/runs/` and the spend ledger: tokens, model, Athena and grader cost per answer ([agent evaluation](agent-eval.md)) | 2026-12-09 |
 | R | This repo: [showcase week](showcase-week.md), [Airflow design's "as measured"](airflow-design.md#cost), [streaming design slice 4](streaming-design.md), ADRs [0024](adr/0024-reconcile-reads-each-truth-table-once-through-its-own-copy.md), [0025](adr/0025-truth-partitions-are-registered-in-glue-not-projected.md), [0028](adr/0028-s3-server-access-logs-are-kept-as-the-cost-evidence.md) | as dated there |
 
 To refresh: `aws sso login --sso-session lhs`, then `scripts/cost_report.sh` with the dates
@@ -197,6 +200,25 @@ re-read 2026-12-08, P):
   creates in the VPC itself (`kafka.amazonaws.com`). So every window ran with its endpoints; the
   gap is in how or when Cost Explorer posted their hours, not in what ran, and the hourly figure
   above, which counts them, is the one to quote.
+
+## 3b. What does an agent answer cost?
+
+Measured in phase 4's evaluation, 2026-12-09 (E, at P's and Bedrock's list prices through the
+US profile: Sonnet 4.6 $3.30 / $16.50 per MTok in / out, $0.33 cache reads):
+
+| Setting | Per question | Median latency | Tokens in / out per question |
+|---|---|---|---|
+| Names only (arm 1), effort high | $0.048 | 13 s | 9,300 / 1,000 |
+| Names, descriptions and metrics (arm 3), effort high | $0.053 | 11 s | 10,500 + 4,600 cached / 1,000 |
+| Arm 3, effort low | $0.039 | 9 s | 8,300 + 4,300 cached / 600 |
+
+- Athena adds about $0.0001 a question (one or two queries, each at the 10 MB minimum); the
+  grader, for the two behaviour questions, $0.0025 each.
+- The whole evaluation (pilot, three arms and the low-effort comparison, 163 answers) cost
+  $7.45, under the owner's $15 cap.
+- **At other volumes (estimate):** at arm 3's low-effort $0.039, 100 questions a day is about
+  $3.90 a day, $120 a month, nearly all Bedrock tokens. Nothing bills while the agent is idle:
+  it runs locally, and Bedrock and Athena charge per request.
 
 ## The access logs cross-check
 
