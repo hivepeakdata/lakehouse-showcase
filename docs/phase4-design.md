@@ -794,8 +794,11 @@ $15 cap.
    made the agent more direct (1.0 queries a question against 1.8) without changing the score.
 4. **Effort low matched effort high at 26% less cost.** Low is the setting to use.
 5. **Two gaps the catalog can't close:** Athena keeps scale 2 on `decimal / decimal` (three
-   misses across arms; a "cast to double" line in the prompt is the follow-up, with a fresh
-   key), and Sonnet 4.6 doesn't treat "biggest" as ambiguous despite the prompt's rule.
+   misses across arms), and Sonnet 4.6 doesn't treat "biggest" as ambiguous despite the
+   prompt's rule. The first is fixed: a "cast to double before dividing" line in every arm's
+   prompt, measured on a fresh key (seed 47, 2026-12-09). Arm 3 at low effort scored 39/40,
+   every rate question right, for $1.56; the one miss was the ambiguous question
+   ([agent-eval.md](agent-eval.md), "Rerun with the decimal rule").
 6. **Caching only reached arm 3:** arms 1 and 2's prompt and tools sit under the 1,024-token
    minimum, as slice 3's review predicted. Cents, not points.
 7. **D7's estimate was high:** $0.04-0.05 a question against $0.18 (estimated at Opus's price,

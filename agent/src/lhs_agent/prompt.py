@@ -6,6 +6,9 @@ money and time types and the masking formats come from gold's descriptions (arm 
 metric names only with list_metrics (arm 3). Otherwise arm 1, "names only", would be given part
 of the metadata whose value the ablation measures. Each arm's prompt is fixed text, so it is
 cached with that arm's tool definitions.
+
+The decimal-division rule is Trino's arithmetic, not the catalog, so every arm has it. It was
+added after slice 4's first run, where it cost three answers, and was measured on a fresh key.
 """
 
 from __future__ import annotations
@@ -35,6 +38,9 @@ when their parent is missing. Exclude it when counting real entities.
 _ALWAYS = """\
 - Aggregate in SQL. run_query returns at most {rows} rows, so never fetch raw rows to count or \
 sum them yourself.
+- In Athena, dividing one decimal by another keeps the inputs' scale, so a ratio can come \
+back rounded (0.0285 as 0.03). Cast to double before dividing: \
+cast(a as double) / cast(b as double).
 - If a question is ambiguous (more than one reasonable meaning would give different numbers), \
 say which meanings you see and ask which one is meant, or answer each and label them.
 - Answer with the number or list asked for first, then one or two sentences on how you got it, \

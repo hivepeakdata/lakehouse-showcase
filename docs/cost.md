@@ -47,7 +47,7 @@ memory.
 | L | S3 server access logs for 2026-12-08 (ADR 0028), every zone bucket | 2026-12-08 |
 | B | `aws budgets describe-budget` for `lhs-monthly-cost`; `aws freetier get-account-plan-state` | 2026-12-08 |
 | T | `aws cloudtrail lookup-events` (member account, `lhs-showcase-readonly`) for `CreateVpcEndpoint` and `DeleteVpcEndpoints`: when each window's endpoints existed | 2026-12-08 (slice 5 review) |
-| E | `agent eval report` over `agent/eval-out/runs/` and the spend ledger: tokens, model, Athena and grader cost per answer ([agent evaluation](agent-eval.md)) | 2026-12-09 |
+| E | `agent eval report` over the run records (`agent/eval-out/first-2026-12-09/runs/`, and `runs/` for the rerun) and the spend ledger: tokens, model, Athena and grader cost per answer ([agent evaluation](agent-eval.md)) | 2026-12-09 |
 | R | This repo: [showcase week](showcase-week.md), [Airflow design's "as measured"](airflow-design.md#cost), [streaming design slice 4](streaming-design.md), ADRs [0024](adr/0024-reconcile-reads-each-truth-table-once-through-its-own-copy.md), [0025](adr/0025-truth-partitions-are-registered-in-glue-not-projected.md), [0028](adr/0028-s3-server-access-logs-are-kept-as-the-cost-evidence.md) | as dated there |
 
 To refresh: `aws sso login --sso-session lhs`, then `scripts/cost_report.sh` with the dates

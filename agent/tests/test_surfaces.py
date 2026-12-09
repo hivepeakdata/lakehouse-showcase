@@ -82,6 +82,7 @@ def test_system_prompt_gives_each_arm_only_its_catalog(arm, described, metrics) 
     for word in METRICS:
         assert (word in text) == metrics, (arm, word)
     assert "masked" in text  # the safety rule holds in every arm
+    assert "cast to double before dividing" in text  # Trino's arithmetic, in every arm
 
 
 def test_each_arm_sends_its_own_prompt(make_tools) -> None:

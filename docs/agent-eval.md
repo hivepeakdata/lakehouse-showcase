@@ -10,7 +10,8 @@ Sources, unless a line says otherwise:
 
 - **(K)** the answer key, `agent eval key` as `lhs-reconcile`, computed 2026-12-09 00:15 UTC,
   seed 46, from `lhs_reconcile.truth_*` (the reconcile copies made 2026-12-08) and `lhs_gold`;
-- **(R)** the run records, `agent/eval-out/runs/*.jsonl`, one per answer, and
+- **(R)** the run records, `agent/eval-out/first-2026-12-09/runs/*.jsonl` (moved there for the
+  rerun below), one per answer, and
   `agent eval report` over them (2026-12-09);
 - **(L)** the spend ledger, `agent/eval-out/spend.json`;
 - **(P)** Bedrock's list prices through the US profile (`config.PRICES_PER_MTOK`, AWS Price
@@ -81,7 +82,8 @@ Two patterns explain 13 of the 18:
   `decimal(p,2)` values keeps scale 2, so a ratio like 0.0285 comes back as 0.03. A line in the
   agent's prompt or `run_query`'s description ("cast to double before dividing") is the
   obvious fix. It isn't made here: changing the agent after seeing the test would score the
-  fix, not the agent. It is a follow-up, with a rerun on a fresh key.
+  fix, not the agent. It was made afterwards and measured on a fresh key: see "Rerun with the
+  decimal rule" below.
 - The other 5 are the ambiguous question (all four runs) and arm 2's hedge, a definition
   question it answered both ways.
 
@@ -229,6 +231,40 @@ arm. An arm-1 reply wrote `**Net spend:** ANSWER: $3,572,926.64 | …` mid-line,
 values, and the first rule only accepted `ANSWER:` at the start of a line. The rule now finds
 it anywhere on a line, and `agent eval report` rescores every stored reply under the current
 rules. That changed one answer, that one, from wrong to right.
+
+## Rerun with the decimal rule (2026-12-09)
+
+After the run above, one line was added to every arm's prompt: in Athena, dividing one decimal
+by another keeps the inputs' scale, so cast to double before dividing. It is Trino's arithmetic,
+not the catalog, so arm 1 gets it too, and its wording doesn't give away the money columns'
+scale. Measuring it on the same 40 questions would score the fix, since it was written after
+seeing them, so it was measured on a fresh key.
+
+**Sources:** **(K2)** the key, `agent eval key --seed 47` as `lhs-reconcile`, 2026-12-09 about
+03:25 UTC, against gold as of landing day 2026-12-08 (after the 02:55 UTC daily run).
+`agent/eval-out/key.json`. **(R2)** `agent/eval-out/runs/arm3-low-sonnet-4-6.jsonl`, run
+03:26 to 03:32 UTC, and `agent eval report` over it.
+
+- **The fresh key (K2):** 40 questions, with seed 47 instead of 46. As of a day later and
+  with a new seed, 29 of the 40 questions are new; 11 have the same wording as the first key,
+  including the two behaviour questions. Two drops:
+  - `top_categories_for_sector`, by its residual column, as before;
+  - one draw of `active_admins_in_state` (Ohio), where truth gave 30 and gold 29. It is the
+    first truth-gold mismatch either key has met. The question is about current state, where
+    a membership change can be in truth days before its landing row reaches gold (up to 5 days
+    late), so a late arrival is the likely reason. That is a likely cause, not a confirmed one.
+- **Arm 3 at effort low (R2): 39/40.** Every band at 100% except the behaviour band, 1/2.
+  - All four rate questions were right: two refund rates and two budget utilizations. Each
+    final query cast to double before dividing. In the first run, this kind of question cost
+    one answer in every arm that hit it.
+  - The one miss is the ambiguous question again: "biggest account" ranked by net spend, with
+    other meanings only in a closing note (grader: FAIL).
+- **Cost (R2):** $1.56, which is $0.039 a question, the same as the first run's arm 3 low.
+  Model $1.555, Athena $0.002, grader $0.005. That brings the ledger (L) to $9.01, against a
+  cap of $9.95 for this run ($7.45 before plus $2.50 the owner allowed).
+- **What it doesn't show:** arms 1 and 2 were not rerun, so the ablation's numbers stay those
+  of the first run, and nobody re-asked the first key's questions with the rule (that would
+  score the fix). The fresh key is the measurement.
 
 ## Limits
 
