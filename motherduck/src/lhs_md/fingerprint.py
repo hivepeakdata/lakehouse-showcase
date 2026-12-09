@@ -56,6 +56,18 @@ _DUCKDB_TYPES = [
     (r"(DOUBLE|FLOAT)", "double"),
     (r"TIMESTAMP", "timestamp"),
 ]
+# Snowflake (phase 4 slice 5), as DESCRIBE TABLE prints an Iceberg table's columns: Iceberg's
+# long and int are NUMBER(19,0) and NUMBER(10,0), decimal(p,s) is NUMBER(p,s), double is FLOAT,
+# timestamp is TIMESTAMP_NTZ(6), string is VARCHAR(134217728).
+_SNOWFLAKE_TYPES = [
+    (r"VARCHAR(\(\d+\))?", "text"),
+    (r"NUMBER\(\d+,\s*0\)", "int"),
+    (r"BOOLEAN", "bool"),
+    (r"DATE", "date"),
+    (r"NUMBER\(\d+,\s*[1-9]\d*\)", "decimal"),
+    (r"FLOAT", "double"),
+    (r"TIMESTAMP_NTZ\(6\)", "timestamp"),
+]
 
 
 def _family(type_name: str, table: list[tuple[str, str]], engine: str) -> str:
@@ -71,6 +83,10 @@ def athena_family(type_name: str) -> str:
 
 def duckdb_family(type_name: str) -> str:
     return _family(type_name, _DUCKDB_TYPES, "duckdb")
+
+
+def snowflake_family(type_name: str) -> str:
+    return _family(type_name, _SNOWFLAKE_TYPES, "snowflake")
 
 
 def _ident(column: str) -> str:
@@ -94,6 +110,18 @@ def _duckdb_double(c: str) -> str:
     return (
         f"CASE WHEN {c} = 0 THEN '0' ELSE CAST({m} // CAST(pow(2, {tz}) AS BIGINT) AS VARCHAR)"
         f" || 'p' || CAST({tz} + {e} - 58 AS VARCHAR) END"
+    )
+
+
+def _snowflake_double(c: str) -> str:
+    # Snowflake has no bit_count. m & -m is an exact power of two, so log2 of it is within
+    # rounding of an integer and round() recovers it exactly; the shift divides exactly.
+    e = f"CAST(FLOOR(LOG(2, ABS({c}))) AS BIGINT)"
+    m = f"CAST({c} * POWER(2, 58 - {e}) AS BIGINT)"
+    tz = f"CAST(ROUND(LOG(2, BITAND({m}, -{m}))) AS BIGINT)"
+    return (
+        f"CASE WHEN {c} = 0 THEN '0' ELSE TO_VARCHAR(BITSHIFTRIGHT({m}, {tz}))"
+        f" || 'p' || TO_VARCHAR({tz} + {e} - 58) END"
     )
 
 
@@ -126,6 +154,21 @@ def duckdb_canonical(column: str, family: str) -> str:
     return f"coalesce({forms[family]}, {NULL})"
 
 
+def snowflake_canonical(column: str, family: str) -> str:
+    c = _ident(column)
+    forms = {
+        "text": c,
+        "int": f"TO_VARCHAR({c})",
+        "bool": f"TO_VARCHAR({c})",  # true / false, as Athena prints them
+        "date": f"TO_VARCHAR({c}, 'YYYY-MM-DD')",
+        # Fixed-point to text keeps the scale's digits (12.30, -0.50), as Athena does.
+        "decimal": f"TO_VARCHAR({c})",
+        "double": _snowflake_double(c),
+        "timestamp": f"TO_VARCHAR({c}, 'YYYY-MM-DD HH24:MI:SS.FF6')",
+    }
+    return f"COALESCE({forms[family]}, CHR(30))"
+
+
 @dataclass(frozen=True)
 class Table:
     schema: str
@@ -149,6 +192,17 @@ def duckdb_sql(table: Table, columns: list[tuple[str, str]], database: str) -> s
     return (
         f"SELECT count(*), coalesce(sum(CAST('0x' || substr({h}, 1, 8) AS BIGINT)), 0) "
         f'FROM {database}."{table.schema}"."{table.name}" AT (VERSION => {table.snapshot})'
+    )
+
+
+def snowflake_sql(columns: list[tuple[str, str]], qualified_table: str) -> str:
+    """Snowflake reads a catalog-linked table at the snapshot it last synced, so the check reads
+    that snapshot's id from Snowflake first and points Athena at it (snowflake/: `sf check`)."""
+    row = f"CONCAT_WS(CHR(31), {', '.join(snowflake_canonical(c, f) for c, f in columns)})"
+    h = f"MD5({row})"
+    return (
+        f"SELECT COUNT(*), COALESCE(SUM(TO_NUMBER(SUBSTR({h}, 1, 8), 'XXXXXXXX')), 0) "
+        f"FROM {qualified_table}"
     )
 
 

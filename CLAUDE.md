@@ -53,9 +53,11 @@ docs/
                          descriptions and metrics, an agent on Bedrock with read-only tools
                          on masked gold, evaluated against truth; optional slice 5,
                          Snowflake and Cortex Analyst on the same evaluation (slices 1-3
-                         built 2026-12-08; slice 4, the evaluation, built and run 2026-12-09)
+                         built 2026-12-08; slice 4, the evaluation, built and run 2026-12-09;
+                         slice 5, Snowflake and Cortex on a trial, built and run 2026-12-09)
   agent-eval.md          phase 4 slice 4's results: accuracy per arm and band, every failure
-                         with its reason, cost per question (ADR 0046)
+                         with its reason, cost per question (ADR 0046); slice 5's comparison
+                         with Cortex Analyst (ADR 0047)
   cost.md                what the showcase cost (Cost Explorer, usage APIs, access logs) and
                          what it would cost at other scales or in production (estimates)
   runbooks/              manual steps Terraform can't do (AWS account set-up; starting,
@@ -107,6 +109,13 @@ agent/            phase 4's agent (uv): an MCP server of four read-only tools on
                          ledger), report.py
   eval-out/              the key, run records and spend ledger: local only, gitignored
   tests/                 fake Glue, fake Athena, no model, no network
+snowflake/        phase 4 slice 5 (uv): Snowflake reads masked lhs_gold through the Glue Iceberg
+                  REST catalog as lhs-snowflake; Cortex Analyst answers the evaluation (ADR 0047)
+  sql/                   10_trust.sql (volume, catalog integration), 20_objects.sql (linked db,
+                         warehouse, LHS_ANALYST role, LHS_CORTEX service user), applied by `sf setup`
+  semantic/lhs_gold.yaml the semantic view, generated from dbt by `sf semantic` (CI checks it)
+  src/lhs_sf/            setup, semantic, check (fingerprint), pii (proof), cortex (the harness's
+                         Cortex backend), cli (`sf`)
 .mcp.json         Claude Code's config for the agent's MCP server (`agent serve`)
 ```
 
@@ -270,6 +279,22 @@ matching "Working on ..." section below.
   cap; ask the owner before raising it. The harness refuses to run if gold changed since the
   key (a daily run): recompute the key first.
 
+## Working on Snowflake (phase 4 slice 5, snowflake/)
+
+- Read `docs/phase4-design.md` (D8, "As built: slice 5") and ADR 0047 first.
+- Snowflake-side objects are created only from `snowflake/sql/` and the generated semantic view,
+  by `sf setup` and `sf semantic`; never by hand in Snowsight, so a new account rebuilds.
+- `lhs-snowflake` reads `lhs_gold` only, never raw PII, silver or truth; its trust (Snowflake's
+  IAM user, our external ID) is `snowflake_trust` in the owner's `terraform.tfvars`. `sf pii`
+  must pass after any change to the role, the volume or the integration.
+- Snowflake credentials are key pairs in `~/.snowflake/` (connections `lhs`, `lhs_cortex`),
+  never in the repo. The account, its terms and its credit card are the owner's.
+- The semantic view is generated from dbt's parse output (`DbtManifest`, `metrics_catalog`):
+  never hand-edit `semantic/lhs_gold.yaml`; regenerate after a gold or metric change.
+- Cortex messages and warehouse time cost credits: `sf eval` goes through its own ledger
+  (`agent/eval-out/spend-slice5.json`) and the owner's cap. The trial ends 30 days after
+  sign-up (2026-12-09) or at $400; remind the owner what stops then.
+
 ## Working on Terraform and AWS
 
 - Read `docs/s3-landing-design.md` and ADRs 0009-0012 first (and `docs/bronze-design.md` or
@@ -383,6 +408,17 @@ uv run agent eval key                     # draws the questions, truth == gold o
 uv run agent eval run --arm all --cap 15  # the ablation; stops at the cap, resumes
 uv run agent eval run --arm 3 --effort low --cap 15
 uv run agent eval report                  # accuracy per arm and band, cost, failures
+```
+
+```bash
+cd snowflake                              # phase 4 slice 5 (uv), see snowflake/README.md
+uv sync
+uv run pytest                             # no Snowflake, no AWS (the semantic view needs dbt parse)
+uv run sf setup trust                     # then snowflake_trust in terraform.tfvars, apply (OK)
+uv run sf setup objects && uv run sf semantic
+uv run sf check                           # Snowflake's fingerprint == Athena's, every gold table
+uv run sf pii                             # masked emails; lhs_gold_pii, silver, truth refused
+uv run sf eval --cap 12                   # the key's questions through Cortex Analyst (credits)
 ```
 
 ```bash

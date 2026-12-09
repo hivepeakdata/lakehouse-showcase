@@ -808,6 +808,193 @@ $15 cap.
    run would have rebuilt gold under the key. The harness's fingerprint check refuses to start
    or resume on changed gold, but can't catch a change in the middle of a run.
 
+## As built: slice 5 (2026-12-09)
+
+**Done.** Snowflake's fingerprint equals Athena's on all nine gold tables. The PII proof passes
+with every refusal recorded. All 40 questions ran through Cortex Analyst: 31/40, against our
+agent's 39/40 on the same key, with the same model on both sides. The results are in
+[agent-eval.md](agent-eval.md), and the decision in
+[ADR 0047](adr/0047-snowflake-reads-masked-gold-through-glue-and-cortex-analyst-is-scored-on-the-same-evaluation.md).
+
+**D8's verify items, answered from Snowflake's docs before anything rests on them** (read
+2026-12-08; the sources are listed under "Sources" below). Two answers put a condition on the
+slice (items 2 and 3); none changes D8's decision.
+
+1. **What a trial gives: 30 days and $400 of free usage**, whichever runs out first. The sign-up
+   page offers "a 30-day trial with $400 in free credits"; the trial page says sign-up needs "a
+   valid email address; no payment information". The edition, cloud and region are chosen at
+   sign-up; the form defaults to Enterprise Edition on AWS US East (Ohio), so the region must
+   be changed. Not available on a trial: external network access, hybrid tables, outbound
+   private connectivity, Openflow and Duo MFA; none is needed here. When the trial ends the
+   account is suspended: sign-in still works, but no warehouse, query or load runs, and unused
+   credit expires. If the credit runs out first, the account needs an upgrade to continue.
+   Cancelling is a request to Snowflake Support. The page doesn't say how long a suspended
+   account's data is kept; ours is only a catalog link and a semantic view, rebuilt from
+   `snowflake/` on a new account.
+2. **Cortex Analyst on a trial: yes, once a credit card is on the account.** "AI features are
+   disabled by default on self-service trial accounts. To enable them, add a credit card to
+   the account. Adding a credit card doesn't upgrade the trial to a paid account or end the
+   trial period." AI usage then draws on the $400. The card is the owner's step, like every
+   payment detail (D8). Without it the slice stops after the fingerprint and the PII proof.
+3. **Which model answers: Claude Sonnet 4.6 first, chosen by Snowflake, through cross-region
+   inference.** Cortex Analyst picks the highest-ranked model the role can reach: Claude Sonnet
+   4.6, then Sonnet 4.5, OpenAI GPT 4.1, Arctic Text2SQL R1.5, then Mistral Large 2 with Llama
+   3.1 70B. "You cannot choose a model directly." Cortex Analyst itself is native in AWS
+   us-west-2, but no Anthropic model runs natively in a US region. Snowflake lists Sonnet 4.6
+   and 4.5 under "AWS US (Cross-Region)" only. The routing is the account parameter
+   `CORTEX_ENABLED_CROSS_REGION`; new organizations since 2026-03-09 default to `ANY_REGION`.
+   The set-up script sets it to `AWS_US`, the same US-only boundary as our Bedrock profile
+   (slice 3, finding 2). Each response names its models (`response_metadata.model_names`), and
+   the harness records them. **So the comparison likely runs one model in two systems**: our
+   tools, prompt and metrics on Bedrock, against Snowflake's semantic view and text-to-SQL
+   prompt, both on Sonnet 4.6. That is a cleaner test of the systems than D8 assumed, and the
+   page will say which model each answer came from.
+4. **Cost of a question: about $0.20 on Enterprise, against our agent's $0.039.** Cortex
+   Analyst bills "67 Platform Credits per 1,000 messages" through its API, and only HTTP 200
+   responses count (Snowflake Service Consumption Table, effective 2026-12-07). On-demand
+   credits in AWS US West (Oregon) cost $2.00 (Standard) or $3.00 (Enterprise), so $0.134 or
+   $0.201 a message. Running the returned SQL adds warehouse time: an X-Small warehouse uses 1
+   credit an hour, billed per second after the first minute. The 40 questions come to about
+   2.7 credits for the messages plus a few minutes of warehouse: under $10 of the $400.
+5. **Reading Iceberg tables from Glue: yes, two ways, and writes are possible unless turned
+   off.**
+   - **The integration:** `CREATE CATALOG INTEGRATION ... CATALOG_SOURCE = GLUE` (the Glue API)
+     or `CATALOG_SOURCE = ICEBERG_REST` against Glue's Iceberg REST endpoint with SigV4. Both
+     take a role ARN in `REST_AUTHENTICATION`.
+   - **The data files:** with Glue, Snowflake reads them through an external volume on the
+     same role, unless Lake Formation vends credentials (`ACCESS_DELEGATION_MODE =
+     VENDED_CREDENTIALS`). We use the volume: gold isn't under Lake Formation (ADR 0039 keeps
+     it to `lhs_gold_pii`).
+   - **A catalog-linked database** (`CREATE DATABASE ... LINKED_CATALOG = (...)`) finds the
+     namespaces and tables itself, every `SYNC_INTERVAL_SECONDS` (default 30). It works with
+     both integrations, and `ALLOWED_NAMESPACES` limits it to `lhs_gold`. dbt rebuilds every
+     gold table on each daily run, and a catalog-linked database picks up the new metadata
+     without a `CREATE ICEBERG TABLE` per table. Glue names must be lowercase and
+     double-quoted in Snowflake.
+   - **Writes:** Snowflake writes to externally managed tables by default
+     (`ALLOWED_WRITE_OPERATIONS` defaults to `ALL`, and `ALLOW_WRITES` to true on a volume).
+     The set-up sets `ALLOWED_WRITE_OPERATIONS = NONE` and `ALLOW_WRITES = FALSE`. IAM is the
+     guarantee anyway: `lhs-snowflake` gets no Glue or S3 write.
+   - **Format and types:** Iceberg v1, v2 and v3 are read. On v2, position deletes are read but
+     equality deletes are not. Gold is v2 and rebuilt by CTAS, so it has neither. Types map
+     `decimal(18,2)` to `NUMBER(18,2)`, `timestamp` to `TIMESTAMP_NTZ(6)` and `string` to
+     `VARCHAR`, so the fingerprint can compare values exactly.
+   - **Refresh cost:** auto-refresh and sync bill as Snowflake-managed compute, with no
+     per-file charge for Iceberg. They stop when the trial ends.
+6. **The account in AWS us-west-2: possible, but not as built.** "US West (Oregon)" is a
+   Snowflake region (`aws_us_west_2`), and nothing restricts where a trial account goes.
+   Snowflake reads S3 cross-region too, and our account then pays the transfer. **As built:**
+   the sign-up didn't offer a choice and put the account in AWS us-east-2 (Ohio). The owner kept
+   it (2026-12-09): all of gold is about 56 MB, so the transfer costs cents. Credit prices are
+   the same in both regions.
+7. **The trust, and what is manual.** The order is: create the integration and the volume,
+   `DESCRIBE` them, then write the role's trust policy.
+   - `DESCRIBE CATALOG INTEGRATION` gives Snowflake's IAM user (`GLUE_AWS_IAM_USER_ARN`) and an
+     external ID that Snowflake generates (`SIGV4_EXTERNAL_ID`). The ID changes if the
+     integration is recreated.
+   - The external volume takes an external ID we choose (`STORAGE_AWS_EXTERNAL_ID`), so it
+     survives recreating the volume. `DESCRIBE EXTERNAL VOLUME` gives its IAM user
+     (`STORAGE_AWS_IAM_USER_ARN`). **As built:** the REST integration takes our own ID too
+     (`SIGV4_EXTERNAL_ID`, in the `CREATE CATALOG INTEGRATION` reference), so both carry one ID of
+     ours, and both name the same Snowflake IAM user.
+   - So `lhs-snowflake`'s trust takes those values as Terraform variables in the owner's
+     `terraform.tfvars`, not git. A new account means new values and an apply.
+   - Manual, for the runbook: the sign-up, the credit card, and the first `snowflake/` run.
+     The run creates the integration and volume and prints the values for `terraform.tfvars`.
+     The apply follows, with the owner's OK. Snowflake's own read needs both halves, so the
+     integration exists before the role trusts it, and the first `SHOW` in the linked database
+     fails until the apply.
+   - Read permissions, from the docs: Glue `GetCatalog`, `GetDatabase(s)`, `GetTable(s)`. S3
+     `GetObject`, `GetObjectVersion`, `ListBucket` and `GetBucketLocation`.
+8. **Cortex Analyst's interface:** `POST /api/v2/cortex/analyst/message` with the question and
+   a `semantic_view` (or a YAML semantic model, kept for compatibility; semantic views are now
+   recommended). It returns text and SQL but doesn't run the SQL: the caller runs it on a
+   warehouse, as D8 planned. It authenticates with OAuth, a key pair (JWT), a programmatic
+   access token, or workload identity federation. Snowflake also recommends moving to Cortex
+   Agents, which bill by token. The Analyst API is the one that matches D8 (one question in,
+   SQL out) and the one with a per-message price.
+
+**Built (2026-12-09):**
+
+- **The owner's steps:** the trial sign-up (Enterprise, AWS us-east-2, kept), the credit card
+  that turns on AI features, and the public key on their own user. They are in
+  `snowflake/README.md`.
+- **`terraform/lakehouse/snowflake.tf`:** `lhs-snowflake`, its trust from `snowflake_trust` in
+  `terraform.tfvars` (one Snowflake IAM user, one external ID of ours), and its read policy.
+  Applied with the owner's OK: 2 to add, 0 to change, 0 to destroy. The next plan was empty.
+- **`snowflake/`:**
+  - `sql/` and `sf setup trust | objects`: the volume, the integration, the catalog-linked
+    database `LHS` (`lhs_gold` only, no writes), the warehouse `LHS_WH`, the role
+    `LHS_ANALYST`, and the service user `LHS_CORTEX` (key pair);
+  - `sf semantic`: the semantic view, generated from dbt, with a CI check;
+  - `sf check`, `sf pii`, and `sf eval`, the harness's Cortex backend.
+  - 30 tests, no network. CI runs them after a `dbt parse`.
+- **Shared code, not copied:**
+  - Snowflake's fingerprint forms sit beside Athena's and DuckDB's in `lhs_md/fingerprint.py`;
+  - the semantic view reads the agent's `DbtManifest` and slice 2's `metrics_catalog`;
+  - the harness gained an arm 0, a backend's own error types, and the question passed to a
+    backend that needs its kind.
+
+**The fingerprint** (`sf check`, 2026-12-09 18:38 UTC; `agent/eval-out/slice5/`): 9 of 9 tables
+OK at the snapshots Snowflake read. `fct_transactions` has 852,362 rows, checksum
+1,831,320,209,754,526. A negative check (`dim_account` without its unknown member) differs, as
+it must. Each Snowflake query took 0.7-2.0 s on X-Small.
+
+**The PII proof** (`sf pii`, 2026-12-09 18:41 UTC, all OK):
+- **Masked emails:** `dim_user` through Snowflake returned 2,201 emails, 0 unmasked (e.g.
+  `j***@lirealty.com`).
+- **Glue,** through the catalog integration as `lhs-snowflake`: `lhs_gold_pii`'s two tables
+  and `lhs_truth.users` were refused, "Forbidden: User:
+  arn:aws:sts::…:assumed-role/lhs-snowflake/snowflake is not authorized to perform:
+  glue:GetTable on resource: …:database/lhs_gold_pii with an explicit deny in an identity-based
+  policy". Silver's four PII tables and `lhs_silver.transactions` were refused "because no
+  identity-based policy allows the glue:GetTable action".
+- **S3:** Snowflake opened each metadata file directly through a scratch volume on the whole
+  `warehouse/` prefix, dropped afterwards. `lhs_gold_pii`'s two tables and silver's four PII
+  tables were refused: "Failed to read from Iceberg file 's3://…/warehouse/lhs_gold_pii/…':
+  … not authorized to perform: s3:GetObject … with an explicit deny in an identity-based policy
+  (Status Code: 403…". `lhs_gold.dim_user` read 2,203 rows by the same route, so the refusals
+  are IAM's.
+- **IAM's policy simulator** agreed on 22 cases. Explicit deny on silver's PII tables and files,
+  `lhs_gold_pii` and truth. Implicit deny on other silver, `lhs_stream`, `lhs_gold_dev` and every
+  write. Allowed on gold's tables and files.
+
+**Findings:**
+
+8. **The sign-up offered no region.** The account came up in us-east-2 (item 6), and the owner
+   kept it.
+9. **Case sensitivity is set on the database, not the integration.** `CATALOG_CASE_SENSITIVITY`
+   is a clause of the catalog-linked `CREATE DATABASE` (default `CASE_INSENSITIVE`); in
+   `REST_CONFIG` it is refused. With it, Snowflake SQL names Glue's lowercase tables unquoted.
+10. **A linked table's snapshot comes from `SHOW ICEBERG TABLES`**
+    (`auto_refresh_status.currentSnapshotId`), not `SYSTEM$GET_ICEBERG_TABLE_INFORMATION`, which
+    is for tables Snowflake manages ("Failed to generate Iceberg metadata"). A table nobody has
+    read reports no snapshot until it has been refreshed once, so `sf check` refreshes every
+    table first and fails if a snapshot moves during the check.
+11. **Grants raced the first sync.** `GRANT SELECT ON ALL ICEBERG TABLES` ran before the linked
+    database had found its tables. `sf setup objects` is idempotent and was run again.
+12. **Names in a semantic view are unique per table:** the `budget_amount` metric collided with
+    the column of the same name, so a colliding metric takes a `_metric` suffix
+    (`budget_amount_metric`).
+13. **Cortex Analyst reported Claude Sonnet 4.6 on every answer,** our agent's model. The 7 to 9
+    question gap is the systems', not the model's ([agent-eval.md](agent-eval.md)). Seven of
+    Cortex's nine misses returned per-group rows where a total was asked; in five of them the
+    rows add up to the key.
+
+**What ends with the trial, and what a paid account would cost.** The trial ends 30 days after
+2026-12-09 or at $400 of usage. The account is then suspended and its credit expires. The
+slice used about $8 of it at list price, and the AWS side cost cents.
+- `sf eval`, `sf check` and `sf pii` stop working then. `lhs-snowflake` stays until `destroy`
+  (it costs nothing). The results stay in `agent-eval.md`, dated.
+- A paid Enterprise account (list prices, 2026-12-07): $3.00 a credit, so Cortex Analyst at about
+  $0.20 a question, plus X-Small warehouse time at $3.00 an hour while it runs, plus the linked
+  database's sync as Snowflake-managed compute. Idle, only the sync bills, and it stops when the
+  database is dropped.
+- Rebuilding on a new account takes: the sign-up and card (the owner), `sf setup trust`, a new
+  `snowflake_trust` and an apply, then `sf setup objects` and `sf semantic`.
+- **When the trial is over:** remove `snowflake_trust` from `terraform.tfvars` and apply (2 to
+  destroy, with the owner's OK), or leave the role for the next `destroy`.
+
 ## ADRs (to write as the slices land)
 
 - 0042: gold's descriptions are generated where they can be and required everywhere; dbt
@@ -861,3 +1048,15 @@ All accepted by the owner on 2026-12-08.
   2026-11-03): model IDs and list prices, platform feature availability (Bedrock, Claude
   Platform on AWS), the Bedrock and AWS clients.
 - This repo: `dbt/models/gold/_gold.yml` (descriptions counted), ADRs 0009, 0017, 0024, 0036-0038.
+- Snowflake, for slice 5's verify items (read 2026-12-08): the sign-up page
+  (signup.snowflake.com: "30-day trial with $400 in free credits", default Enterprise on AWS US
+  East (Ohio)); docs.snowflake.com `user-guide/admin-trial-account`, `intro-regions`,
+  `intro-editions`; Cortex Analyst's overview and REST API pages
+  (`user-guide/snowflake-cortex/cortex-analyst`, `.../cortex-analyst/rest-api`), semantic views
+  (`user-guide/views-semantic/overview`, `semantic-view-yaml-spec`), `cross-region-inference`
+  and `model-availability`; Iceberg: `tables-iceberg` (limitations),
+  `tables-iceberg-configure-catalog-integration-glue` and `-rest-glue`,
+  `tables-iceberg-configure-external-volume-s3`, `tables-iceberg-catalog-linked-database`,
+  `tables-iceberg-auto-refresh`, `tables-iceberg-data-types`;
+  `developer-guide/snowflake-rest-api/authentication`; the Snowflake Service Consumption Table
+  (PDF, effective 2026-12-07: Table 2(a) on-demand credit prices, Table 6(d) Cortex Analyst).

@@ -32,7 +32,14 @@ ARMS = {
     2: config.ToolConfig(descriptions=True, metrics=False),
     3: config.ToolConfig(descriptions=True, metrics=True),
 }
-ARM_NAMES = {1: "names only", 2: "plus descriptions", 3: "plus metrics"}
+ARM_NAMES = {
+    0: "Cortex Analyst",  # slice 5 (D8): Snowflake's agent on its semantic view, not an ablation arm
+    1: "names only",
+    2: "plus descriptions",
+    3: "plus metrics",
+}
+# What a backend's call may raise that is recorded as an error and lets the run go on.
+RECORDED_ERRORS: tuple[type[BaseException], ...] = (APIError, BotoCoreError, ClientError)
 
 ATHENA_USD_PER_TB = 5.0  # us-west-2 (docs/cost.md, Price List)
 ATHENA_MIN_BYTES = 10 * 1024 * 1024  # billed per query at least
@@ -77,9 +84,12 @@ class RunSpec:
     arm: int
     effort: str = config.EFFORT
     model: str = config.MODEL
+    backend: str = "bedrock"  # or "cortex" (slice 5): the run's name says which
 
     @property
     def name(self) -> str:
+        if self.backend != "bedrock":
+            return f"{self.backend}-{self.effort}-{self.model}"
         short = self.model.split(".")[-1].removeprefix("claude-")
         return f"arm{self.arm}-{self.effort}-{short}"
 
@@ -114,6 +124,8 @@ def run(
     only: set[str] | None = None,
     limit: int | None = None,
     log: Callable[[str], None] = print,
+    errors: tuple[type[BaseException], ...] = RECORDED_ERRORS,
+    pass_question: bool = False,
 ) -> list[dict[str, Any]]:
     """Answers the key's questions (all, `only` some ids, or the first `limit`) in one arm.
     `ask(prompt, tools, effort=, model=)` is model.ask; `grade(question, rubric, reply,
@@ -141,7 +153,7 @@ def run(
                 f"${cap_usd:.2f} cap; {len(todo) - i + 1} questions left in {spec.name}"
             )
             break
-        rec = answer_one(q, spec, ask, tools, grade)
+        rec = answer_one(q, spec, ask, tools, grade, errors, pass_question)
         ledger.add(spec.name, q.id, rec["total_usd"])
         max_seen = max(max_seen, rec["total_usd"])
         with path.open("a") as f:
@@ -162,7 +174,13 @@ def run(
 
 
 def answer_one(
-    q: Question, spec: RunSpec, ask: Callable[..., Any], tools: Any, grade: Callable[..., Any]
+    q: Question,
+    spec: RunSpec,
+    ask: Callable[..., Any],
+    tools: Any,
+    grade: Callable[..., Any],
+    errors: tuple[type[BaseException], ...] = RECORDED_ERRORS,
+    pass_question: bool = False,
 ) -> dict[str, Any]:
     prompt = prompt_for(q.text, q.kind)
     started = time.monotonic()
@@ -180,8 +198,9 @@ def answer_one(
         "time": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     try:
-        a = ask(prompt, tools, effort=spec.effort, model=spec.model)
-    except (APIError, BotoCoreError, ClientError) as e:  # recorded, and the run goes on
+        extra = {"question": q} if pass_question else {}  # a backend that reads the kind (Cortex)
+        a = ask(prompt, tools, effort=spec.effort, model=spec.model, **extra)
+    except errors as e:  # recorded, and the run goes on
         # The turns before the failure were billed: model.ask attaches them, and they count.
         partial = getattr(e, "partial_answer", None)
         _record(rec, partial, False, None, f"error: {type(e).__name__}: {e}"[:300], 0.0, started)
@@ -191,7 +210,7 @@ def answer_one(
     if q.kind == "rubric":
         try:
             g = grade(q.text, q.rubric, a.text, q.template)
-        except (APIError, BotoCoreError, ClientError) as e:  # the agent's spend still counts
+        except RECORDED_ERRORS as e:  # the agent's spend still counts (the grader is Bedrock's)
             reason = f"grader error: {type(e).__name__}: {e}"[:300]
             _record(rec, a, False, None, reason, 0.0, started)
             rec["error"] = True

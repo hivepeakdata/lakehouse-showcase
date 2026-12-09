@@ -216,6 +216,12 @@ US profile: Sonnet 4.6 $3.30 / $16.50 per MTok in / out, $0.33 cache reads):
   grader, for the two behaviour questions, $0.0025 each.
 - The whole evaluation (pilot, three arms and the low-effort comparison, 163 answers) cost
   $7.45, under the owner's $15 cap.
+- **Snowflake's Cortex Analyst on the same questions** (slice 5, 2026-12-09, ADR 0047): $0.202 a
+  question at list price. That is 0.067 Enterprise credits a message at $3.00, plus seconds of
+  an X-Small warehouse, five times our agent at the same model (Sonnet 4.6). It ran on trial
+  credit: $8.08 for 40 questions, against the owner's $12 cap. The AWS side, Snowflake's
+  cross-region reads of gold from us-west-2, cost cents
+  ([agent evaluation](agent-eval.md#cortex-analyst-on-the-same-questions-slice-5-2026-12-09)).
 - **At other volumes (estimate):** at arm 3's low-effort $0.039, 100 questions a day is about
   $3.90 a day, $120 a month, nearly all Bedrock tokens. Nothing bills while the agent is idle:
   it runs locally, and Bedrock and Athena charge per request.

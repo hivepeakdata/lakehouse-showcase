@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [simulator, spark, dbt, airflow, motherduck, agent]
+        project: [simulator, spark, dbt, airflow, motherduck, agent, snowflake]
         include:
           # The simulator's cold run builds ~16 cached runs; the design doc's command builds
           # them in parallel (simulator slice 4, xdist with a file lock per run).
@@ -96,6 +96,17 @@ jobs:
           uv run python scripts/gen_contracts.py
           git diff --exit-code
           test -z "$(git status --porcelain)" || { git status --porcelain; exit 1; }
+
+      # snowflake: Cortex Analyst's semantic view is generated from dbt's parse output (ADR
+      # 0047); the tests regenerate it and fail if snowflake/semantic/lhs_gold.yaml is stale.
+      - if: matrix.project == 'snowflake'
+        env:
+          LHS_ACCOUNT_ID: "000000000000"
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+        working-directory: dbt
+        run: |
+          uv sync --locked
+          uv run dbt parse --profiles-dir .
 
       - run: uv run pytest ${{ matrix.pytest_args }}
 

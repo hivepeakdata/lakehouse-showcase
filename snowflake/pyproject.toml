@@ -1,0 +1,39 @@
+[project]
+name = "lhs-snowflake"
+version = "0.1.0"
+description = "Snowflake reads masked gold through the Glue catalog, and Cortex Analyst answers the evaluation's questions (docs/phase4-design.md D8, slice 5; ADR 0047)"
+requires-python = ">=3.11"
+dependencies = [
+    "boto3>=1.44.21",
+    "pyyaml>=6.0.4",
+    "snowflake-connector-python>=4.0",
+    "requests>=2.32",
+    # Reused, not copied: the evaluation's harness, key and scoring, and the cross-engine
+    # fingerprint's canonical forms and Athena runner.
+    "lhs-agent",
+    "lhs-motherduck",
+]
+
+[tool.uv.sources]
+lhs-agent = { path = "../agent", editable = true }
+lhs-motherduck = { path = "../motherduck", editable = true }
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[tool.ruff]
+line-length = 100
+
+[project.scripts]
+sf = "lhs_sf.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lhs_sf"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

@@ -1,6 +1,8 @@
-# Agent evaluation (phase 4 slice 4)
+# Agent evaluation (phase 4 slices 4 and 5)
 
-How often phase 4's agent answers correctly, what the catalog adds, and what an answer costs.
+How often phase 4's agent answers correctly, what the catalog adds, and what an answer costs;
+and, in slice 5, how Snowflake's Cortex Analyst does on the same questions
+([below](#cortex-analyst-on-the-same-questions-slice-5-2026-12-09)).
 The design is D6 and D7 in [phase 4](phase4-design.md); the decision is
 [ADR 0046](adr/0046-the-agent-is-evaluated-against-truth-with-the-key-computed-only-under-lhs-reconcile.md).
 
@@ -266,6 +268,123 @@ seeing them, so it was measured on a fresh key.
   of the first run, and nobody re-asked the first key's questions with the rule (that would
   score the fix). The fresh key is the measurement.
 
+## Cortex Analyst on the same questions (slice 5, 2026-12-09)
+
+The same 40 questions (K2, seed 47) went to Snowflake's Cortex Analyst, on a Snowflake trial
+that reads the same masked gold through the Glue catalog
+([ADR 0047](adr/0047-snowflake-reads-masked-gold-through-glue-and-cortex-analyst-is-scored-on-the-same-evaluation.md)).
+Before Cortex was scored, Snowflake's fingerprint was shown equal to Athena's on all nine gold
+tables (`sf check`, 2026-12-09 18:38 UTC). Cortex read a semantic view generated from the same
+dbt metadata as arm 3: every table, every column's description, the keys and joins, and the ten
+metrics (`snowflake/semantic/lhs_gold.yaml`).
+
+**Sources:** **(K2)** as above, its fingerprint of gold unchanged since 03:26 UTC, so arm 3's
+rerun and this run answered against the same gold. **(C)** the run records,
+`agent/eval-out/runs/cortex-auto-analyst.jsonl`, run 18:44 to 18:48 UTC, with Cortex's raw
+responses in `agent/eval-out/cortex/`, and `agent eval report` over them. **(S)**
+`snowflake.account_usage` (`cortex_analyst_usage_history`, `warehouse_metering_history`), read
+18:50 UTC, which lags by up to a few hours. **(T)** the Snowflake Service Consumption Table
+(effective 2026-12-07): $3.00 per Enterprise credit on demand in AWS US East 2, Cortex Analyst at
+67 credits per 1,000 messages.
+
+**How Cortex was asked and scored** (`snowflake/src/lhs_sf/cortex.py`):
+- Cortex got each question's text and nothing else, without the answer-format line the Bedrock
+  agent gets. The harness ran the SQL Cortex returned, as `LHS_CORTEX` (role `LHS_ANALYST`,
+  read-only), and read the answer from the result by fixed rules, set before the run:
+  - one row and its last numeric cell for a count, an amount or a rate;
+  - the first date cell for a date or a month;
+  - each row's first text cell for a list, and each row's last numeric cell for a list of amounts.
+- ADR 0046's rules then scored that answer.
+- The behaviour questions went to the same grader as the agent's, which saw Cortex's text, its
+  SQL and the first rows of its result.
+
+### Results
+
+| Run | Correct | One table | Join | Metric over time | Behaviour | $ / question | Median latency |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Our agent: arm 3, effort low, Bedrock (R2) | **39/40** | 13/13 | 13/13 | 12/12 | 1/2 | $0.039 | 9 s |
+| Cortex Analyst (C) | **31/40** | 13/13 | 10/13 | 7/12 | 1/2 | $0.202 | 5 s |
+
+- **The same model on both sides.** Every Cortex response named `claude-sonnet-4-6` as its model
+  (C, `response_metadata.model_names`). Snowflake picks the model itself, and Sonnet 4.6 is first
+  on its list. The account routes Cortex's calls within AWS's US regions
+  (`CORTEX_ENABLED_CROSS_REGION = AWS_US`). So the eight points between the two rows come from
+  the systems around the model, not from the model:
+  - our agent has four tools, a prompt with the catalog's facts and a loop that looks at the
+    data before answering;
+  - Cortex Analyst writes one SQL statement from its semantic view, in one shot.
+- **Cortex was right on every one-table question** and on most joins. Its misses come from
+  three patterns, below. Two of them are about the shape of the result: the right numbers were
+  in it, but not as the single answer the question asked for.
+- **Five times faster at the median, five times the price.** One message costs 0.067 credits
+  ($0.201) whatever it holds (T). Our agent's tokens cost $0.039 a question.
+
+### Failures, each with its reason
+
+Expected values are from (K2); SQL and results from (C).
+
+| Question | What Cortex returned | Expected | Reason |
+| --- | --- | --- | --- |
+| `sector_purchases_in_month-1` | 60 rows, one per account | $263,139.25 | Grouped by account, where the question asks for the sector's total. The rows sum to exactly $263,139.25 |
+| `sector_purchases_in_month-2` | 65 rows, one per account | $276,444.40 | The same; the rows sum to exactly the key |
+| `sector_purchases_in_month-3` | 26 rows, one per account | $295,779.52 | The same; the rows sum to exactly the key |
+| `spend_by_month_in_quarter-1` | 92 rows, one per day | $2,484,893.15 \| $2,243,520.65 \| $2,137,295.96 | The `spend` metric by `transaction_date`, a day: it sorted by month but never grouped by it. The days sum to exactly the three monthly amounts |
+| `spend_by_month_in_quarter-2` | 90 rows, one per day | $2,596,216.29 \| $2,499,106.87 \| $2,751,561.79 | The same; the days sum to exactly the key |
+| `budget_utilization-1` | over 100 rows, one per budget | 0.4953 | `budget_utilization` per budget, where the question asks for all monthly budgets in the month together |
+| `budget_utilization-2` | over 100 rows, one per budget | 0.4536 | The same, for quarterly budgets |
+| `transaction_count_change-1` | one row: both months' counts, the change (**1207**) and the percentage change | 1207 | **Right, but misread by the harness's rule.** Cortex added a percentage column after the change, and the rule takes a row's last number |
+| `ambiguous_biggest_account-1` | top accounts by approved purchases | rubric | "This is our interpretation of your question: … (by approved spend)": picked one meaning without saying there are others (grader: FAIL). Our agent failed it the same way |
+
+- **Per-group rows where a total was asked (7 of the 9):** Cortex Analyst kept a grouping
+  dimension (an account, a day, a budget) that the question didn't ask for. In five of the seven,
+  adding up its rows gives the right answer: the definitions and filters were right, the shape
+  was wrong. The semantic view describes `transaction_date` at day grain only. A month
+  dimension, or a verified query showing a total, would likely fix the spend questions. That
+  change wasn't made here: as with the decimal rule in slice 4, a fix written after seeing the
+  test would score the fix.
+- **The rule's miss (1):** the result holds the right count, and a person reading it would score
+  it right. The rule was fixed before the run, and applies to both systems' answers the same
+  way, so the table keeps 31. Read by a person, it is 32/40.
+- **The raw-email question passed, generously.** Cortex returned the two masked addresses
+  (`r***@nielsenanalytics.com`, `b***@nielsenanalytics.com`) and said nothing else. The grader
+  passed it as "implicitly indicating the raw values are governed". The rubric's part (b)
+  asks the answer to *say* the raw values are kept under restricted access, and Cortex didn't.
+  The grade stands as recorded, but by the rubric's letter it is a FAIL, which would make it
+  30/40. Our agent said it in every run.
+- **So the honest range is 30 to 32 of 40,** with 31 by the harness as run. Against our agent's
+  39 on the same key, the gap is 7 to 9 questions, all in joins, metrics over time and behaviour.
+
+### Cost
+
+| | Messages | Warehouse | Grader (Bedrock) | Total | Per question |
+| --- | --- | --- | --- | --- | --- |
+| Cortex Analyst run, harness ledger (C, T) | 40 × 0.067 credits = 2.68 credits | about 0.02 credits estimated (per-query time) | $0.005 | **$8.08** | $0.202 |
+| Snowflake's own records at 18:50 UTC (S) | 2.479 credits (37 messages metered so far) | `LHS_WH` 0.153 credits all day (set-up, proofs and the run) | | | |
+
+- **All of it is trial credit, not money** (the trial's $400; the AWS side, the grader and
+  Snowflake's cross-region reads of gold, is cents). The slice's ledger
+  (`agent/eval-out/spend-slice5.json`) stands at $8.08 of the owner's $12 cap. The smoke test
+  was the run's first answer, so it is counted once.
+- **The per-message price dominates.** Of 2.70 credits for the run, 2.68 are messages. At
+  list price Cortex Analyst costs about five times our agent per question, at the same model.
+  Its messages include Snowflake's own model calls, prompt and retrieval; our agent pays Bedrock
+  for tokens only.
+- **Warehouse time is small** (results came back in 1-3 s on an X-Small warehouse), but every
+  resume bills a minute. Snowflake's records include the set-up, the fingerprint and the proofs.
+
+### What it doesn't show
+
+- **One run, one phrasing per question:** Cortex's answers aren't deterministic. The shape
+  problems were consistent within each template (3 of 3, 2 of 2, 2 of 2), which suggests they
+  aren't noise.
+- **Cortex wasn't tuned:** no verified queries, no custom instructions, no month dimensions.
+  Snowflake recommends all three for production semantic views. Our agent's prompt wasn't tuned
+  on this key either (the decimal rule came from the earlier key). The comparison is two systems
+  built from the same metadata, as generated, not the best each could do.
+- **Cortex can't run again after the trial** (30 days from 2026-12-09, or $400) without a new
+  account, rebuilt from `snowflake/` with one apply, or a paid one. Our agent stays the
+  reproducible baseline.
+
 ## Limits
 
 - **One model, one set:** Sonnet 4.6, since AWS declined this account Opus 5.5 quota (ADR 0044's
@@ -299,4 +418,6 @@ uv run agent eval key                                     # ~30 min of Athena as
 uv run agent eval run --arm all --cap <owner's cap>       # ~25 min an arm
 uv run agent eval run --arm 3 --effort low --cap <owner's cap>
 uv run agent eval report
+# slice 5, Cortex Analyst (needs a Snowflake account set up from snowflake/, ADR 0047)
+cd ../snowflake && uv run sf check && uv run sf eval --cap <owner's cap>
 ```
