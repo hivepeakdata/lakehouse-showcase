@@ -122,9 +122,7 @@ def cmd_eval(args: argparse.Namespace) -> None:
         spec,
         # Cortex gets the question's text only: the ANSWER-line format is for the Bedrock agent,
         # and the harness reads Cortex's answer from its result instead (cortex.read_answer).
-        ask=lambda prompt, _tools, question, **_kw: cortex.ask(
-            question.text, backend, question.kind, log_dir
-        ),
+        ask=lambda _prompt, _tools, text, kind, **_kw: cortex.ask(text, backend, kind, log_dir),
         tools=None,
         grade=lambda q, r, reply, tpl: grade(client, q, r, reply, tpl),
         ledger=harness.Ledger(key.OUT / "spend-slice5.json"),  # slice 5's own cap

@@ -198,7 +198,9 @@ def answer_one(
         "time": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     try:
-        extra = {"question": q} if pass_question else {}  # a backend that reads the kind (Cortex)
+        # A backend that reads the kind (Cortex) gets the text and the kind, never the Question:
+        # it carries the answer.
+        extra = {"text": q.text, "kind": q.kind} if pass_question else {}
         a = ask(prompt, tools, effort=spec.effort, model=spec.model, **extra)
     except errors as e:  # recorded, and the run goes on
         # The turns before the failure were billed: model.ask attaches them, and they count.

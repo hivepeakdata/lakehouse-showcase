@@ -321,6 +321,30 @@ def _grade(passed: bool):
     return g
 
 
+def test_a_backend_gets_the_text_and_kind_never_the_answer(tmp_path) -> None:
+    got: list[dict] = []
+    inner = _ask({"How many": "ANSWER: 7"})
+
+    def ask(prompt, tools, effort, model, **extra):
+        got.append(extra)
+        return inner(prompt, tools, effort, model)
+
+    harness.run(
+        _key(),
+        harness.RunSpec(arm=0, backend="cortex"),
+        ask=ask,
+        tools=FakeTools(),
+        grade=_grade(True),
+        ledger=harness.Ledger(tmp_path / "spend.json"),
+        cap_usd=15.0,
+        runs=tmp_path,
+        log=lambda _: None,
+        pass_question=True,
+        only={"a-1"},
+    )
+    assert got == [{"text": "How many?", "kind": "count"}]
+
+
 def test_harness_scores_records_and_charges_the_ledger(tmp_path) -> None:
     seen: list[str] = []
     ledger = harness.Ledger(tmp_path / "spend.json")

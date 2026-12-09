@@ -992,6 +992,13 @@ slice used about $8 of it at list price, and the AWS side cost cents.
   database is dropped.
 - Rebuilding on a new account takes: the sign-up and card (the owner), `sf setup trust`, a new
   `snowflake_trust` and an apply, then `sf setup objects` and `sf semantic`.
+- **State after the run (2026-12-09):** `LHS` was dropped once the results were in, so the sync
+  no longer uses credit. Gold in Glue and S3 is untouched. The warehouse, `LHS_ANALYST`,
+  `LHS_CORTEX`, the integration, the volume and `LHS_SEMANTIC` remain, and none of them bills idle.
+  `sf setup objects` then `sf semantic` restore `LHS` and the view for a rerun while the trial lasts.
+- **Review fix (2026-12-09):** the committed semantic view had been generated from a stale
+  `dbt/target`, so it differed from dbt's descriptions in punctuation only (CI's fresh parse
+  caught it). It was regenerated. Cortex's run read the stale wording, which has the same meaning.
 - **When the trial is over:** remove `snowflake_trust` from `terraform.tfvars` and apply (2 to
   destroy, with the owner's OK), or leave the role for the next `destroy`.
 

@@ -73,3 +73,5 @@ sync come out of the $400 of free credit, and stop when the trial ends (the acco
 suspended; unused credit expires). The AWS side costs cents: Snowflake's reads of gold cross from
 us-west-2 to Snowflake's us-east-2. `lhs-snowflake` goes with `terraform destroy` like the rest
 of `lakehouse`.
+
+After the evaluation (2026-12-09) the `LHS` database was dropped to stop the sync; `uv run sf setup objects && uv run sf semantic` bring it and the semantic view back.

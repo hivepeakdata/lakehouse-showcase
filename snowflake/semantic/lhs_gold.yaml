@@ -38,7 +38,7 @@ tables:
     description: When the user joined the account (UTC).
   - name: removed_at
     expr: removed_at
-    description: When the user was removed from the account (UTC); null while still a member.
+    description: When the user was removed from the account (UTC), null while still a member.
 - name: dim_account
   description: Accounts with their business entity, type 1 (D8), plus the unknown member.
   base_table:
@@ -51,7 +51,7 @@ tables:
   dimensions:
   - name: account_key
     expr: account_key
-    description: The account's id (accounts.id); facts and marts join on it. The unknown member's key
+    description: The account's id (accounts.id), facts and marts join on it. The unknown member's key
       is the nil UUID 00000000-0000-0000-0000-000000000000.
   - name: account_name
     expr: account_name
@@ -59,18 +59,18 @@ tables:
       shortened (''Acme Holdings, LLC'' is ''Acme'').'
   - name: account_status
     expr: account_status
-    description: 'The account''s current status. Only an active account can be charged; suspended accounts
+    description: 'The account''s current status. Only an active account can be charged. Suspended accounts
       may return to active, closed is final. Values: active, suspended, closed.'
   - name: business_entity_id
     expr: business_entity_id
-    description: The legal entity the account belongs to (business_entities.id); an entity can have more
+    description: The legal entity the account belongs to (business_entities.id), an entity can have more
       than one account.
   - name: legal_name
     expr: legal_name
     description: The entity's official legal name, with its suffix (LLC, Inc., Corp., L.P., PLLC).
   - name: tax_id
     expr: tax_id
-    description: The entity's EIN, masked to its last four digits (**-***6789; ADR 0038). The raw value
+    description: The entity's EIN, masked to its last four digits (**-***6789, ADR 0038). The raw value
       is in lhs_gold_pii.dim_business_entity_pii.
   - name: industry_naics
     expr: industry_naics
@@ -92,17 +92,17 @@ tables:
     description: When the account was opened (UTC).
   - name: status_changed_at
     expr: status_changed_at
-    description: When the account's status last changed (UTC); its created_at if it never has.
+    description: When the account's status last changed (UTC), its created_at if it never has.
   - name: closed_at
     expr: closed_at
-    description: When the account was closed (UTC); null unless status is closed.
+    description: When the account was closed (UTC), null unless status is closed.
   - name: formed_date
     expr: formed_date
     description: The date the entity was legally formed, before its first account was opened.
   facts:
   - name: credit_limit
     expr: credit_limit
-    description: The account's monthly revolving credit limit in USD. It only rises over time; this is
+    description: The account's monthly revolving credit limit in USD. It only rises over time. This is
       today's value (silver's accounts_versions has the history).
 - name: dim_budget
   description: Budgets, type 1 (D8), plus the unknown member.
@@ -145,7 +145,7 @@ tables:
     description: 'The day the budget starts: its creation date (UTC).'
   - name: end_date
     expr: end_date
-    description: The last day of a one_time budget; null for recurring budgets.
+    description: The last day of a one_time budget, null for recurring budgets.
   - name: created_at
     expr: created_at
     description: When the budget was created (UTC).
@@ -202,11 +202,11 @@ tables:
     description: When the card was issued (UTC).
   - name: canceled_at
     expr: canceled_at
-    description: When the card was canceled (UTC); null unless status is canceled.
+    description: When the card was canceled (UTC), null unless status is canceled.
   facts:
   - name: spend_limit
     expr: spend_limit
-    description: The card's own limit per period of its budget, in USD; null means only the budget limits
+    description: The card's own limit per period of its budget, in USD, null means only the budget limits
       it. Never above the budget's amount.
   metrics:
   - name: active_cards
@@ -260,13 +260,13 @@ tables:
       The unknown member''s key is the nil UUID 00000000-0000-0000-0000-000000000000.'
   - name: first_name
     expr: first_name
-    description: The first name's initial and a dot (J.; ADR 0038). The raw value is in lhs_gold_pii.dim_user_pii.
+    description: The first name's initial and a dot (J., ADR 0038). The raw value is in lhs_gold_pii.dim_user_pii.
   - name: last_name
     expr: last_name
-    description: The last name's initial and a dot (D.; ADR 0038). The raw value is in lhs_gold_pii.dim_user_pii.
+    description: The last name's initial and a dot (D., ADR 0038). The raw value is in lhs_gold_pii.dim_user_pii.
   - name: email
     expr: email
-    description: First letter, *** and the domain (j***@acme.com; ADR 0038). The domain is the account's.
+    description: First letter, *** and the domain (j***@acme.com, ADR 0038). The domain is the account's.
       The raw value is in lhs_gold_pii.dim_user_pii.
   - name: is_active
     expr: is_active
@@ -292,7 +292,7 @@ tables:
   dimensions:
   - name: transaction_id
     expr: transaction_id
-    description: The transaction's id (transactions.id). Purchases and refunds are rows of their own;
+    description: The transaction's id (transactions.id). Purchases and refunds are rows of their own,
       a refund points to its purchase in original_transaction_id.
   - name: account_key
     expr: account_key
@@ -321,7 +321,7 @@ tables:
   - name: status
     expr: status
     description: 'Pending until it clears or is canceled (both final). A purchase is canceled only when
-      it would have broken its budget''s or card''s limit (ADR 0005); refunds are never canceled. Values:
+      it would have broken its budget''s or card''s limit (ADR 0005). Refunds are never canceled. Values:
       pending, cleared, canceled.'
   - name: currency
     expr: currency
@@ -334,11 +334,11 @@ tables:
     description: The merchant's category code, as carried on the transaction.
   - name: merchant_name
     expr: merchant_name
-    description: The merchant's clean name from dim_merchant, not the raw card statement descriptor; 'Unknown'
+    description: The merchant's clean name from dim_merchant, not the raw card statement descriptor, 'Unknown'
       with the unknown member.
   - name: merchant_category
     expr: merchant_category
-    description: The merchant's category from dim_merchant; 'unknown' with the unknown member.
+    description: The merchant's category from dim_merchant, 'unknown' with the unknown member.
   - name: original_transaction_id
     expr: original_transaction_id
     description: 'The purchase a refund refunds (null on purchases). A refund comes at least a day after
@@ -355,7 +355,7 @@ tables:
     description: When the transaction was authorized (UTC).
   - name: cleared_at
     expr: cleared_at
-    description: When the transaction cleared (UTC); null unless status is cleared.
+    description: When the transaction cleared (UTC), null unless status is cleared.
   - name: updated_at
     expr: updated_at
     description: 'When the source last changed the transaction: its creation, or its move from pending
@@ -367,7 +367,7 @@ tables:
       amount).'
   - name: original_amount
     expr: original_amount
-    description: The amount in the merchant's own currency, for a non-US merchant; null for US merchants.
+    description: The amount in the merchant's own currency, for a non-US merchant, null for US merchants.
   metrics:
   - name: average_ticket
     expr: CAST(SUM(case when type = 'purchase' and status <> 'canceled' then amount else 0 end) AS DOUBLE)
@@ -411,7 +411,7 @@ tables:
     description: The account (dim_account.account_key).
   - name: merchant_category
     expr: merchant_category
-    description: The merchant's category (dim_merchant); 'unknown' for transactions with the unknown merchant.
+    description: The merchant's category (dim_merchant), 'unknown' for transactions with the unknown merchant.
   time_dimensions:
   - name: month
     expr: month
@@ -440,7 +440,7 @@ tables:
     description: The account's credit limit in effect at the end of the month (accounts_versions).
   - name: credit_utilization
     expr: credit_utilization
-    description: account_approved_spend divided by credit_limit (1.0 = at the limit); null where credit_limit
+    description: account_approved_spend divided by credit_limit (1.0 = at the limit), null where credit_limit
       is null (the unknown member).
 - name: mart_budget_period_spend
   description: Spend per budget and budget period against the budget's amount (D8, ADR 0005).
