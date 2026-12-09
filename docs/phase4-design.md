@@ -778,7 +778,9 @@ $15 cap.
   Tests use fake runners and a fake model, no network.
 - **No new infrastructure.** `lhs-reconcile` already reads the truth copies and gold; the key
   lives in `agent/eval-out/`, gitignored, on the owner's machine. D6's "where `lhs-agent` can't
-  read it" is met by never putting it in AWS at all.
+  read it" is met by keeping the key out of AWS. The truth-side query results it was computed
+  from sit in `lhs-reconcile`'s Athena results prefix for 7 days, which `lhs-agent`'s policy
+  doesn't reach.
 
 **Findings:**
 

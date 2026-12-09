@@ -74,9 +74,12 @@ def score(kind: str, expected: Any, reply: str) -> Score:
             return Score(ok, str(got), "" if ok else f"{got} vs {expected}")
         if kind == "rate":
             got = _number(line)
-            if got > 1:  # a percentage written without the % sign
+            want = Decimal(expected)
+            # A percentage written without the % sign ("3.12" for 0.0312). Only when the key's
+            # rate is at most 1: budget utilization can be over 100%, and "1.12" is then right.
+            if got > 1 and want <= 1:
                 got = got / 100
-            ok = abs(got - Decimal(expected)) <= RATE_TOLERANCE
+            ok = abs(got - want) <= RATE_TOLERANCE
             return Score(ok, str(got), "" if ok else f"{got} vs {Decimal(expected):.4f}")
         if kind in ("date", "month"):
             got = line.strip().strip("`*_\"'")

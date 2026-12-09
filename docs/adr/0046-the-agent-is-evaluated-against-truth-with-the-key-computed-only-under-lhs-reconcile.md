@@ -35,8 +35,10 @@ corruption on purpose (silver-gold D5: residual nulls in `transactions.merchant_
    reconcile tests, so the list is never copied. Facts are asked about only up to 9 days
    before the last landing day: a purchase settles within 3 days and lands at most 5 late.
 4. **The key stays on the owner's machine,** in `agent/eval-out/`, gitignored, with the run
-   records and the spend ledger. `lhs-agent` has no path to it (it isn't in AWS), and the
-   model gets each question's text plus an answer-format line, nothing else: not truth, not
+   records and the spend ledger. `lhs-agent` has no path to it: the key isn't in AWS, and the
+   truth-side query results it was computed from stay in `lhs-reconcile`'s Athena results
+   prefix (7 days), which `lhs-agent`'s policy doesn't reach. The model gets each question's
+   text plus an answer-format line, nothing else: not truth, not
    the key, not the templates. The key holds only values gold also gives (rule 3), so the
    results page may quote expected answers for its failures.
 5. **Scoring is by rule** on the reply's last `ANSWER:` line: counts exact, money to the cent,

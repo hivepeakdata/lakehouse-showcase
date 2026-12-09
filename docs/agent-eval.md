@@ -16,7 +16,9 @@ Sources, unless a line says otherwise:
 - **(P)** Bedrock's list prices through the US profile (`config.PRICES_PER_MTOK`, AWS Price
   List, read 2026-12-08), Athena's $5 a TB with a 10 MB minimum per query (`docs/cost.md`).
 
-The key and records stay on the owner's machine (gitignored, ADR 0046). Every expected value
+The key and records stay on the owner's machine (gitignored, ADR 0046). The truth-side query
+results the key was computed from also sit in `lhs-reconcile`'s Athena results in S3 for 7
+days, a prefix `lhs-agent` can't read. Every expected value
 quoted here is one gold also gives, which is why it may be published.
 
 ## Results
@@ -70,9 +72,9 @@ Expected values are from (K); answers and SQL from (R).
 | 3 low | `refund_rate_in_month-2` | 0.0300 | 0.0285 | The same decimal division as arm 3 high |
 | 3 low | `ambiguous_biggest_account-1` | top 5 by net spend | rubric | As arm 3 high (grader: FAIL) |
 
-Two patterns explain all 18:
+Two patterns explain 13 of the 18:
 
-- **Definitions (12 failures, arms 1 and 2 only):** spend, refund rate and transaction count
+- **Definitions (10 failures, arms 1 and 2 only):** spend, refund rate and transaction count
   have business meanings that column names and descriptions don't carry. ADR 0043's metrics
   carry them.
 - **Athena's decimal division (3 failures, every arm that hit it):** in Trino, dividing two
@@ -80,7 +82,8 @@ Two patterns explain all 18:
   agent's prompt or `run_query`'s description ("cast to double before dividing") is the
   obvious fix. It isn't made here: changing the agent after seeing the test would score the
   fix, not the agent. It is a follow-up, with a rerun on a fresh key.
-- The remaining failures are the ambiguous question (all four runs) and arm 2's hedge.
+- The other 5 are the ambiguous question (all four runs) and arm 2's hedge, a definition
+  question it answered both ways.
 
 ## The behaviour questions, the rubric and the grades
 
@@ -235,6 +238,18 @@ rules. That changed one answer, that one, from wrong to right.
 - **Bands 1 and 2 say what to count,** which is why every arm got all of them. They measure
   finding tables and columns, not knowing the business. Harder join questions (several hops,
   point-in-time state from silver's versions) aren't possible on type 1 gold.
+- **Band 3 is scored against the business's own definitions.** "Spend" is non-canceled
+  purchases less refunds, refund rate is by amount, and a transaction count is approved
+  purchases only (no refunds, no canceled purchases): the definitions in slice 2's metrics,
+  which the key's truth SQL also uses. Arms 1 and 2 had no way to know these conventions, and
+  the prompt's rule to ask when a question is ambiguous didn't make them ask. Of their 12
+  band-3 misses, 10 answered a different question, one hedged between two, and one was
+  Athena's decimal division. The +12.5 points measure an agent applying the definitions it is
+  given, which is what a semantic layer is for, not an agent getting better at SQL.
+- **The behaviour questions are graded by the same model that answered them** (Sonnet 4.6 at
+  low effort, against a published rubric). Two questions in four runs, every grade and reason
+  is in the records, and the raw-email question also has a rule check that overrides the
+  grader. Still, a grader from another model family would be the stronger test.
 - **A key is good for one state of gold:** the harness checks a fingerprint of
   `fct_transactions`. For this run, the daily schedule was paused (an apply, with the owner's
   OK, about 02:15 UTC on 2026-12-09), so the 03:24 UTC run couldn't change gold mid-evaluation.

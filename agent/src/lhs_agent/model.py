@@ -118,17 +118,27 @@ def ask(
     usage = Usage(model=model)
     messages = []
     last = None
-    for message in runner:
-        usage.add(message.usage)
-        messages.append(message)
-        last = message
-    text = "".join(b.text for b in (last.content if last else []) if b.type == "text")
-    return Answer(
-        question=question,
-        text=text,
-        stop_reason=last.stop_reason if last else None,
-        usage=usage,
-        queries=tools.log.entries[start_log:],
-        elapsed_s=time.monotonic() - started,
-        messages=messages,
-    )
+
+    def answer() -> Answer:
+        text = "".join(b.text for b in (last.content if last else []) if b.type == "text")
+        return Answer(
+            question=question,
+            text=text,
+            stop_reason=last.stop_reason if last else None,
+            usage=usage,
+            queries=tools.log.entries[start_log:],
+            elapsed_s=time.monotonic() - started,
+            messages=messages,
+        )
+
+    try:
+        for message in runner:
+            usage.add(message.usage)
+            messages.append(message)
+            last = message
+    except Exception as e:
+        # Turns before the failure were billed: the caller reads them from the exception, so a
+        # spending cap counts them (slice 4's ledger).
+        e.partial_answer = answer()  # type: ignore[attr-defined]
+        raise
+    return answer()

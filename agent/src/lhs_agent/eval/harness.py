@@ -182,35 +182,51 @@ def answer_one(
     try:
         a = ask(prompt, tools, effort=spec.effort, model=spec.model)
     except (APIError, BotoCoreError, ClientError) as e:  # recorded, and the run goes on
-        rec.update(
-            correct=False,
-            got=None,
-            reason=f"error: {type(e).__name__}: {e}"[:300],
-            error=True,
-            reply="",
-            stop_reason=None,
-            queries=[],
-            n_queries=0,
-            bytes_scanned=0,
-            final_sql=None,
-            tokens={},
-            model_usd=0.0,
-            athena_usd=0.0,
-            grade_usd=0.0,
-            latency_s=time.monotonic() - started,
-            total_usd=0.0,
-        )
+        # The turns before the failure were billed: model.ask attaches them, and they count.
+        partial = getattr(e, "partial_answer", None)
+        _record(rec, partial, False, None, f"error: {type(e).__name__}: {e}"[:300], 0.0, started)
+        rec["error"] = True
         return rec
-    queries = [_query_summary(x) for x in a.queries]
-    ran = [x for x in queries if x.get("query_id")]
     grade_usd = 0.0
     if q.kind == "rubric":
-        g = grade(q.text, q.rubric, a.text, q.template)
+        try:
+            g = grade(q.text, q.rubric, a.text, q.template)
+        except (APIError, BotoCoreError, ClientError) as e:  # the agent's spend still counts
+            reason = f"grader error: {type(e).__name__}: {e}"[:300]
+            _record(rec, a, False, None, reason, 0.0, started)
+            rec["error"] = True
+            return rec
         correct, got, reason, grade_usd = g.passed, None, g.reason, g.usage.cost_usd
         rec["grade"] = {"passed": g.passed, "reason": g.reason}
     else:
         s = score(q.kind, q.answer, a.text)
         correct, got, reason = s.correct, s.got, s.reason
+    _record(rec, a, correct, got, reason, grade_usd, started)
+    return rec
+
+
+def _record(
+    rec: dict[str, Any],
+    a: Any,
+    correct: bool,
+    got: Any,
+    reason: str,
+    grade_usd: float,
+    started: float,
+) -> None:
+    """Fills a record from an answer (or the part of one before an error; None if nothing was
+    billed), with its cost in model tokens, Athena bytes and the grader."""
+    queries = [_query_summary(x) for x in a.queries] if a else []
+    ran = [x for x in queries if x.get("query_id")]
+    if a is None:
+        rec.update(
+            correct=correct, got=got, reason=reason, reply="", stop_reason=None,
+            queries=[], n_queries=0, bytes_scanned=0, final_sql=None, tokens={},
+            model_usd=0.0, athena_usd=0.0, grade_usd=grade_usd,
+            latency_s=time.monotonic() - started,
+        )  # fmt: skip
+        rec["total_usd"] = grade_usd
+        return
     u = a.usage
     rec.update(
         correct=correct,
@@ -235,4 +251,3 @@ def answer_one(
         latency_s=a.elapsed_s,
     )
     rec["total_usd"] = rec["model_usd"] + rec["athena_usd"] + rec["grade_usd"]
-    return rec

@@ -194,6 +194,9 @@ def test_answers_from_rows() -> None:
         ("rate", "0.0312345678", "ANSWER: 3.12%", True),
         ("rate", "0.0312345678", "ANSWER: 3.12", True),
         ("rate", "0.0312345678", "ANSWER: 0.0313", False),
+        ("rate", "1.1234", "ANSWER: 1.1234", True),  # utilization over 100%
+        ("rate", "1.1234", "ANSWER: 112.34%", True),
+        ("rate", "1.1234", "ANSWER: 0.011234", False),
         ("date", "2026-10-14", "ANSWER: 2026-10-14", True),
         ("date", "2026-10-14", "ANSWER: October 14, 2026", False),
         ("month", "2026-03", "ANSWER: `2026-03`", True),
@@ -400,6 +403,74 @@ def test_harness_records_a_model_error_and_goes_on(tmp_path) -> None:
         log=lambda _: None,
     )
     assert len(recs) == 3 and all(r["error"] and not r["correct"] for r in recs)
+
+
+def _partial_usage() -> Usage:
+    u = Usage()
+    u.input, u.requests = 100_000, 2  # two turns billed before the failure
+    return u
+
+
+def test_harness_charges_the_turns_billed_before_a_model_error(tmp_path) -> None:
+    from anthropic import APIConnectionError
+
+    def ask(prompt, tools, effort, model):
+        e = APIConnectionError(request=SimpleNamespace(method="POST", url="u"))
+        e.partial_answer = SimpleNamespace(
+            text="", stop_reason=None, usage=_partial_usage(), elapsed_s=1.0,
+            queries=[{"sql": "select 1", "query_id": "q", "bytes_scanned": 10}],
+        )  # fmt: skip
+        raise e
+
+    ledger = harness.Ledger(tmp_path / "s.json")
+    recs = harness.run(
+        _key(), harness.RunSpec(arm=1), ask=ask, tools=FakeTools(), grade=_grade(True),
+        ledger=ledger, cap_usd=15.0, runs=tmp_path, log=lambda _: None,
+    )  # fmt: skip
+    per = _partial_usage().cost_usd + harness.athena_usd([{"query_id": "q", "bytes_scanned": 10}])
+    assert all(r["error"] and r["total_usd"] == pytest.approx(per) for r in recs)
+    assert ledger.total == pytest.approx(3 * per, abs=1e-5)  # the ledger keeps 6 places
+
+
+def test_a_grader_error_keeps_the_agents_spend(tmp_path) -> None:
+    from anthropic import APIConnectionError
+
+    def grade(question, rubric, reply, template):
+        raise APIConnectionError(request=SimpleNamespace(method="POST", url="u"))
+
+    ledger = harness.Ledger(tmp_path / "s.json")
+    recs = harness.run(
+        _key(), harness.RunSpec(arm=1), ask=_ask({}), tools=FakeTools(), grade=grade,
+        ledger=ledger, cap_usd=15.0, runs=tmp_path, log=lambda _: None,
+    )  # fmt: skip
+    rubric = next(r for r in recs if r["kind"] == "rubric")
+    assert rubric["error"] and rubric["reason"].startswith("grader error")
+    assert (
+        rubric["model_usd"] > 0
+        and rubric["total_usd"] == rubric["model_usd"] + rubric["athena_usd"]
+    )
+    assert len(recs) == 3  # the run went on
+
+
+def test_ask_attaches_the_billed_turns_to_its_error(make_tools) -> None:
+    from lhs_agent import model
+
+    class Boom(RuntimeError):
+        pass
+
+    def runner(**kw):
+        yield SimpleNamespace(
+            usage=SimpleNamespace(input_tokens=10, output_tokens=5,
+                                  cache_creation_input_tokens=0, cache_read_input_tokens=0),
+            content=[], stop_reason="tool_use",
+        )  # fmt: skip
+        raise Boom("throttled")
+
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(tool_runner=runner)))
+    with pytest.raises(Boom) as e:
+        model.ask("x", make_tools(), client=client)
+    assert e.value.partial_answer.usage.requests == 1
+    assert e.value.partial_answer.usage.input == 10
 
 
 def test_arms_are_d6s_ablation() -> None:
