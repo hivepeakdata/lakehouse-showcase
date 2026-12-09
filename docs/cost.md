@@ -18,7 +18,8 @@ free (see [the data's limits](#the-datas-limits)).
   credits (source C2).
 - **A quiet day with the stack up and `lhs_daily` scheduled: about $0.14** (C1, mean of
   12-01, 12-04 and 12-06). One daily run is about $0.125 of that; the rest is five no-op ticks
-  and storage.
+  and storage. **Since 2026-12-09 `lhs_daily` is unscheduled** (manual only, freshness alarm
+  off), so the stack costs only its storage, about $0.006 a day ([§1](#1-what-does-a-day-cost)).
 - **A streaming hour: about $1.46 with the job running**, measured in streaming slice 4; almost
   all of it is uptime (MSK Serverless $0.75 an hour, the Glue job $0.62), not data.
 - **The day got 3.4 times cheaper after it ran:** about $0.48 in the showcase week, $0.24 after
@@ -119,6 +120,14 @@ no window, rebuild or backfill. Their totals were $0.150, $0.136 and $0.139.
 **What bills whether or not anything runs:** ECR and S3 storage, about $0.006 a day ($0.17 a
 month). Everything else is the runs. CloudTrail (one trail, management events) and CloudWatch
 appear only as $0 free-tier lines or not at all (C1, C2).
+
+**Unscheduled since 2026-12-09.** With phase 4's evaluation run, the owner commented out
+`daily_schedule` in `terraform.tfvars` and applied: `lhs_daily` is `manual_only` and the
+freshness alarm's actions are off (`daily_schedule = null`). Nothing that bills by the hour was
+up (no MSK, interface endpoints, NAT or running tasks; checked read-only), so the stack now
+costs only the line above, about $0.17 a month, instead of $0.14 a day. A side benefit: gold
+stops changing, so the evaluation's key stays valid (ADR 0046). To resume, uncomment the line
+and apply; to run one day, `start-workflow-run` on `lhs_daily`.
 
 **How the day got here** (R, C1): the showcase week averaged $0.48 a day, $0.40 of it S3
 LISTs from partition projection over six years of daily truth partitions. ADR 0024 (each
