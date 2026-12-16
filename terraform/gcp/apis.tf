@@ -39,3 +39,11 @@ resource "google_org_policy_policy" "no_sa_keys" {
 
   depends_on = [google_project_service.this]
 }
+
+# Slice 3's alerts (D7). Its own resource, not one more entry in the set above: a new instance of
+# google_project_service.this would defer every data source that depends on the set to apply
+# time, and the plan would replace grants that haven't changed.
+resource "google_project_service" "monitoring" {
+  service            = "monitoring.googleapis.com"
+  disable_on_destroy = false
+}

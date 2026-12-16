@@ -38,11 +38,19 @@ resource "google_storage_bucket" "avro" {
 # Pub/Sub's service agent writes the files: Storage Object Creator (create, no read, no delete)
 # and Storage Legacy Bucket Reader (the bucket's metadata), both on this one bucket, the two
 # roles Google names for a Cloud Storage subscription (G5).
+#
+# drill_stall_gcs removes Object Creator alone, the realistic failure (a lost grant): Pub/Sub then
+# puts the subscription in "Bucket permission denied" and keeps every message in its backlog,
+# dead-lettering none (Pub/Sub's Cloud Storage troubleshooting page, read 2026-12-16). Putting the
+# grant back resumes delivery with nothing lost: the stall alert's drill (ADR 0054).
 resource "google_storage_bucket_iam_member" "pubsub_writes_avro" {
-  for_each = toset(["roles/storage.objectCreator", "roles/storage.legacyBucketReader"])
-  bucket   = google_storage_bucket.avro.name
-  role     = each.value
-  member   = local.pubsub_agent
+  for_each = toset(concat(
+    ["roles/storage.legacyBucketReader"],
+    var.drill_stall_gcs ? [] : ["roles/storage.objectCreator"],
+  ))
+  bucket = google_storage_bucket.avro.name
+  role   = each.value
+  member = local.pubsub_agent
 }
 
 resource "google_pubsub_subscription_iam_member" "pubsub_forwards_from_gcs" {

@@ -9,3 +9,5 @@ enforce_key_policy = true
 #   storage_service_account      = "xxxx@xxxx.iam.gserviceaccount.com"
 #   notification_service_account = "xxxx@xxxx.iam.gserviceaccount.com"
 # }
+# phase 5 slice 3: where the alerts go (default: owner_member's address)
+# alert_email = "owner@example.com"

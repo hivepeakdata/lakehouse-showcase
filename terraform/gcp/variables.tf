@@ -62,3 +62,15 @@ variable "snowflake_gcs" {
     error_message = "snowflake_gcs holds service account emails (…@….iam.gserviceaccount.com)."
   }
 }
+
+variable "alert_email" {
+  description = "Where D7's alerts go (an email notification channel). null: the owner_member's address."
+  type        = string
+  default     = null
+}
+
+variable "drill_stall_gcs" {
+  description = "A drill (slice 3): true revokes Pub/Sub's write on the Avro bucket, so the Cloud Storage subscription stalls (messages stay in its backlog, none dead-lettered) and the stall alert must fire. Apply with true, wait for the email, apply with false. Never left on."
+  type        = bool
+  default     = false
+}
