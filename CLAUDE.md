@@ -27,8 +27,11 @@ terraform/        AWS infrastructure (S3 landing and bronze complete; silver/gol
                          Athena workgroups, truth tables, S3 access logs (ADR 0028).
                          Destroyed after demos.
   gcp/                   phase 5: the GCP project's Pub/Sub topic on the generated contract,
-                         BigQuery subscription and dataset, dead-letter topic, lhs-check, the
-                         key-creation guard, budget. State in the AWS state bucket. Disposable.
+                         BigQuery subscription and dataset, Cloud Storage subscription (Avro
+                         files) with the GCS notification Snowpipe pulls, Snowflake's two
+                         service accounts' grants, dead-letter topic, lhs-check, the org
+                         policies (no keys; allowed members), budget. State in the AWS state
+                         bucket. Disposable.
 scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011), registering truth's
                   partitions in Glue with truth_partitions.py (ADR 0025); dbt_run.sh (D9);
                   image_push.sh: build and push the ECS task image (ADR 0022);
@@ -62,7 +65,7 @@ docs/
   phase5-design.md       phase 5 (decided 2026-12-16, ADRs 0048-0053): GCP ingestion, Pub/Sub
                          fanning out to BigQuery and to Snowflake through Snowpipe, no keys,
                          landing == BigQuery == Snowflake; optional slice 5, a Beam pipeline
-                         run once on Dataflow (slice 1 built and applied 2026-12-16)
+                         run once on Dataflow (slices 1 and 2 built and applied 2026-12-16)
   agent-eval.md          phase 4 slice 4's results: accuracy per arm and band, every failure
                          with its reason, cost per question (ADR 0046); slice 5's comparison
                          with Cortex Analyst (ADR 0047)
@@ -120,13 +123,17 @@ agent/            phase 4's agent (uv): an MCP server of four read-only tools on
 snowflake/        phase 4 slice 5 (uv): Snowflake reads masked lhs_gold through the Glue Iceberg
                   REST catalog as lhs-snowflake; Cortex Analyst answers the evaluation (ADR 0047)
   sql/                   10_trust.sql (volume, catalog integration), 20_objects.sql (linked db,
-                         warehouse, LHS_ANALYST role, LHS_CORTEX service user), applied by `sf setup`
+                         warehouse, LHS_ANALYST role, LHS_CORTEX service user), applied by `sf setup`;
+                         30_gcp.sql (phase 5: GCS integrations, LHS_GCP.RAW.TRANSACTIONS, the
+                         auto-ingest pipe, LHS_GCP_CHECK), by `sf setup gcp-trust` then `gcp`
   semantic/lhs_gold.yaml the semantic view, generated from dbt by `sf semantic` (CI checks it)
   src/lhs_sf/            setup, semantic, check (fingerprint), pii (proof), cortex (the harness's
                          Cortex backend), cli (`sf`)
-gcp/              phase 5 (uv): `gcp check` (landing == BigQuery, row for row, duplicates
-                  reported) and `gcp refuse` (bad messages refused at publish); the only
-                  package importing Google's clients besides the simulator's Pub/Sub sink
+gcp/              phase 5 (uv): `gcp check` (landing == BigQuery == Snowflake, row for row,
+                  duplicates reported, the pipe's refused files fail their days; ADR 0052),
+                  `gcp refuse` (bad messages refused at publish), `gcp dead-letter` and
+                  `gcp pipe-refusal` (messages the schema accepts and a warehouse can't store);
+                  the only package importing Google's clients besides the simulator's sink
 .mcp.json         Claude Code's config for the agent's MCP server (`agent serve`)
 ```
 
