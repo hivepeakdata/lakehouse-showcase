@@ -1,6 +1,7 @@
 # Phase 5 design (GCP ingestion: Pub/Sub into BigQuery and Snowflake)
 
-Status: **decided (2026-12-16):** the owner accepted every recommendation in D1-D8 the same
+Status: **slices 1-3 built and done (2026-12-16);** slices 4 and 5 optional, not started.
+**Decided (2026-12-16):** the owner accepted every recommendation in D1-D8 the same
 day, and added slice 5 (optional: a Beam pipeline, tested locally and run once on Dataflow).
 To be recorded in ADRs 0048 onwards as the slices land. Items marked "verify" are checked
 against the vendor's current docs in the slice named, before anything rests on them; where a
@@ -326,17 +327,17 @@ objects (`snowflake/sql/30_gcp.sql`, `sf setup`).
 
 ## Build slices
 
-1. **Verify, the project, the topic and BigQuery.** D3, D4 and D8's verify items first, answered
+1. **Done 2026-12-16.** **Verify, the project, the topic and BigQuery.** D3, D4 and D8's verify items first, answered
    with sources in an "As built" section. Then the runbook (the owner creates the project and
    links billing), `terraform/gcp` with the schema, topic, BigQuery subscription, dataset and
    dead-letter topic (an apply, with the owner's OK), and `sim stream --sink pubsub`. Done when:
    one replayed day is in BigQuery, `gcp check` passes for it on the BigQuery side, and a
    message that breaks the schema is refused at publish.
-2. **Cloud Storage and Snowflake.** The bucket and Cloud Storage subscription, `30_gcp.sql`
+2. **Done 2026-12-16.** **Cloud Storage and Snowflake.** The bucket and Cloud Storage subscription, `30_gcp.sql`
    (storage integration, stage, file format, table, pipe), and the function if D3's verify found
    one needed. Done when: the same day passes `gcp check` on both sides, a bad message reaches the
    dead-letter topic and is recorded, and a second load of the same file loads nothing.
-3. **Alerts, cost and the write-up.** D7's alert policies, tested by stopping a subscription and
+3. **Done 2026-12-16.** **Alerts, cost and the write-up.** D7's alert policies, tested by stopping a subscription and
    by a dead-lettered message, with the alert emails recorded. A GCP section in `docs/cost.md`,
    measured. The phase's ADRs, and the CLAUDE.md "Working on phase 5" section. Done when: both
    alerts have fired and cleared on record, and every cost on the page has a source and a date.
@@ -373,6 +374,8 @@ start any time.
 - 0051: the Pub/Sub schema is the generated Avro contract, unchanged (D4).
 - 0052: landing equals BigQuery equals Snowflake, row for row, with duplicates reported, not
   failed (D6).
+- 0054: two alerts on the path, a stall and a dead letter, one event raising one of them; no
+  Snowflake alert object (D7, slice 3).
 - 0053, if slice 5 is built: the Beam pipeline runs on Dataflow only in a window, and its
   output is proven equal to `spend_by_minute` (D3, slice 5).
 
@@ -601,13 +604,11 @@ Google's `cloud.google.com/.../docs` pages now redirect to `docs.cloud.google.co
   `400 INVALID_BINARY_AVRO_MESSAGE` from Pub/Sub, checked against revision `ee3b21ef`:
   `mcc-as-long` (a record with `mcc` retyped to long: "Ran out of data while parsing bytes")
   and `json` (a JSON body: "Invalid length"). Nothing reached the dead-letter subscription.
-- **Cost: an estimate, not yet measured** (note of 2026-12-16). Cloud Billing lags by up to a
-  day, and on 2026-12-16 it had nothing for the day yet. There is no billing export to
-  BigQuery, so the measured figure comes from the console (Billing > Reports, project
-  `lakehouse-showcase`, 2026-12-16), to be put here when it shows. The estimate: about 2,225
-  messages of a few hundred bytes, under 1 MB. Pub/Sub publish is inside the 10 GiB monthly free
-  tier, the BigQuery subscription's $50/TiB comes to well under a cent, and storage and the
-  check's queries are inside BigQuery's free tiers. The $10 budget alerts at 50%.
+- **Cost: measured in slice 3** (replacing this slice's estimate): slice 1's replay published
+  2,225 messages, about 1 MB, and the BigQuery subscription delivered them; with slice 2 and 3's
+  traffic, all of phase 5 was about $0.0005 of Google usage at list prices before free tiers
+  ("As built: slice 3", Cost; `docs/cost.md` section 3c). Cloud Billing for 2026-12-16 is still
+  to be read when the day closes.
 
 ### After review: publisher retries (2026-12-16)
 
@@ -827,6 +828,100 @@ file above will not trigger a dead-letter alert (Snowpipe refusals don't reach P
   number for both slices goes into `docs/cost.md` in slice 3, from Billing > Reports for
   2026-12-16.
 
+## As built: slice 3
+
+### The alerts (D7, ADR 0054)
+
+- **`terraform/gcp/alerts.tf`:** one email notification channel (`alert_email`, defaulting to
+  `owner_member`'s address, both in `terraform.tfvars` only) and two alert policies, each
+  emailing when an incident opens and when it closes, auto-closing after 30 minutes without
+  data. Apply (owner's OK): 4 added (the monitoring API, already on, as its own resource; the
+  channel; the two policies), 0 changed, 0 destroyed; the next plan empty.
+  - **"lhs: Pub/Sub subscription stalled"** (WARNING): `oldest_unacked_message_age_by_region`
+    above 600 s for 60 s on `lhs-transactions-bq`, `lhs-transactions-gcs` or
+    `lhs-gcs-notify-snowflake`, per subscription.
+  - **"lhs: message dead-lettered"** (ERROR): `dead_letter_message_count` from either delivery
+    subscription, summed over a rolling 5 minutes, above 0.
+  - Both treat missing data as not violating: a quiet topic opens nothing.
+- **Why these thresholds, and why one event raises one alert:** ADR 0054. In short: normal
+  backlog age is under two minutes, a poison message is dead-lettered in about two, a lost grant
+  or missing table holds messages without dead-lettering any (Pub/Sub's Cloud Storage and
+  BigQuery troubleshooting pages [G18]), and 10 minutes is a thousandth of the 7-day retention.
+- **Snowflake's notification subscription is watched too.** Seen during the drill: after an idle
+  hour Snowflake took about 4 minutes to pull a file announcement (194 s old at its last sample),
+  as in slice 2 (4.5 minutes). Under the 10 minutes, so a cold channel doesn't open an incident;
+  a stopped pipe or an ended trial does.
+- **No function, so no function-error alert. No Snowflake alert object** (ADR 0054): it would
+  bill a schedule while idle and end with the trial on about 2027-01-08; a paused or broken
+  pipe already shows as a stall on `lhs-gcs-notify-snowflake`. The gap left, stated in the ADR:
+  a file the pipe refuses raises no alert; `gcp check` fails its days.
+- **A side effect found by the first plan:** adding the monitoring API to the shared
+  `google_project_service.this` set deferred the data sources that depend on it to apply time,
+  and the plan wanted to replace Cloud Storage's publisher grant and update the org policy,
+  though nothing about them had changed. The API got its own resource instead; the plan then
+  touched only the four new resources.
+
+### Done when: both alerts fired and cleared (2026-12-16)
+
+The owner forwarded each email as a screenshot; what they show is recorded here (incident times
+in UTC from the emails, everything else from the commands). Each email is headed "Alert firing"
+or "Alert recovered", names the policy, the condition and the subscription, and carries the
+policy's runbook text.
+
+| Alert | What made it fire | Opened | Recovered | Email says |
+|---|---|---|---|---|
+| lhs: message dead-lettered (ERROR) | `gcp dead-letter`: published 21:42:47, on `lhs-transactions-dead` after 106 s (5 attempts, BigQuery's "Timestamp field value is out of range") | 21:51 | after 4 min 2 s, about 21:55 | "Dead letter message count is above threshold of 0 with a value of 1", `subscription_id: lhs-transactions-bq`; then "below threshold of 0 with a value of 0" |
+| lhs: Pub/Sub subscription stalled (WARNING) | the stall drill, below | 22:08 | after 13 min 8 s, about 22:21 | "Oldest unacked message age by region is above threshold of 600 with a value of 700", `subscription_id: lhs-transactions-gcs`; then "below threshold of 600 with a value of 0" |
+
+- **Dead letter:** 8.5 minutes from publish to email, inside the 5-10 minutes the metric and
+  evaluation delays predict once the message is forwarded (ADR 0054). The probe is on landing
+  day 2000-01-01, which no replay publishes; Snowflake stored its row, as in slice 2.
+- **The stall drill** (each apply with the owner's OK):
+  1. `drill_stall_gcs = true`: 0 added, 0 changed, 1 destroyed (Pub/Sub's Object Creator on the
+     bucket), 21:47 UTC. Two minutes later for IAM to settle.
+  2. `gcp stall-drill` published one valid message (landing day 2000-01-03, `probe =
+     stall-drill`) at 21:50:17. BigQuery stored it at once. The Cloud Storage subscription went
+     to `RESOURCE_ERROR` and kept the message: its age passed 600 s at 22:03 and the email came
+     at 22:08. Nothing was dead-lettered, as Pub/Sub's troubleshooting page says [G18].
+  3. `drill_stall_gcs = false`: 1 added, 22:09:16; the next plan empty. The subscription was
+     `ACTIVE` again at 22:13:16 (four minutes of IAM propagation), wrote the file at 22:14, and
+     Snowflake loaded it at 22:18 (`Loaded`, one row): `stall-drill` passed with BigQuery after
+     1 s and Snowflake after 1,704 s. The incident closed about 22:21.
+  4. `gcp check --from 2026-11-05`: `bigquery: ok  landing 2,438  bigquery 2,438` and
+     `snowflake: ok  landing 2,438  snowflake 2,438`, pipe RUNNING, nothing pending.
+- **What the drill showed besides the alert:**
+  - The age metric started late: 40 s at 21:53 for a message published at 21:50:17, so on an
+    error-state subscription the oldest-unacked age seems to count from about when delivery
+    started failing, not from publish (an observation; no page says so). It adds up to three
+    minutes to the 10, which the threshold has room for.
+  - **Messages were stored in `us-south1`, not `us-west1`** (the incident's `region` label).
+    The topic has no message storage policy and the organization no resource-location policy,
+    so Pub/Sub keeps messages in the region nearest the publisher, here the owner's machine.
+    D1 says regional resources go in `us-west1`; a topic's `message_storage_policy` with
+    `allowed_persistence_regions = ["us-west1"]` would hold messages there too. Not changed in
+    this slice: it is a follow-up for the owner to decide (it routes publishes to us-west1).
+  - Snowflake's notification channel was cold again: the drill's file was loaded four minutes
+    after it was written, and the dead-letter probe's announcement sat 194 s before Snowflake
+    pulled it. Both under the stall threshold.
+  - The first drill polled Snowflake every 30 s and kept `LHS_WH` up for 28 minutes; it now
+    checks every 5 minutes (cost, `docs/cost.md` section 3c).
+- **The probes' rows**, added to those slice 2 listed: Snowflake holds a second nanoseconds row
+  (2000-01-01) and the stall drill's row (2000-01-03); BigQuery holds the stall drill's row. All
+  carry a `probe` attribute.
+
+### Cost: measured (2026-12-16)
+
+`docs/cost.md` section 3c replaces slice 1's estimate. From Cloud Monitoring's usage metrics at
+list prices, because Cloud Billing hadn't closed the day when read: all of phase 5 so far (4,667
+messages) is about $0.0005 of Google usage before free tiers and $0.0002 after, nearly all the
+two export subscriptions (no free tier) and egress to Snowflake. Snowpipe used 0.0000059
+credits. The Snowflake side's real cost is warehouse time around the path: 0.434 credits on
+2026-12-16 to 22:00 UTC (checks, set-up, probes, the drill's polling, and reading
+`ACCOUNT_USAGE` on `COMPUTE_WH`), about $1.30 of trial credit. Idle, the path costs under a cent
+a month, and about $1 a month for the alert policies from 2027-09-01 at the earliest. **Still
+to read:** Billing > Reports for 2026-12-16, project `lakehouse-showcase`, once the day closes
+(from 2026-12-18), to put the billed figure beside the measured one.
+
 ## Sources
 
 Read 2026-12-16. Google Cloud (pages under `docs.cloud.google.com` unless noted):
@@ -854,6 +949,14 @@ Read 2026-12-16. Google Cloud (pages under `docs.cloud.google.com` unless noted)
 - [G14] Cloud Storage pricing: `https://cloud.google.com/storage/pricing`
 - [G15] BigQuery pricing: `https://cloud.google.com/bigquery/pricing`
 - [G16] Cloud Run pricing: `https://cloud.google.com/run/pricing`
+- [G18] Pub/Sub troubleshooting for Cloud Storage and BigQuery subscriptions (error states keep
+  messages in the backlog and dead-letter none): `/pubsub/docs/cloudstorage-troubleshooting`,
+  `/pubsub/docs/bigquery-troubleshooting`; monitoring Pub/Sub (the regional metrics, dead-letter
+  monitoring): `/pubsub/docs/monitoring`; metrics list (sampling and delays):
+  `/monitoring/api/metrics_gcp_p_z`; alerting behaviour (missing data, auto-close, the 5.5-minute
+  evaluation delay): `/monitoring/alerts/concepts-indepth`. Read 2026-12-16 (slice 3).
+- [G19] Google Cloud Observability pricing: `https://cloud.google.com/stackdriver/pricing`
+  (alerting charged "no sooner than September 1, 2027"). Read 2026-12-16 (slice 3).
 - [G17] Organization Policy, restricting identities by domain (legacy and managed constraints):
   `/organization-policy/restrict-domains`, `/organization-policy/domain-restricted-sharing`
 

@@ -27,6 +27,12 @@ free (see [the data's limits](#the-datas-limits)).
   found with the S3 access logs (ADR 0028).
 - **An agent answer: about $0.04 to $0.05** (Sonnet 4.6 on Bedrock, measured on 40 questions
   per arm in phase 4's evaluation, E); the model is over 99% of it, Athena about $0.0001.
+- **The GCP path (phase 5): under a tenth of a cent of Google usage for everything so far**
+  (4,667 messages, two warehouses, at list prices, measured from Cloud Monitoring's usage
+  metrics; Cloud Billing hadn't closed 2026-12-16 when this was read), and nothing while idle.
+  Its Snowflake side cost about 0.43 credits that day, and almost none of it was Snowpipe
+  (0.000006 credits): it was warehouse time for checks, set-up and one drill's polling
+  ([§3c](#3c-what-does-the-gcp-path-cost-phase-5)).
 - **At the showcase's size, per-run and per-request floors set the cost, not data volume.**
   That's why running the same chain hourly would cost about 20 times as much
   (estimate E2), while ten times the data would cost under three times as much (E1).
@@ -49,6 +55,10 @@ memory.
 | B | `aws budgets describe-budget` for `lhs-monthly-cost`; `aws freetier get-account-plan-state` | 2026-12-08 |
 | T | `aws cloudtrail lookup-events` (member account, `lhs-showcase-readonly`) for `CreateVpcEndpoint` and `DeleteVpcEndpoints`: when each window's endpoints existed | 2026-12-08 (slice 5 review) |
 | E | `agent eval report` over the run records (`agent/eval-out/first-2026-12-09/runs/`, and `runs/` for the rerun) and the spend ledger: tokens, model, Athena and grader cost per answer ([agent evaluation](agent-eval.md)) | 2026-12-09 |
+| GM | Cloud Monitoring `timeSeries.list` (project `lakehouse-showcase`, application-default credentials, read-only), summed over the 24 hours to 22:19 UTC, which hold all of phase 5's traffic: Pub/Sub `topic/byte_cost`, `subscription/byte_cost`, `topic/send_message_operation_count`; Cloud Storage `api/request_count`, `network/sent_bytes_count`; `gsutil ls -l` of the bucket | 2026-12-16 22:19 UTC |
+| GP | Google's pricing pages, read in phase 5 slice 1 ([phase 5 design](phase5-design.md#the-verify-items-read-2026-12-16), G13-G16), and Cloud Observability's pricing page (`cloud.google.com/stackdriver/pricing`): alerting "Starting no sooner than September 1, 2027" | 2026-12-16 |
+| GB | Cloud Billing: no billing export to BigQuery exists, and the console's Billing > Reports had not closed 2026-12-16 when read (slices 1-2's note; Billing lags up to a day). To be read for 2026-12-16 from 2026-12-18 | not yet |
+| SA | Snowflake `SNOWFLAKE.ACCOUNT_USAGE` (connection `lhs`, session time zone UTC): `METERING_HISTORY`, `PIPE_USAGE_HISTORY`, `WAREHOUSE_METERING_HISTORY`, `METERING_DAILY_HISTORY`; `ORGANIZATION_USAGE.REMAINING_BALANCE_DAILY`. Account usage lags up to 3 hours | 2026-12-16 22:09 UTC |
 | R | This repo: [showcase week](showcase-week.md), [Airflow design's "as measured"](airflow-design.md#cost), [streaming design slice 4](streaming-design.md), ADRs [0024](adr/0024-reconcile-reads-each-truth-table-once-through-its-own-copy.md), [0025](adr/0025-truth-partitions-are-registered-in-glue-not-projected.md), [0028](adr/0028-s3-server-access-logs-are-kept-as-the-cost-evidence.md) | as dated there |
 
 To refresh: `aws sso login --sso-session lhs`, then `scripts/cost_report.sh` with the dates
@@ -235,6 +245,59 @@ US profile: Sonnet 4.6 $3.30 / $16.50 per MTok in / out, $0.33 cache reads):
   $3.90 a day, $120 a month, nearly all Bedrock tokens. Nothing bills while the agent is idle:
   it runs locally, and Bedrock and Athena charge per request.
 
+## 3c. What does the GCP path cost? (phase 5)
+
+Phase 5 ([design](phase5-design.md), ADRs 0048-0054) ran on one day, 2026-12-16: two replayed
+landing days (2026-11-04, 2,225 messages; 2026-11-05, 2,438), the probes, and slice 3's two
+alert drills. **Cloud Billing had not closed the day when this was read** (GB), so the Google
+figures are usage measured by Google's own metrics (GM) at list prices (GP). They are gross,
+before free tiers, unless a line says otherwise. Snowflake's are its metering (SA), on trial
+credit at $3.00 a credit (Enterprise, AWS US East 2, as in [3b](#3b-what-does-an-agent-answer-cost)).
+
+| Item | Measured usage, 2026-12-16 (GM, SA) | List price (GP) | Cost |
+|---|---|---|---|
+| Pub/Sub publish | 4,667 messages accepted, 2.09 MB (`byte_cost`, which counts each request's 1 KB minimum); 2 refused at publish | $40/TiB, first 10 GiB a month free | $0.00008 gross, $0 after the free tier |
+| Pub/Sub pull subscriptions (Snowflake's notifications, the dead-letter subscription) | 0.08 MB | as above | $0 |
+| Pub/Sub export subscriptions (BigQuery, Cloud Storage) | 2.96 MB to BigQuery (4,664 rows, plus 6 failed attempts of the dead-letter probes), 1.59 MB to Cloud Storage | $50/TiB, **no free tier** | **$0.0002** |
+| Cloud Storage | 11 Avro files, 1.71 MB stored; reads by Snowflake | $0.02/GB-month; Class A $0.005 per 1,000; free tier 5 GB-months and 5,000 Class A | $0.00003 a month; $0 |
+| Egress, Cloud Storage to Snowflake on AWS | 2.02 MB (`ReadObject` bytes sent) | $0.12/GiB, first 100 GB a month free | $0.0002 gross, $0 |
+| BigQuery | about 5 MB stored; `gcp check` queries (10 MB minimum each) | storage first 10 GiB free, queries first 1 TiB a month free | $0 |
+| Cloud Monitoring | 2 alert policies, 1 email channel; metrics read through the API | alerting not charged before 2027-09-01; Google Cloud metrics free to ingest; first million time series read free | $0 |
+| **Google, all of phase 5** | | | **about $0.0005 gross, about $0.0002 after free tiers** |
+| Snowpipe | 0.0000059 credits for 1.70 MB in 9 files, slices 1-3 (the drill's file had not posted) | 0.0037 credits per GB, no per-file charge | $0.00002 |
+| Snowflake warehouses | 0.434 credits on 2026-12-16 to 22:00 UTC: `LHS_WH` 0.313 (`sf setup`, `gcp check`, probes, `sf gcp-reload`, the stall drill's polling), `COMPUTE_WH` 0.122 (reading `ACCOUNT_USAGE` for this page, on Snowflake's default warehouse, whose auto-suspend is 10 minutes); 0.424 billed after the cloud-services adjustment | $3.00 a credit | **about $1.30** |
+
+What this says:
+
+- **The ingestion itself is free at this size:** Google's whole bill for moving 4,667 messages
+  into two warehouses on two clouds is a fraction of a cent, and Snowpipe's is two thousandths
+  of a cent. The BigQuery and Cloud Storage subscriptions are the only lines with no free tier.
+- **The cost is warehouse time around it,** and most of that is people looking: checks,
+  set-up, reading the bill. Two findings from it: `gcp stall-drill` first polled Snowflake every
+  30 s, under `LHS_WH`'s 60 s auto-suspend, and kept the warehouse up for its 28 minutes (about
+  0.47 credits, $1.40, an estimate from X-Small's 1 credit an hour; the 22:00 hour had not posted
+  when read); it now checks every 5 minutes (ADR 0054's drill). And reading `ACCOUNT_USAGE` on
+  `COMPUTE_WH` cost 0.12 credits, because that warehouse waits 10 minutes before it suspends:
+  read the bill on `LHS_WH`.
+- **The trial:** $390.45 of $400 left on 2026-12-16 (SA), about $9.55 used since sign-up,
+  nearly all of it phase 4's Cortex evaluation. It ends about 2027-01-08.
+
+**While idle, nothing bills by the hour.** No function, no Dataflow job, no cluster: the topic
+and subscriptions charge per byte moved, and an idle topic moves none. What remains is storage:
+the Avro files (deleted after 30 days), BigQuery's few MB (inside its free 10 GiB) and
+Snowflake's table (a few MB at $23 a TB-month). **Under a cent a month.** From 2027-09-01 at the
+earliest, Cloud Monitoring starts charging for alerting: $0.35 a month per metric reference
+(two here, $0.70) plus $0.50 per million points the conditions return: evaluated every 30 s,
+the stall condition's three series return about half a million points a month, so **about $1 a
+month** for the two policies (an estimate). So, unlike streaming (ADR 0029), the GCP path can stay up between demos.
+
+**At other volumes (estimate):** the published bytes set the cost. At 1 GB of messages a day
+(about 2 million transactions, at the 450 bytes a message measured here), the two export subscriptions move 2 GB a day, 60 GB a month:
+60 / 1,024 TiB × $50 = **$2.93 a month**; publishing is $40/TiB on what passes the free 10 GiB,
+$0.78; egress to Snowflake on AWS 30 GB, inside the free 100 GB; Snowpipe 30 GB × 0.0037 =
+0.11 credits, $0.33. **About $4 a month,** where Dataflow streaming (ADR 0050's answer at
+volume) would bill its workers by the hour whatever the volume.
+
 ## The access logs cross-check
 
 S3 server access logs for 2026-12-08 (L, ADR 0028), every zone bucket, downloaded at about
@@ -363,6 +426,8 @@ access logs, not with a calculator."**
 - **No NAT** (ADR 0032): Fargate tasks get public IPs ($0.005 an hour each while running), Glue
   reaches the VPC through interface endpoints only while a window is open.
 - **Streaming in windows** (ADR 0029): $1.46 an hour while open, $0 between.
+- **The GCP path without anything hourly** (ADR 0050): export subscriptions and Snowpipe
+  auto-ingest, no function or Dataflow, so it bills per byte and can stay up ([§3c](#3c-what-does-the-gcp-path-cost-phase-5)).
 - **The truth-read fixes** (ADRs 0024, 0025): reconcile copies each truth table once, and
   truth partitions are registered instead of projected; the day went from $0.48 to $0.14.
 - **Access logs as the cost evidence** (ADR 0028): about $0.02 a month, and they found the
