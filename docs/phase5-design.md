@@ -628,6 +628,152 @@ extra row and failed, the same verdict as replaying the day twice.
   dedup: Pub/Sub publishing has no idempotency key, and exactly-once delivery applies to pull
   subscriptions, not to what the publisher sends.
 
+## As built: slice 2
+
+### Auto-ingest from GCS on an AWS-hosted account: it works (2026-12-16)
+
+Slice 1 left this open: no Snowflake page says whether an account hosted on AWS can auto-ingest
+from Cloud Storage [S1, S2]. Tried first, before anything else was built:
+
+- **The integration.** On the trial (AWS us-east-2), `CREATE NOTIFICATION INTEGRATION ...
+  NOTIFICATION_PROVIDER = GCP_PUBSUB` succeeded, and `DESC` showed a Google service account of
+  Snowflake's (`GCP_PUBSUB_SERVICE_ACCOUNT`, in a project named for the AWS region). A probe
+  integration, created and dropped, got the same account as the real one later, so it is fixed
+  per Snowflake account.
+- **The load, end to end.** After the apply, the first replayed day's seven files were announced
+  by Cloud Storage, pulled by Snowflake and loaded by the pipe, every one `Loaded` in
+  `COPY_HISTORY`, with no function anywhere.
+- **So D3's fallback is not built.** A Cloud Run function calling Snowpipe's REST API would
+  repeat what auto-ingest does: code with no job (D3). Its job moves to slice 4's freshness
+  checker, as D3 planned. ADR 0050 records it.
+
+Two ordering facts, from [S1] and confirmed here: `CREATE PIPE` fails until Snowflake's service
+accounts hold their grants, so Snowflake's side is two steps around one apply; and the
+notification must be `JSON_API_V1` (Snowpipe discards a message with no payload, silently).
+
+### What was built
+
+- **`terraform/gcp/storage.tf`:** bucket `<project>-lhs-landing` (uniform access, public access
+  prevention enforced, no versioning, deleted after 30 days); subscription
+  `lhs-transactions-gcs` (Avro, `use_topic_schema`, `write_metadata`, prefix `transactions/`,
+  suffix `.avro`, `max_duration` 60 s, `max_bytes` 100 MiB, dead letter after 5 attempts);
+  Pub/Sub's service agent with Storage Object Creator and Storage Legacy Bucket Reader on the
+  bucket only [G5] and Subscriber on the new subscription (to forward dead letters [G7]); the
+  `OBJECT_FINALIZE` notification on the prefix, its topic `lhs-gcs-notify` (Cloud Storage's
+  service agent may publish there and nowhere else) and Snowflake's pull subscription
+  `lhs-gcs-notify-snowflake` (7-day retention).
+- **`terraform/gcp/snowflake.tf`:** Snowflake's two service accounts, from `terraform.tfvars`
+  (`snowflake_gcs`, printed by `sf setup gcp-trust`). The storage integration's gets a custom
+  role with exactly `storage.buckets.get`, `storage.objects.get` and `storage.objects.list` on
+  the bucket: no predefined role is exactly that, and the stage never writes or purges. The
+  notification integration's gets Subscriber on its subscription and Monitoring Viewer on the
+  project [S1].
+- **Domain restricted sharing (found by the apply).** The organization, created after
+  2024-05-03, enforces `iam.allowedPolicyMemberDomains` by default with only its own customer
+  allowed [G17]. Every grant to Snowflake's accounts was refused ("do not belong to a permitted
+  customer"). The legacy constraint takes customer IDs, never one principal, and Snowflake's
+  isn't ours to know. **The owner chose (2026-12-16)** to replace it on this project only with
+  the managed constraint `iam.managed.allowedPolicyMembers`: our organization's principal set
+  (people, and the service agents of our resources) plus exactly Snowflake's two service
+  accounts. The legacy constraint is set to allow all on the project, the managed one enforced;
+  `gcloud org-policies describe --effective` shows both. The grants still failed for a few
+  minutes after the policies were set (propagation), then applied. Rejected: switching the
+  constraint off on the project (anyone could be granted anything), and lifting it around each
+  apply (Google's documented workaround: every later change to those grants becomes three
+  manual steps).
+- **The batch window: one minute, a latency choice.** Snowpipe bills 0.0037 credits per GB with
+  no per-file charge [S4], and Cloud Storage's Class A writes cost $0.005 per 1,000 [G14], so
+  the window's cost is nothing either way. One minute is the minimum. Pub/Sub writes several
+  files per window in parallel: 2,438 messages became seven files of 220-290 KB.
+- **`snowflake/sql/30_gcp.sql`**, applied by `sf setup gcp-trust` (the storage and notification
+  integrations, then prints `snowflake_gcs`) and `sf setup gcp` (database `LHS_GCP`, file format,
+  stage, table `RAW.TRANSACTIONS`, pipe, role `LHS_GCP_CHECK`). `lhs_sf.gcp` generates the
+  table's columns and the pipe's `SELECT` from the `.avsc`, failing on an unmapped Avro type,
+  as the HCL type map does for BigQuery. All `IF NOT EXISTS`: `CREATE OR REPLACE PIPE` would
+  drop the load history and reload every file in the bucket.
+- **How Snowflake reads Avro (checked on a file of the contract's schema, 2026-12-16):**
+  `USE_LOGICAL_TYPE` is a Parquet option and is refused for Avro. Snowflake applies the
+  `decimal` logical type itself (`DECIMAL` in the VARIANT), but gives `timestamp-micros` and
+  `date` as the plain long and int. So the pipe converts those two
+  (`TO_TIMESTAMP_NTZ(n, 6)`, `DATEADD(day, n, '1970-01-01')`), `publish_time` included, into
+  zone-less UTC (ADR 0019).
+- **`LHS_GCP_CHECK`:** USAGE on the warehouse, database, schema, stage and file format, SELECT on
+  the table, MONITOR on the pipe. Granted to ACCOUNTADMIN like `LHS_ANALYST`; `gcp check`
+  connects with it and runs `USE SECONDARY ROLES NONE`, so the session holds it alone. Tried:
+  insert, delete and `ALTER PIPE ... REFRESH` refused, `SNOWFLAKE.ACCOUNT_USAGE` not visible.
+- **`gcp check`** reads Snowflake with the same comparison and dedup rules as BigQuery
+  (`replay_id` with `_event_seq`, else `message_id`), and adds the pipe's refused files: each
+  file not `Loaded` in `COPY_HISTORY` (14 days) is read from the stage for its `_landing_date`
+  values, and fails exactly those days; an unreadable one fails every day. A day passes only
+  when both warehouses pass; `--side` narrows it. ADR 0052.
+- **Found on the first real run:** the Snowflake connector hands `NUMBER(18,2)` to Arrow as a
+  float by default, so every row differed from landing by representation (`33.93` against
+  `33.930000000`). The check now connects with `arrow_number_to_decimal=True`: money is compared
+  exactly, never rounded.
+- **Tests:** `gcp/` 33 (the Snowflake reader faked: both sides pass, one side failing fails the
+  day, refused files fail only their days, unreadable ones every day, `--side`, both probes are
+  valid for the topic's schema); `snowflake/` gains the 30_gcp.sql rendering, column order,
+  type map and read-only grants. No network, no credentials.
+
+### Done when: passed (2026-12-16)
+
+- **The day on both sides.** 2026-11-05, not 11-04: 11-04 was replayed in slice 1, before the
+  Cloud Storage subscription existed, so a second replay would rightly fail BigQuery as extra
+  rows. `sim stream --sink pubsub --from 2026-11-05 --speed 0`: 2,438/2,438 delivered in 1.4 s.
+  Seven files closed a minute later, Snowpipe received them about 4.5 minutes after that (the
+  channel's first pull; later notifications arrived within 20 s) and loaded them in 27 s. Then
+  `gcp check --from 2026-11-05`:
+  `2026-11-05 bigquery: ok  landing 2,438  bigquery 2,438` and
+  `2026-11-05 snowflake: ok  landing 2,438  snowflake 2,438`, pipe RUNNING, nothing pending.
+  Checking 11-04 too fails Snowflake's side (`snowflake 0  missing 2,225`), as it must.
+- **A second load of the same file loads nothing.** Two ways, both through the pipe:
+  `ALTER PIPE ... REFRESH` re-sent all seven files (`SENT` for each), and one file was
+  overwritten with its own bytes (same MD5, new generation), so Cloud Storage announced it again
+  and Snowflake forwarded it (`lastForwardedFilePath`). Afterwards: still 2,438 rows, 2,438
+  distinct message ids, and one `COPY_HISTORY` entry per file. Snowpipe keys its load history
+  on the file's path, and skips a path it loaded within 14 days [S1].
+- **A bad message reaches the dead-letter topic, recorded.** Slice 1's refusals never reach a
+  subscription, so this needs a message the schema accepts and delivery can't store.
+  `gcp dead-letter` publishes the commonest real one: **nanoseconds in a `timestamp-micros`
+  field** (Java's `Instant`, Go's `UnixNano`). It is a valid long, so Pub/Sub accepts it, and
+  it means the year 58,926, past BigQuery's last TIMESTAMP (9999-12-31). The BigQuery
+  subscription failed it five times, and 106 s after publishing it was on
+  `lhs-transactions-dead` with `CloudPubSubDeadLetterSourceDeliveryCount = 5`,
+  `CloudPubSubDeadLetterSourceSubscription = lhs-transactions-bq` and BigQuery's reason,
+  `Timestamp field value is out of range: 1797379200000000000 on field authorized_at.` It has
+  `_landing_date` 2000-01-01, a day no replay publishes, so no checked day is touched.
+- **Found by that probe: the two warehouses disagree on what fits.** Snowflake loaded the same
+  message without complaint: its `TIMESTAMP_NTZ` stores `58926-09-06 00:00:00` (an earlier
+  "out of range" was the Python client converting the result, not Snowflake). So the
+  dead-letter topic sees only BigQuery's refusals, and a bad timestamp would sit in Snowflake's
+  raw table until a model read it. That is what raw means here (D5): dbt-style tests on a
+  Snowflake model would catch it, and slice 3's alert on the dead-letter topic is the early
+  warning.
+- **And the other way: a file the pipe refuses** (not required by the slice, but the
+  refused-file rule had to be seen working). `gcp pipe-refusal` publishes 10^17 in `amount`, as
+  a producer on `decimal(38,2)` would: Avro's binary decimal carries no precision, so the bytes
+  fit the topic's `decimal(18,2)` and Pub/Sub accepts them. BigQuery's NUMERIC (29 integer
+  digits) stored it; Snowflake's `NUMBER(18,2)` (16) refused the file 103 s after publishing:
+  `Load failed`, `Number out of representable range: type FIXED, value
+  100000000000000000.00`. The check attributes it to its day (2000-01-02) and no other, and the
+  final `gcp check --from 2026-11-05` passed on both sides with `1 refused in 14 days` in its
+  header.
+
+### Cost
+
+- **Snowflake (trial credits):** the pipe used 0.0000059 credits for 1.7 MB in 8 files
+  (`PIPE_USAGE_HISTORY`), about $0.00002. Warehouse time for `sf setup`, the checks and the
+  probes was a few minutes of X-Small, which metering hadn't shown when this was written: well
+  under 0.1 credit ($0.30). The whole trial since sign-up, from `ACCOUNT_USAGE.METERING_HISTORY`
+  on 2026-12-16: 2.68 credits of Cortex (phase 4 slice 5), 0.57 of warehouse, 0.0002 of pipe:
+  about 3.25 credits, $9.75 of the $400. The trial ends about 2027-01-08.
+- **Google:** under 2 MB through the Cloud Storage subscription ($50/TiB: nothing), ten object
+  writes (nine files and one overwrite), 1.7 MB stored, ten notification messages, egress of
+  about 2 MB to Snowflake on AWS (inside the free 100 GB). Nothing measurable. **Slice 1's figure is still an estimate:**
+  on 2026-12-16 Cloud Billing hadn't closed the day (it lags up to a day), so the measured
+  number for both slices goes into `docs/cost.md` in slice 3, from Billing > Reports for
+  2026-12-16.
+
 ## Sources
 
 Read 2026-12-16. Google Cloud (pages under `docs.cloud.google.com` unless noted):
@@ -655,6 +801,8 @@ Read 2026-12-16. Google Cloud (pages under `docs.cloud.google.com` unless noted)
 - [G14] Cloud Storage pricing: `https://cloud.google.com/storage/pricing`
 - [G15] BigQuery pricing: `https://cloud.google.com/bigquery/pricing`
 - [G16] Cloud Run pricing: `https://cloud.google.com/run/pricing`
+- [G17] Organization Policy, restricting identities by domain (legacy and managed constraints):
+  `/organization-policy/restrict-domains`, `/organization-policy/domain-restricted-sharing`
 
 Snowflake (pages under `docs.snowflake.com/en` unless noted):
 

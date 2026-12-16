@@ -155,6 +155,18 @@ set it:
 gcloud org-policies describe iam.disableServiceAccountKeyCreation --project <project_id>
 ```
 
+## 9. Snowflake's side (phase 5 slice 2)
+
+`snowflake/README.md`, "Phase 5": `sf setup gcp-trust`, then `snowflake_gcs` in
+`terraform.tfvars`, plan and apply (with the OK), then `sf setup gcp`.
+
+The organization enforces domain restricted sharing by default (organizations created on or
+after 2024-05-03), so a grant to anyone outside it is refused with "do not belong to a permitted
+customer". `terraform/gcp` replaces it on this project with the managed constraint allowing the
+organization plus Snowflake's two service accounts (ADR 0050). Org policy changes take a few
+minutes to apply: if the grants fail right after the policies are created, wait five minutes and
+plan and apply again (the remaining grants only).
+
 ## Taking it down
 
 `terraform destroy` in `terraform/gcp` removes everything in the project (dataset and table

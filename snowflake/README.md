@@ -10,6 +10,7 @@ rebuilt from the repo.
 | --- | --- |
 | `sql/10_trust.sql` | external volume (gold's prefix, read-only) and catalog integration (Glue REST, SigV4 as `lhs-snowflake`), one external ID of ours |
 | `sql/20_objects.sql` | catalog-linked database `LHS` (`lhs_gold` only, no writes), warehouse `LHS_WH`, role `LHS_ANALYST`, service user `LHS_CORTEX` |
+| `sql/30_gcp.sql` | phase 5 slice 2 ([ADR 0050](../docs/adr/0050-pubsub-fans-out-to-bigquery-and-to-snowflake-through-cloud-storage-and-snowpipe.md)): storage and notification integrations for GCS, database `LHS_GCP`, table `RAW.TRANSACTIONS` (columns from the `.avsc`), the auto-ingest pipe, read-only role `LHS_GCP_CHECK` |
 | `semantic/lhs_gold.yaml` | the semantic view Cortex Analyst reads, generated from dbt (`sf semantic`); do not edit |
 | `src/lhs_sf/` | `sf setup`, `semantic`, `check` (fingerprint), `pii` (proof), `ask`, `eval` (Cortex backend) |
 
@@ -65,6 +66,20 @@ uv run pytest && uv run ruff check . && uv run ruff format .
 The catalog integration and volume carry one external ID of ours (`lhs_snowflake_<locator>`),
 so recreating either keeps the trust; a new account has a new locator and a new IAM user, so a
 new `snowflake_trust` and an apply.
+
+### Phase 5: Snowpipe from GCS
+
+```bash
+export LHS_GCP_PROJECT=<project>
+uv run sf setup gcp-trust    # the two integrations; prints snowflake_gcs for terraform/gcp/terraform.tfvars
+# put it in terraform/gcp/terraform.tfvars, then plan; apply only with the owner's OK
+uv run sf setup gcp          # database, stage, table, pipe, LHS_GCP_CHECK (CREATE PIPE needs the grants)
+```
+
+Never `CREATE OR REPLACE` the pipe: it forgets its load history and loads every file in the
+bucket again. A new Snowflake account has new Google service accounts, so a new `snowflake_gcs`
+and an apply (they are also the two names allowed by the project's domain-restricted-sharing
+policy).
 
 ## What keeps billing
 
