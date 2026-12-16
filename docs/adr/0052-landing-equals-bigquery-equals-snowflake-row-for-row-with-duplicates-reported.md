@@ -43,6 +43,13 @@ what was replayed, never the clock). For each day it reads landing's `transactio
    from the stage, with no conversion, so the value the pipe refused can't stop the read. A
    refused file fails exactly the days its rows held; a file that can't be read fails every day
    checked. It also prints the pipe's state and pending files.
+4. **A refused file can be recovered, and the check sees it.** Snowpipe never retries a file it
+   failed, `ALTER PIPE ... REFRESH` included. Once the cause is fixed, `sf gcp-reload <file>`
+   runs the pipe's own `COPY` statement (from `DESC PIPE`) limited to that file, and refuses a
+   file already `Loaded` (a manual COPY doesn't read the pipe's load history, so it would load
+   twice). A refused file counts as recovered once any load of it, the pipe's or a manual one, is
+   `Loaded`: with `SKIP_FILE` a load is the whole file or nothing. A manual attempt that fails
+   changes nothing (runbooks/gcp.md, "Recovering a file the pipe refused").
 
 **A day passes only when both warehouses pass.** `--side` can narrow the check to one
 warehouse, which the output says. A day neither has passes nothing: zero landing rows is a
@@ -59,6 +66,9 @@ failure ("was the day replayed?").
 - **Fail on any pipe error in the window:** one refused file on a day nobody is checking (slice
   2's `gcp pipe-refusal` probe, dated 2000-01-02) would fail every day for 14 days. Reading the
   refused file's days fails exactly the days it could have hurt.
+- **Count a refused file as fixed when it is the latest entry's status that is Loaded,** or
+  ignore manual loads: the first would let a later failed manual attempt re-fail a file the pipe
+  had loaded; the second would leave a recovered day failing for 14 days.
 - **Ignore `COPY_HISTORY` and trust the row comparison:** a missing row would still fail the
   day, but a file refused because of a copy (a duplicate delivery with a bad value) would pass
   unseen. The pipe's own record is cheap to read.
@@ -67,6 +77,10 @@ failure ("was the day replayed?").
 
 ## Consequences
 
+- The check sees only what differs from landing: a value either warehouse accepted that landing
+  also has passes, and one it changed or invented fails the day. Rows with no landing day (the
+  probes', on 2000-01-01 and 2000-01-02) are never compared, so they need excluding by their
+  `probe` attribute in anything that reads the raw tables.
 - The check needs three identities, all read-only and none with a key: the AWS read-only
   profile, `lhs-check` by impersonation, and the owner's Snowflake key pair taking
   `LHS_GCP_CHECK`, a role that can read the table, monitor the pipe and read the stage, nothing

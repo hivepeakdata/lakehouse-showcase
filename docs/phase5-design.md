@@ -674,8 +674,8 @@ notification must be `JSON_API_V1` (Snowpipe discards a message with no payload,
   customer"). The legacy constraint takes customer IDs, never one principal, and Snowflake's
   isn't ours to know. **The owner chose (2026-12-16)** to replace it on this project only with
   the managed constraint `iam.managed.allowedPolicyMembers`: our organization's principal set
-  (people, and the service agents of our resources) plus exactly Snowflake's two service
-  accounts. The legacy constraint is set to allow all on the project, the managed one enforced;
+  plus exactly Snowflake's two service accounts, and (after review, below) our two Google
+  service agents by name. The legacy constraint is set to allow all on the project, the managed one enforced;
   `gcloud org-policies describe --effective` shows both. The grants still failed for a few
   minutes after the policies were set (propagation), then applied. Rejected: switching the
   constraint off on the project (anyone could be granted anything), and lifting it around each
@@ -710,7 +710,7 @@ notification must be `JSON_API_V1` (Snowpipe discards a message with no payload,
   float by default, so every row differed from landing by representation (`33.93` against
   `33.930000000`). The check now connects with `arrow_number_to_decimal=True`: money is compared
   exactly, never rounded.
-- **Tests:** `gcp/` 33 (the Snowflake reader faked: both sides pass, one side failing fails the
+- **Tests:** `gcp/` 33, 36 after review (the Snowflake reader faked: both sides pass, one side failing fails the
   day, refused files fail only their days, unreadable ones every day, `--side`, both probes are
   valid for the topic's schema); `snowflake/` gains the 30_gcp.sql rendering, column order,
   type map and read-only grants. No network, no credentials.
@@ -745,19 +745,72 @@ notification must be `JSON_API_V1` (Snowpipe discards a message with no payload,
 - **Found by that probe: the two warehouses disagree on what fits.** Snowflake loaded the same
   message without complaint: its `TIMESTAMP_NTZ` stores `58926-09-06 00:00:00` (an earlier
   "out of range" was the Python client converting the result, not Snowflake). So the
-  dead-letter topic sees only BigQuery's refusals, and a bad timestamp would sit in Snowflake's
-  raw table until a model read it. That is what raw means here (D5): dbt-style tests on a
-  Snowflake model would catch it, and slice 3's alert on the dead-letter topic is the early
-  warning.
+  dead-letter topic sees only BigQuery's refusals, and Snowflake's raw table keeps what
+  BigQuery refused. For a replayed day `gcp check` still catches it: it compares every data
+  column with landing, so a row whose value differs (or that landing doesn't have) fails the day
+  on Snowflake's side, whatever the warehouse accepted. What goes unnoticed is only data with no
+  landing counterpart on a day nobody checks, as this probe's own row is (2000-01-01). On the
+  live path that would be a producer bug, and the dead-letter alert (slice 3) sees BigQuery's
+  side of it at once.
 - **And the other way: a file the pipe refuses** (not required by the slice, but the
   refused-file rule had to be seen working). `gcp pipe-refusal` publishes 10^17 in `amount`, as
   a producer on `decimal(38,2)` would: Avro's binary decimal carries no precision, so the bytes
   fit the topic's `decimal(18,2)` and Pub/Sub accepts them. BigQuery's NUMERIC (29 integer
   digits) stored it; Snowflake's `NUMBER(18,2)` (16) refused the file 103 s after publishing:
   `Load failed`, `Number out of representable range: type FIXED, value
-  100000000000000000.00`. The check attributes it to its day (2000-01-02) and no other, and the
-  final `gcp check --from 2026-11-05` passed on both sides with `1 refused in 14 days` in its
-  header.
+  100000000000000000.00`. The check read the refused file's landing days from the stage as
+  exactly {2000-01-02} (`gcp pipe-refusal` now asserts that set, not just that the next day is
+  clear), and the final `gcp check --from 2026-11-05` passed on both sides with
+  `1 refused in 14 days` in its header.
+
+### The probes' rows stay (2026-12-16)
+
+The probes leave three things behind, on landing days no replay publishes:
+
+- **Snowflake** holds the nanoseconds row (`_landing_date` 2000-01-01, `authorized_at`
+  58926-09-06), which BigQuery dead-lettered.
+- **BigQuery** holds the 10^17 row (`_landing_date` 2000-01-02), whose file Snowflake refused.
+- **`COPY_HISTORY`** shows that refused file (`Load failed`, and a failed manual reload, below)
+  until about 2026-12-30, so `gcp check` prints `1 refused in 14 days` until then. It fails only
+  2000-01-02, which nobody checks.
+
+Raw keeps them, as it keeps everything that arrived (D5), and they are evidence for the record.
+Nothing needs to exclude them today: `gcp check` reads replayed days only, and nothing reads the
+raw tables yet. Every probe message carries a `probe` attribute (`nanos-in-micros`,
+`decimal-38-in-18`) in `attributes`, so a later model on either table excludes them with
+`attributes.probe IS NULL` (or deletes them deliberately), rather than by date. For slice 3: the
+dead-letter probe's message was acknowledged on `lhs-transactions-dead`, so nothing stale sits
+there to fire the new alert; its test needs a fresh probe (`gcp dead-letter`), and the refused
+file above will not trigger a dead-letter alert (Snowpipe refusals don't reach Pub/Sub).
+
+### After review (2026-12-16)
+
+- **Service agents under the managed constraint.** Google's page lists "all service agents
+  associated with resources in your organization" among what an organization principal set
+  allows, but says it without tying it to `iam.managed.allowedPolicyMembers`, and its legacy
+  section says service agents "aren't considered part of your organization" [G17, read
+  2026-12-16, no update date shown]. Every binding to Pub/Sub's and Cloud Storage's agents had
+  been made while the legacy policy still applied, so the managed one had never been tested on
+  them, and `terraform/gcp` must rebuild from nothing (ADR 0012). So both agents are now named in
+  `allowedMemberSubjects`, rather than resting a rebuild on an unsettled reading. Apply (owner's
+  OK): 0 added, 1 changed, 0 destroyed; the next plan empty; the effective policy lists the
+  four accounts. Not tested by a destroy, which wasn't wanted.
+- **Recovering a file the pipe refused.** `ALTER PIPE ... REFRESH` never retries a failed file:
+  it stays in the pipe's load history [S8]. The recovery is a manual `COPY INTO` of that file
+  with the pipe's own statement, once the cause is fixed: `sf gcp-reload <file>` reads the
+  pipe's definition (`DESC PIPE`), adds `FILES = (...)`, refuses a file some load already
+  `Loaded` (a manual COPY doesn't read the pipe's load history, so it would load it twice
+  [S8]), and runs it with the pipe's `ON_ERROR = SKIP_FILE`. A manual load's own history (64
+  days) then stops a second manual load of the same file [S9]. `gcp check` counts a refused
+  file as recovered once any load of it (pipe or manual) is `Loaded`; a manual attempt that fails
+  doesn't count. The runbook has the steps; ADR 0052 says the path exists. Proved on the
+  2000-01-02 file only: `sf gcp-reload` into the real table failed exactly as the pipe had
+  (`LOAD_FAILED`, `Number out of representable range`, 0 rows; `COPY_HISTORY` now shows the
+  pipe's and the manual entry), so the day stays refused, as it should; and the same generated
+  statement, with `amount` widened to `NUMBER(38,2)` as a contract major version would do, loaded
+  the row into a temporary table (`LOADED`, 1 row, `amount` 100000000000000000.00), so the path
+  works once the cause is fixed. The real table has no 2000-01-02 rows. The cause here can't be
+  fixed without a major version (ADR 0036), so the real table isn't recovered.
 
 ### Cost
 
@@ -817,6 +870,12 @@ Snowflake (pages under `docs.snowflake.com/en` unless noted):
   `https://www.snowflake.com/legal-files/CreditConsumptionTable.pdf`; data transfer costs:
   `/user-guide/cost-understanding-data-transfer`
 - [S7] Configuring an integration for Google Cloud Storage: `/user-guide/data-load-gcs-config`
+- [S8] Managing Snowpipe: `/user-guide/data-load-snowpipe-manage` ("Reload a file that Snowpipe
+  already processed", "Files staged more than 7 days ago"); troubleshooting Snowpipe:
+  `/user-guide/data-load-snowpipe-ts` ("Load missed files after you fix a problem");
+  `COPY_HISTORY`: `/sql-reference/functions/copy_history`. Read 2026-12-16.
+- [S9] Load metadata (64 days for COPY): `/user-guide/data-load-considerations-load`. Read
+  2026-12-16.
 
 In this repo: `stream.py` (`Sink`), `contracts/kafka/`, ADRs 0009, 0012, 0014, 0029-0036, 0041,
 0047, and the streaming design's volumes.

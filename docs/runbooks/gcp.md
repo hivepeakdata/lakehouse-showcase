@@ -167,6 +167,39 @@ organization plus Snowflake's two service accounts (ADR 0050). Org policy change
 minutes to apply: if the grants fail right after the policies are created, wait five minutes and
 plan and apply again (the remaining grants only).
 
+## 10. Recovering a file the pipe refused
+
+`gcp check` names it (`refused file <name> (...; days: ...)`), with Snowflake's first error.
+Snowpipe skipped the whole file (`ON_ERROR = SKIP_FILE`) and will never try it again on its own:
+`ALTER PIPE ... REFRESH` skips files it already failed. So:
+
+1. **Fix the cause, and decide whether a reload can work.** A reload is for a good file that
+   met a wrong table or pipe (a lost grant, a column dropped by mistake, a transformation bug):
+   fix that, then reload. If the file's values are wrong (a producer bug), the same reload fails
+   the same way: fix the producer, and the day stays failed until it is investigated; don't
+   replay the whole day again, which BigQuery's side would count as a second replay. A value the
+   table can't hold by design (wider than the contract) is a contract change (ADR 0036), not a
+   reload.
+2. **Check nothing of the file is in the table.** With `SKIP_FILE` a refused file loads no rows,
+   but confirm: `SELECT count(*) FROM LHS_GCP.RAW.TRANSACTIONS WHERE _file LIKE '%<name>'`
+   must be 0. Otherwise delete those rows first, or the reload duplicates them.
+3. **Reload it with the pipe's own statement:**
+
+   ```bash
+   cd snowflake
+   uv run sf gcp-reload '<name>' --dry-run   # prints the pipe's COPY with FILES = ('<name>')
+   uv run sf gcp-reload '<name>'             # runs it (ACCOUNTADMIN); refuses a file already Loaded
+   ```
+
+   A manual `COPY` keeps its own load history (64 days), apart from the pipe's, so running it
+   twice loads once; but it doesn't see the pipe's history, which is why `sf gcp-reload` checks
+   `COPY_HISTORY` for a `Loaded` entry before it runs.
+4. **Run `gcp check` for the days the file held.** A refused file counts as recovered once any
+   load of it is `Loaded`; then the day passes or fails on its rows alone.
+
+The file must still be in the bucket (30 days) and inside `COPY_HISTORY`'s 14 days for the check
+to see the recovery.
+
 ## Taking it down
 
 `terraform destroy` in `terraform/gcp` removes everything in the project (dataset and table
