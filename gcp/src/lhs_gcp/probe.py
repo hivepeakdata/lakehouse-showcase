@@ -186,3 +186,55 @@ def dead_letter(
             return DeadLetter(published, True, attrs, time.monotonic() - start)
         time.sleep(poll_s)
     return DeadLetter(published, False, {}, time.monotonic() - start)
+
+
+# --- slice 3: the stall drill's message ----------------------------------------------------------
+
+# A stalled subscription with nothing to deliver has no backlog, so the stall alert's drill needs a
+# message in flight. This one is valid everywhere: both warehouses store it, on a landing day no
+# replay publishes (2000-01-03), so no checked day is touched. It shows the stall lost nothing:
+# BigQuery has it at once, Snowflake only after the grant is back.
+STALL_DAY = PROBE_DAY + 2  # 2000-01-03
+STALL_AT = 946_857_600 * 1_000_000  # 2000-01-03T00:00:00Z in microseconds, as the contract says
+
+
+def stall_record(probe_id: str) -> dict:
+    return {
+        "id": probe_id,
+        "mcc": "5411",
+        "type": "purchase",
+        "amount": Decimal("1.00"),
+        "currency": "USD",
+        "authorized_at": STALL_AT,
+        "_landing_date": STALL_DAY,
+        "_event_seq": 0,
+    }
+
+
+def stall_bytes(schema_json: str, probe_id: str) -> bytes:
+    return _encode(json.loads(schema_json), stall_record(probe_id))
+
+
+def publish_stall(publisher, project: str, schema_json: str, probe_id: str, replay_id: str) -> str:
+    topic = f"projects/{project}/topics/{TOPIC}"
+    return publisher.publish(
+        topic, stall_bytes(schema_json, probe_id), transaction_id=probe_id,
+        replay_id=replay_id, probe_id=probe_id, probe="stall-drill",
+    ).result(timeout=30)  # fmt: skip
+
+
+def wait_for(found: dict, timeout_s: float, poll_s: float = 30, log=print, clock=None, sleep=None):
+    """Poll each side's `found()` until it is true or time runs out; the seconds each took to
+    arrive, None for a side that never did. `clock` and `sleep` are for tests."""
+    import time
+
+    clock, sleep = clock or time.monotonic, sleep or time.sleep
+    start, arrived = clock(), dict.fromkeys(found)
+    while True:
+        for side, check in found.items():
+            if arrived[side] is None and check():
+                arrived[side] = clock() - start
+                log(f"{side}: arrived after {arrived[side]:.0f} s")
+        if all(v is not None for v in arrived.values()) or clock() - start >= timeout_s:
+            return arrived
+        sleep(poll_s)

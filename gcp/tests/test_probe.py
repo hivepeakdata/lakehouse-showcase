@@ -109,3 +109,43 @@ def test_the_refusal_probe_is_valid_for_the_topics_schema_and_too_big_for_its_pr
     )
     assert rec["id"] == "p-2" and rec["amount"] == Decimal("100000000000000000.00")
     assert len(str(int(rec["amount"]))) == 18 > 18 - 2  # more integer digits than NUMBER(18,2)
+
+
+def test_the_stall_probe_is_valid_and_on_its_own_day():
+    """Both warehouses must store it: the contract's own schema reads it back with real values."""
+    from datetime import UTC, date, datetime
+    from decimal import Decimal
+
+    from expense_sim import avro as _avro
+    from expense_sim.config import load_spec
+
+    spec = load_spec()
+    (platform,) = spec.platforms
+    schema_json = _avro.avro_schema_json(spec, platform)
+    rec = fastavro.schemaless_reader(
+        io.BytesIO(probe.stall_bytes(schema_json, "p-3")),
+        fastavro.parse_schema(json.loads(schema_json)),
+    )
+    assert rec["id"] == "p-3" and rec["amount"] == Decimal("1.00")
+    assert rec["_landing_date"] == date(2000, 1, 3)
+    assert rec["authorized_at"] == datetime(2000, 1, 3, tzinfo=UTC)
+    # Not a day another probe uses.
+    assert probe.STALL_DAY not in (probe.PROBE_DAY, probe.REFUSAL_DAY)
+
+
+def test_wait_for_reports_each_side_and_gives_up():
+    now = [0.0]
+    seen = {"bigquery": iter([True]), "snowflake": iter([False, False, True])}
+    arrived = probe.wait_for(
+        {k: (lambda it=it: next(it)) for k, it in seen.items()},
+        timeout_s=1000, poll_s=30, log=lambda _: None,
+        clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s),
+    )  # fmt: skip
+    assert arrived == {"bigquery": 0.0, "snowflake": 60.0}
+
+    now[0] = 0.0
+    never = probe.wait_for(
+        {"snowflake": lambda: False}, timeout_s=90, poll_s=30, log=lambda _: None,
+        clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s),
+    )  # fmt: skip
+    assert never == {"snowflake": None}

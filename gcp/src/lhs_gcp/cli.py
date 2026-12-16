@@ -1,6 +1,6 @@
 """`gcp check` (D6, ADR 0052); `gcp refuse` (the schema at the door, slice 1);
 `gcp dead-letter` and `gcp pipe-refusal` (messages the schema accepts and a warehouse can't
-store, slice 2)."""
+store, slice 2); `gcp stall-drill` (the stall alert's message in flight, slice 3)."""
 
 from __future__ import annotations
 
@@ -199,4 +199,54 @@ def pipe_refusal(
         f"the refused file holds landing days: {held}; exactly {day}: {'yes' if exact else 'NO'}"
     )
     if not exact:
+        raise typer.Exit(1)
+
+
+@app.command("stall-drill")
+def stall_drill(
+    project: str = ProjectOption,
+    sf_connection: str = typer.Option(snowflake.CONNECTION, help="Snowflake connection"),
+    timeout: float = typer.Option(7200, help="Seconds to wait for both warehouses"),
+) -> None:
+    """Publish one valid message on landing day 2000-01-03 and wait until BigQuery and Snowflake
+    both hold it. Run it while the Cloud Storage subscription is stalled (drill_stall_gcs):
+    BigQuery gets it at once, Snowflake only once the grant is back. Passes only when both do."""
+    import uuid
+
+    _need_project(project)
+    from google.cloud import bigquery as bq_api
+    from google.cloud import pubsub_v1
+
+    spec = load_spec()
+    (platform,) = spec.platforms
+    probe_id, replay_id = str(uuid.uuid4()), str(uuid.uuid4())
+    sent = probe.publish_stall(
+        pubsub_v1.PublisherClient(), project, avro.avro_schema_json(spec, platform),
+        probe_id, replay_id,
+    )  # fmt: skip
+    typer.echo(f"published {sent} (probe {probe_id}, landing day 2000-01-03)")
+    bq = bigquery.client(project, bigquery.check_account(project))
+    table = bigquery.table_id(project)
+    sf = snowflake.connect(sf_connection)
+
+    def in_bigquery() -> bool:
+        job = bq.query(
+            f"SELECT COUNT(*) AS n FROM `{table}` WHERE id = @id",
+            job_config=bq_api.QueryJobConfig(
+                query_parameters=[bq_api.ScalarQueryParameter("id", "STRING", probe_id)]
+            ),
+        )
+        return next(iter(job.result())).n > 0
+
+    def in_snowflake() -> bool:
+        with sf.cursor() as cur:
+            cur.execute(f"SELECT COUNT(*) FROM {snowflake.TABLE} WHERE id = %s", (probe_id,))
+            return cur.fetchone()[0] > 0
+
+    arrived = probe.wait_for(
+        {"bigquery": in_bigquery, "snowflake": in_snowflake}, timeout, log=typer.echo
+    )
+    missing = [side for side, s in arrived.items() if s is None]
+    if missing:
+        typer.echo(f"NOT arrived within {timeout:.0f} s: {', '.join(missing)}")
         raise typer.Exit(1)
