@@ -20,6 +20,7 @@ import copy
 import io
 import json
 from dataclasses import dataclass
+from decimal import Decimal
 
 import fastavro
 
@@ -94,14 +95,54 @@ def dead_letter_record(probe_id: str) -> dict:
     }
 
 
+def _encode(schema: dict, values: dict) -> bytes:
+    record = {f["name"]: None for f in schema["fields"]}
+    record.update(values)
+    buf = io.BytesIO()
+    fastavro.schemaless_writer(buf, fastavro.parse_schema(schema), record)
+    return buf.getvalue()
+
+
 def dead_letter_bytes(schema_json: str, probe_id: str) -> bytes:
     """Valid Avro for the topic's own schema: Pub/Sub must accept it (that's the point)."""
-    schema = fastavro.parse_schema(json.loads(schema_json))
-    record = {f["name"]: None for f in json.loads(schema_json)["fields"]}
-    record.update(dead_letter_record(probe_id))
-    buf = io.BytesIO()
-    fastavro.schemaless_writer(buf, schema, record)
-    return buf.getvalue()
+    return _encode(json.loads(schema_json), dead_letter_record(probe_id))
+
+
+# A producer on decimal(38,2) where the contract says decimal(18,2). Avro's binary decimal is the
+# unscaled value's bytes and carries no precision, so the bytes are valid for the topic's schema
+# and Pub/Sub accepts them. BigQuery's NUMERIC (29 integer digits) stores 10^17; Snowflake's
+# NUMBER(18,2) (16) can't, so the pipe refuses the file: the opposite split from the timestamp.
+REFUSAL_DAY = PROBE_DAY + 1  # 2000-01-02
+TOO_BIG = Decimal("100000000000000000.00")  # 10^17, 18 integer digits
+
+
+def refusal_bytes(schema_json: str, probe_id: str) -> bytes:
+    wide = _retyped_decimal(json.loads(schema_json), "amount", precision=38)
+    values = {
+        "id": probe_id,
+        "amount": TOO_BIG,
+        "currency": "USD",
+        "_landing_date": REFUSAL_DAY,
+        "_event_seq": 0,
+    }
+    return _encode(wide, values)
+
+
+def _retyped_decimal(schema: dict, name: str, precision: int) -> dict:
+    out = copy.deepcopy(schema)
+    for f in out["fields"]:
+        if f["name"] == name:
+            f["type"] = [dict(t, precision=precision) if isinstance(t, dict) else t
+                         for t in f["type"]]  # fmt: skip
+    return out
+
+
+def publish_refusal(publisher, project: str, schema_json: str, probe_id: str, replay_id: str):
+    topic = f"projects/{project}/topics/{TOPIC}"
+    return publisher.publish(
+        topic, refusal_bytes(schema_json, probe_id), transaction_id=probe_id,
+        replay_id=replay_id, probe_id=probe_id, probe="decimal-38-in-18",
+    ).result(timeout=30)  # fmt: skip
 
 
 @dataclass

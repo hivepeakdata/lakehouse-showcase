@@ -1,5 +1,6 @@
-"""`gcp check` (D6, ADR 0052), `gcp refuse` (the schema at the door, slice 1) and
-`gcp dead-letter` (a message that passes the schema and can't be delivered, slice 2)."""
+"""`gcp check` (D6, ADR 0052); `gcp refuse` (the schema at the door, slice 1);
+`gcp dead-letter` and `gcp pipe-refusal` (messages the schema accepts and a warehouse can't
+store, slice 2)."""
 
 from __future__ import annotations
 
@@ -148,3 +149,49 @@ def dead_letter(
     typer.echo(f"dead-lettered after {r.waited_s:.0f} s:")
     for k in sorted(r.attributes):
         typer.echo(f"    {k} = {r.attributes[k]}")
+
+
+@app.command("pipe-refusal")
+def pipe_refusal(
+    project: str = ProjectOption,
+    sf_connection: str = typer.Option(snowflake.CONNECTION, help="Snowflake connection"),
+    timeout: float = typer.Option(900, help="Seconds to wait for the pipe's verdict"),
+) -> None:
+    """Publish a message the schema accepts and Snowflake's table can't hold (10^17 in
+    decimal(18,2)); pass only if the pipe refuses its file and gcp check would fail that day,
+    and only that day."""
+    import time
+    import uuid
+    from datetime import timedelta
+
+    _need_project(project)
+    from google.cloud import pubsub_v1
+
+    spec = load_spec()
+    (platform,) = spec.platforms
+    probe_id, replay_id = str(uuid.uuid4()), str(uuid.uuid4())
+    sent = probe.publish_refusal(
+        pubsub_v1.PublisherClient(), project, avro.avro_schema_json(spec, platform),
+        probe_id, replay_id,
+    )  # fmt: skip
+    day = date(1970, 1, 1) + timedelta(days=probe.REFUSAL_DAY)
+    typer.echo(f"published {sent} (probe {probe_id}, landing day {day}); waiting for the pipe")
+    sf = snowflake.connect(sf_connection)
+    start = time.monotonic()
+    mine: list[compare.FailedFile] = []
+    while not mine and time.monotonic() - start < timeout:
+        mine = compare.files_failing(
+            [f for f in snowflake.failed_files(sf) if f.days is not None], day
+        )
+        if not mine:
+            time.sleep(20)
+    if not mine:
+        typer.echo(f"NOT refused within {time.monotonic() - start:.0f} s")
+        raise typer.Exit(1)
+    for f in mine:
+        typer.echo(f"refused after {time.monotonic() - start:.0f} s: {f.name} ({f.status})")
+        typer.echo(f"    {f.error}")
+    others = compare.files_failing(mine, day + timedelta(days=1))
+    typer.echo(f"fails gcp check for {day}: yes; for any other day: {'yes' if others else 'no'}")
+    if others:
+        raise typer.Exit(1)

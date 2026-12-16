@@ -91,3 +91,21 @@ def test_the_dead_letter_probe_is_valid_for_the_topics_schema():
 def test_only_the_probe_is_matched():
     assert probe.is_probe({"probe_id": "a"}, "a")
     assert not probe.is_probe({"probe_id": "b"}, "a") and not probe.is_probe({}, "a")
+
+
+def test_the_refusal_probe_is_valid_for_the_topics_schema_and_too_big_for_its_precision():
+    """Avro's binary decimal carries no precision: the topic's own schema reads it back."""
+    from decimal import Decimal
+
+    from expense_sim import avro as _avro
+    from expense_sim.config import load_spec
+
+    spec = load_spec()
+    (platform,) = spec.platforms
+    schema_json = _avro.avro_schema_json(spec, platform)
+    data = probe.refusal_bytes(schema_json, "p-2")
+    rec = fastavro.schemaless_reader(
+        io.BytesIO(data), fastavro.parse_schema(json.loads(schema_json))
+    )
+    assert rec["id"] == "p-2" and rec["amount"] == Decimal("100000000000000000.00")
+    assert len(str(int(rec["amount"]))) == 18 > 18 - 2  # more integer digits than NUMBER(18,2)
