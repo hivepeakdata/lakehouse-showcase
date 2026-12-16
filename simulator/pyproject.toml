@@ -21,6 +21,11 @@ dependencies = [
 [project.scripts]
 sim = "expense_sim.cli:app"
 
+[project.optional-dependencies]
+gcp = [
+    "google-cloud-pubsub>=2.44.1",
+]
+
 [dependency-groups]
 dev = [
     "filelock>=4.2.10",

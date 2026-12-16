@@ -19,6 +19,10 @@ every data column (both sides of a rename, whichever the day has), the metadata 
   (awslabs/aws-glue-schema-registry, SerializationDataEncoder; checked in slice 4). AWS has no
   Python serializer, so `frame` writes the header itself; consumers in any language read it.
 
+**Plain Avro for Pub/Sub (phase 5, D4).** The same body without the header: a Pub/Sub topic
+with a schema and BINARY encoding takes the record itself, and checks it at publish. `AvroEncoder`
+without a version id writes that.
+
 Registration is not the producer's job: Terraform registers each schema version and the registry
 refuses an incompatible one (BACKWARD). The producer only looks up the id of the version whose
 definition is exactly its own (`resolve_version_id`), so it can't publish an unregistered schema.
@@ -134,9 +138,13 @@ def unframe(value: bytes) -> tuple[uuid.UUID, bytes]:
 
 
 class AvroEncoder:
-    """Encodes ordered landing rows as framed Avro values (fastavro, schemaless bodies)."""
+    """Encodes ordered landing rows as Avro values (fastavro, schemaless bodies).
 
-    def __init__(self, schema_json: str, version_id: uuid.UUID) -> None:
+    With a registry `version_id` each value is framed for the Glue Schema Registry (Kafka, ADR
+    0041); with None it is the plain Avro binary body (Pub/Sub's BINARY encoding, phase 5 D4).
+    """
+
+    def __init__(self, schema_json: str, version_id: uuid.UUID | None) -> None:
         import fastavro
 
         self._fastavro = fastavro
@@ -157,17 +165,23 @@ class AvroEncoder:
             buf.seek(0)
             buf.truncate()
             self._fastavro.schemaless_writer(buf, self.schema, record)
-            out.append(frame(buf.getvalue(), self.version_id))
+            body = buf.getvalue()
+            out.append(body if self.version_id is None else frame(body, self.version_id))
         return out
 
 
 def decode(schema_json: str, value: bytes) -> tuple[uuid.UUID, dict[str, Any]]:
     """One framed value back to (version id, record): for checks and tests."""
+    version_id, body = unframe(value)
+    return version_id, decode_plain(schema_json, body)
+
+
+def decode_plain(schema_json: str, body: bytes) -> dict[str, Any]:
+    """One plain Avro body (a Pub/Sub message's data) back to its record."""
     import fastavro
 
-    version_id, body = unframe(value)
     schema = fastavro.parse_schema(json.loads(schema_json))
-    return version_id, fastavro.schemaless_reader(io.BytesIO(body), schema, None)
+    return fastavro.schemaless_reader(io.BytesIO(body), schema, None)
 
 
 def resolve_version_id(schema_json: str, region: str) -> uuid.UUID:

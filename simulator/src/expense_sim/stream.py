@@ -24,11 +24,13 @@ at the start of their landing day, which is when the batch path sees them too.
 `_event_seq` is the row's position in the day's publish order (from 0), so with a shuffle a
 late event has a smaller `updated_at` than an event with a smaller `_event_seq`.
 
-The Kafka client sits behind `Sink`, so tests use a fake and need no broker.
+The Kafka client sits behind `Sink`, so tests use a fake and need no broker. Phase 5 adds a
+second sink, `PubSubSink` (D4): the same messages to a Pub/Sub topic, as plain Avro.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -46,6 +48,7 @@ from expense_sim.rng import RunRng
 TABLE = "transactions"
 DEFAULT_TOPIC = "lhs.transactions.v1"  # JSON (ADR 0030); Avro is v2 (expense_sim.avro, ADR 0041)
 TOPICS = {"json": DEFAULT_TOPIC, "avro": "lhs.transactions.v2"}
+PUBSUB_TOPIC = "lhs-transactions"  # phase 5 (D4), created by terraform/gcp
 DEFAULT_PARTITIONS = 6
 DEFAULT_SPEED = 1440.0  # a day in a minute
 DEFAULT_SHUFFLE_SHARE = 0.1
@@ -324,6 +327,103 @@ def _client_config(bootstrap: str, auth: str, region: str) -> dict[str, object]:
         "sasl.mechanisms": "OAUTHBEARER",
         "oauth_cb": oauth_cb,
     }
+
+
+# ---------------------------------------------------------------- the Pub/Sub side
+
+
+class PubSubSink:
+    """Publishes to a Pub/Sub topic with a schema (phase 5 D4): plain Avro, id as an attribute.
+
+    The topic, its schema and its encoding belong to Terraform (`terraform/gcp`), as the Glue
+    registry's versions do on Kafka (ADR 0041): `ensure_topic` never creates anything. It checks
+    that the topic exists, uses BINARY encoding, and that its schema's latest revision is this
+    producer's own definition, so a stale contract fails before the first publish rather than at
+    each message. Pub/Sub then validates every message at publish (INVALID_ARGUMENT if one doesn't
+    match).
+
+    Messages carry the transaction id as the `transaction_id` attribute (Kafka's key) and no
+    ordering key: the landing tables are raw, so order doesn't matter there (D4). Event time is in
+    the body (`updated_at`); Pub/Sub stamps its own `publish_time`.
+
+    Credentials are the caller's application-default credentials: no key (D2). `publisher` and
+    `schemas` are injected in tests; otherwise the google-cloud-pubsub clients (`uv sync --extra
+    gcp`) are imported here, so the simulator's default install doesn't need them.
+    """
+
+    def __init__(
+        self,
+        project: str,
+        schema_json: str,
+        publisher: object | None = None,
+        schemas: object | None = None,
+    ) -> None:
+        if publisher is None or schemas is None:
+            try:
+                from google.cloud import pubsub_v1
+            except ImportError as e:  # pragma: no cover - depends on the install
+                raise RuntimeError("--sink pubsub needs the gcp extra: uv sync --extra gcp") from e
+            publisher = publisher or pubsub_v1.PublisherClient()
+            schemas = schemas or pubsub_v1.SchemaServiceClient()
+        self.project = project
+        self._schema = json.loads(schema_json)
+        self._publisher = publisher
+        self._schemas = schemas
+        self._pending: list = []
+        self._failures: list[str] = []
+
+    @property
+    def failures(self) -> list[str]:
+        return self._failures
+
+    def _path(self, topic: str) -> str:
+        return f"projects/{self.project}/topics/{topic}"
+
+    def ensure_topic(self, topic: str, partitions: int) -> str:
+        """Check the topic Terraform made; `partitions` has no meaning on Pub/Sub."""
+        t = self._publisher.get_topic(request={"topic": self._path(topic)})
+        settings = t.schema_settings
+        if not settings.schema:
+            raise RuntimeError(f"topic {topic} has no schema: apply terraform/gcp")
+        if _enum_name(settings.encoding) != "BINARY":
+            raise RuntimeError(f"topic {topic} encodes {settings.encoding}, expected BINARY")
+        # GetSchema's default view is FULL: the definition is in the answer.
+        schema = self._schemas.get_schema(request={"name": settings.schema})
+        if json.loads(schema.definition) != self._schema:
+            raise RuntimeError(
+                f"{settings.schema} (revision {schema.revision_id}) is not this producer's "
+                "contract: regenerate the .avsc (sim avro-schema) and apply terraform/gcp"
+            )
+        return f"exists, schema {settings.schema.rsplit('/', 1)[-1]} @{schema.revision_id}"
+
+    def produce(self, topic: str, message: Message) -> None:
+        self._pending.append(
+            self._publisher.publish(
+                self._path(topic), message.value, transaction_id=message.key.decode()
+            )
+        )
+
+    def poll(self) -> None:
+        """The client publishes from its own threads; nothing to serve here."""
+
+    def flush(self, timeout_s: float) -> int:
+        """Wait for every publish; failures (INVALID_ARGUMENT included) go to `failures`."""
+        deadline = time.monotonic() + timeout_s
+        undelivered = 0
+        for future in self._pending:
+            try:
+                err = future.exception(timeout=max(0.0, deadline - time.monotonic()))
+            except TimeoutError:
+                undelivered += 1
+                continue
+            if err is not None:
+                self._failures.append(str(err))
+        self._pending = []
+        return undelivered
+
+
+def _enum_name(value: object) -> str:
+    return getattr(value, "name", str(value))
 
 
 # ---------------------------------------------------------------- the replay

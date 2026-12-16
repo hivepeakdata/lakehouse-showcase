@@ -124,7 +124,17 @@ def stream(
     value_format: str = typer.Option(
         "avro", "--format", help="avro (lhs.transactions.v2, ADR 0041) or json (v1, ADR 0030)"
     ),
-    topic: str = typer.Option(None, help="Default: lhs.transactions.v2 for avro, v1 for json"),
+    topic: str = typer.Option(
+        None,
+        help="Default: lhs.transactions.v2 for avro, v1 for json; lhs-transactions on Pub/Sub",
+    ),
+    sink_name: str = typer.Option(
+        "kafka", "--sink", help="kafka (phase 2, the default) or pubsub (phase 5, Avro only)"
+    ),
+    project: str = typer.Option(
+        os.environ.get("LHS_GCP_PROJECT", ""),
+        help="pubsub: the GCP project (default: $LHS_GCP_PROJECT)",
+    ),
     schema_version_id: str = typer.Option(
         None,
         help="avro: the registry's schema version id to frame with, instead of looking it up "
@@ -138,18 +148,35 @@ def stream(
     auth: str = typer.Option("iam", help="iam (MSK, OAUTHBEARER) or plaintext (local Kafka)"),
     region: str = typer.Option(os.environ.get("AWS_REGION", "us-west-2")),
     create_only: bool = typer.Option(
-        False, "--create-only", help="Create the topic if needed and exit without publishing"
+        False,
+        "--create-only",
+        help="Kafka: create the topic if needed; Pub/Sub: check it (Terraform owns it); then exit",
     ),
     spec: Path = SpecOption,
 ) -> None:
-    """Replay landing days of transactions to Kafka, in event-time order (ADRs 0030, 0041)."""
+    """Replay landing days of transactions to Kafka or Pub/Sub, in event-time order (ADRs 0030,
+    0041; phase 5 D4)."""
     if value_format not in streaming.TOPICS:
         typer.echo("error: --format must be avro or json", err=True)
         raise typer.Exit(2)
-    topic = topic or streaming.TOPICS[value_format]
-    if not bootstrap or bootstrap == "none":
-        typer.echo("error: no Kafka bootstrap (is a streaming window open?)", err=True)
+    if sink_name not in ("kafka", "pubsub"):
+        typer.echo("error: --sink must be kafka or pubsub", err=True)
         raise typer.Exit(2)
+    pubsub = sink_name == "pubsub"
+    if pubsub:
+        # The topic's schema is the Avro contract with BINARY encoding (D4): JSON can't pass it.
+        if value_format != "avro":
+            typer.echo("error: --sink pubsub publishes Avro only", err=True)
+            raise typer.Exit(2)
+        if not project:
+            typer.echo("error: --sink pubsub needs --project (or $LHS_GCP_PROJECT)", err=True)
+            raise typer.Exit(2)
+        topic = topic or streaming.PUBSUB_TOPIC
+    else:
+        topic = topic or streaming.TOPICS[value_format]
+        if not bootstrap or bootstrap == "none":
+            typer.echo("error: no Kafka bootstrap (is a streaming window open?)", err=True)
+            raise typer.Exit(2)
     if from_ is None and not create_only:
         typer.echo("error: --from is required unless --create-only", err=True)
         raise typer.Exit(2)
@@ -165,7 +192,13 @@ def stream(
     # anything else, so `create-topic` already fails on an unregistered or rejected schema
     # (Terraform reports success even when the registry refuses a version; slice 4).
     encoder: streaming.ValueEncoder = streaming.JsonEncoder()
-    if value_format == "avro":
+    sink: streaming.Sink
+    if pubsub:
+        # No registry framing: Pub/Sub checks the plain record against the topic's schema.
+        schema_json = avro.avro_schema_json(s, platform)
+        encoder = avro.AvroEncoder(schema_json, None)
+        sink = streaming.PubSubSink(project, schema_json)
+    elif value_format == "avro":
         schema_json = avro.avro_schema_json(s, platform)
         version_id = (
             uuid.UUID(schema_version_id)
@@ -174,7 +207,8 @@ def stream(
         )
         encoder = avro.AvroEncoder(schema_json, version_id)
         typer.echo(f"avro: {avro.REGISTRY}/{avro.SCHEMA_NAME} version {version_id}")
-    sink = streaming.KafkaSink(bootstrap, auth, region)
+    if not pubsub:
+        sink = streaming.KafkaSink(bootstrap, auth, region)
     state = sink.ensure_topic(topic, partitions)
     typer.echo(f"topic {topic}: {state}")
     if create_only:

@@ -334,3 +334,146 @@ def test_kafka_sink_creates_the_topic_with_unlimited_retention(monkeypatch):
     (topic,) = created
     assert (topic.topic, topic.num_partitions) == ("lhs.test.v1", 6)
     assert topic.config == {"retention.ms": "-1"}
+
+
+# ---------------------------------------------------------------- Pub/Sub (phase 5, D4)
+
+PROJECT = "lhs-test"
+SCHEMA_ID = f"projects/{PROJECT}/schemas/lhs.transactions.v2"
+
+
+class FakeFuture:
+    def __init__(self, error: Exception | None = None, done: bool = True) -> None:
+        self.error, self.done = error, done
+
+    def exception(self, timeout: float) -> Exception | None:
+        if not self.done:
+            raise TimeoutError
+        return self.error
+
+
+class FakePublisher:
+    """The two PublisherClient calls PubSubSink makes, with no network."""
+
+    def __init__(self, encoding: str = "BINARY", schema: str = SCHEMA_ID) -> None:
+        from types import SimpleNamespace
+
+        self.topic = SimpleNamespace(
+            schema_settings=SimpleNamespace(schema=schema, encoding=encoding)
+        )
+        self.published: list[tuple[str, bytes, dict[str, str]]] = []
+        self.futures: list[FakeFuture] = []
+
+    def get_topic(self, request: dict) -> object:
+        return self.topic
+
+    def publish(self, topic: str, data: bytes, **attrs: str) -> FakeFuture:
+        self.published.append((topic, data, attrs))
+        self.futures.append(FakeFuture())
+        return self.futures[-1]
+
+
+class FakeSchemas:
+    def __init__(self, definition: str) -> None:
+        self.definition = definition
+
+    def get_schema(self, request: dict) -> object:
+        from types import SimpleNamespace
+
+        assert request["name"] == SCHEMA_ID
+        return SimpleNamespace(definition=self.definition, revision_id="abc123")
+
+
+def pubsub_sink(
+    definition: str | None = None, **publisher_kw
+) -> tuple[st.PubSubSink, FakePublisher]:
+    from expense_sim import avro
+    from expense_sim.config import load_spec
+
+    spec = load_spec()
+    schema_json = avro.avro_schema_json(spec, PLATFORM)
+    publisher = FakePublisher(**publisher_kw)
+    sink = st.PubSubSink(PROJECT, schema_json, publisher, FakeSchemas(definition or schema_json))
+    return sink, publisher
+
+
+def test_pubsub_messages_are_the_kafka_bodies_without_the_registry_header(run: Run):
+    """Same records as v2 on Kafka, unframed; the transaction id travels as an attribute."""
+    from expense_sim import avro
+    from expense_sim.config import load_spec
+
+    schema_json = avro.avro_schema_json(load_spec(), PLATFORM)
+    sink, publisher = pubsub_sink()
+    st.stream_days(
+        sink,
+        str(run.landing),
+        PLATFORM,
+        [DAY],
+        topic=st.PUBSUB_TOPIC,
+        speed=0,
+        encoder=avro.AvroEncoder(schema_json, None),
+    )
+    kafka, _ = replay(run, [DAY], encoder=avro.AvroEncoder(schema_json, uuid.UUID(int=7)))
+    assert [data for _, data, _ in publisher.published] == [
+        avro.unframe(m.value)[1] for m in kafka.messages
+    ]
+    assert {t for t, _, _ in publisher.published} == {f"projects/{PROJECT}/topics/lhs-transactions"}
+    for _, data, attrs in publisher.published[:50]:
+        record = avro.decode_plain(schema_json, data)
+        assert attrs == {"transaction_id": record["id"]}
+        assert record["_landing_date"] == DAY
+
+
+def test_pubsub_sink_checks_the_topic_terraform_made():
+    sink, _ = pubsub_sink()
+    assert sink.ensure_topic(st.PUBSUB_TOPIC, 6).startswith("exists, schema lhs.transactions.v2")
+    with pytest.raises(RuntimeError, match="not this producer's contract"):
+        pubsub_sink(definition='{"type": "record", "name": "Old", "fields": []}')[0].ensure_topic(
+            st.PUBSUB_TOPIC, 6
+        )
+    with pytest.raises(RuntimeError, match="expected BINARY"):
+        pubsub_sink(encoding="JSON")[0].ensure_topic(st.PUBSUB_TOPIC, 6)
+    with pytest.raises(RuntimeError, match="has no schema"):
+        pubsub_sink(schema="")[0].ensure_topic(st.PUBSUB_TOPIC, 6)
+
+
+def test_pubsub_flush_reports_refused_and_unfinished_publishes():
+    sink, publisher = pubsub_sink()
+    message = st.Message(b"t1", b"body", 0, 0)
+    for _ in range(3):
+        sink.produce(st.PUBSUB_TOPIC, message)
+    publisher.futures[0].error = ValueError("400 INVALID_ARGUMENT: does not match the schema")
+    publisher.futures[1].done = False
+    assert sink.flush(0.1) == 1
+    assert sink.failures == ["400 INVALID_ARGUMENT: does not match the schema"]
+
+
+def test_cli_pubsub_replays_a_day_as_plain_avro(monkeypatch, run: Run):
+    made: list[st.PubSubSink] = []
+    real = st.PubSubSink
+
+    def fake(project: str, schema_json: str) -> st.PubSubSink:
+        publisher = FakePublisher()
+        made.append(real(project, schema_json, publisher, FakeSchemas(schema_json)))
+        made[-1].fake = publisher  # type: ignore[attr-defined]
+        return made[-1]
+
+    monkeypatch.setattr(st, "PubSubSink", fake)
+    monkeypatch.setattr(st, "KafkaSink", lambda *_a: pytest.fail("no Kafka on --sink pubsub"))
+    args = ["stream", "--sink", "pubsub", "--project", PROJECT, "--from", str(DAY)]
+    result = CliRunner().invoke(cli.app, [*args, "--landing", str(run.landing), "--speed", "0"])
+    assert result.exit_code == 0, result.output
+    published = made[0].fake.published  # type: ignore[attr-defined]
+    assert len(published) == landing_day(run, DAY).height
+    assert "lhs-transactions: exists" in result.output
+
+
+def test_cli_pubsub_refuses_json_and_a_missing_project(monkeypatch):
+    monkeypatch.delenv("LHS_GCP_PROJECT", raising=False)
+    base = ["stream", "--sink", "pubsub", "--create-only"]
+    assert (
+        CliRunner().invoke(cli.app, [*base, "--project", PROJECT, "--format", "json"]).exit_code
+        == 2
+    )
+    assert CliRunner().invoke(cli.app, [*base, "--project", ""]).exit_code == 2
+    assert CliRunner().invoke(cli.app, ["stream", "--sink", "sqs", "--create-only"]).exit_code == 2
