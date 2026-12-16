@@ -244,7 +244,10 @@ def stall_drill(
             return cur.fetchone()[0] > 0
 
     arrived = probe.wait_for(
-        {"bigquery": in_bigquery, "snowflake": in_snowflake}, timeout, log=typer.echo
+        {"bigquery": in_bigquery, "snowflake": in_snowflake},
+        timeout,
+        every={"snowflake": probe.SNOWFLAKE_EVERY},
+        log=typer.echo,
     )
     missing = [side for side, s in arrived.items() if s is None]
     if missing:

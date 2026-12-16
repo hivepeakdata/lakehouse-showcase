@@ -200,6 +200,45 @@ Snowpipe skipped the whole file (`ON_ERROR = SKIP_FILE`) and will never try it a
 The file must still be in the bucket (30 days) and inside `COPY_HISTORY`'s 14 days for the check
 to see the recovery.
 
+## 11. Alerts (phase 5 slice 3, ADR 0054)
+
+Two Cloud Monitoring policies email `alert_email` (default: `owner_member`'s address), once when
+an incident opens and once when it closes. Email channels need no verification.
+
+**"lhs: Pub/Sub subscription stalled"**: a message has waited more than 10 minutes on
+`lhs-transactions-bq`, `lhs-transactions-gcs` or `lhs-gcs-notify-snowflake`. Nothing is lost
+for 7 days.
+
+1. Console, Pub/Sub > Subscriptions, the one named in the email: its state says why ("Bucket
+   permission denied", "Table not found"; `gcloud pubsub subscriptions describe <name>
+   --format='value(state)'` shows `RESOURCE_ERROR`).
+2. A lost grant or a deleted bucket or table: `terraform plan` in `terraform/gcp` shows what
+   drifted; apply (with the OK). Delivery resumes by itself, the backlog first.
+3. `lhs-gcs-notify-snowflake`: Snowflake isn't pulling. `SELECT SYSTEM$PIPE_STATUS(...)` in
+   `snowflake/` (or `gcp check`'s header); a paused pipe, a broken integration, or the trial
+   over (about 2027-01-08).
+4. Once cleared, run `gcp check` for any replayed day whose messages were held.
+
+**"lhs: message dead-lettered"**: a subscription gave up on a message after 5 attempts.
+
+1. Read it without acknowledging it:
+   `gcloud pubsub subscriptions pull lhs-transactions-dead --limit 10 --format=json`. The
+   attribute `CloudPubSubDeadLetterSourceDeliveryErrorMessage` is the warehouse's reason; a
+   `probe` attribute marks a test (`gcp dead-letter`).
+2. It is a producer or contract bug: the schema accepted the bytes. Fix the producer; the
+   message itself is evidence, not something to re-publish. Acknowledge it when recorded.
+
+**The drills** (proving the alerts, slice 3):
+
+- Dead letter: `uv run gcp dead-letter` in `gcp/` (publishes on 2000-01-01); the email follows
+  in 5-10 minutes, and the close about 10 minutes after that.
+- Stall (two applies, each with the OK): set `drill_stall_gcs = true` (or `-var`), plan (1 to
+  destroy: Pub/Sub's Object Creator on the bucket), apply, wait two minutes for IAM, then
+  `uv run gcp stall-drill` in `gcp/` (one message on 2000-01-03; BigQuery gets it at once).
+  The email comes 15-20 minutes later. Then `drill_stall_gcs = false`, plan (1 to add), apply:
+  the file is written, Snowflake loads it, `gcp stall-drill` passes, and the incident closes.
+  Finally `gcp check --from 2026-11-05` must still pass.
+
 ## Taking it down
 
 `terraform destroy` in `terraform/gcp` removes everything in the project (dataset and table

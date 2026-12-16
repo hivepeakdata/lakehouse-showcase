@@ -196,6 +196,12 @@ def dead_letter(
 # BigQuery has it at once, Snowflake only after the grant is back.
 STALL_DAY = PROBE_DAY + 2  # 2000-01-03
 STALL_AT = 946_857_600 * 1_000_000  # 2000-01-03T00:00:00Z in microseconds, as the contract says
+# Snowflake is checked every 5 minutes, not every 30 s: each check runs on LHS_WH, whose 60 s
+# auto-suspend a 30 s poll never reaches, so the first drill (2026-12-16) kept the warehouse up for
+# its whole 28 minutes, about 0.47 credits, more than everything else in phase 5's Snowflake side
+# but setup. Five minutes apart, each check bills its one-minute minimum and the warehouse sleeps
+# in between: about a sixth of that.
+SNOWFLAKE_EVERY = 300
 
 
 def stall_record(probe_id: str) -> dict:
@@ -223,16 +229,28 @@ def publish_stall(publisher, project: str, schema_json: str, probe_id: str, repl
     ).result(timeout=30)  # fmt: skip
 
 
-def wait_for(found: dict, timeout_s: float, poll_s: float = 30, log=print, clock=None, sleep=None):
+def wait_for(
+    found: dict, timeout_s: float, poll_s: float = 30, every: dict | None = None, log=print,
+    clock=None, sleep=None,
+):  # fmt: skip
     """Poll each side's `found()` until it is true or time runs out; the seconds each took to
-    arrive, None for a side that never did. `clock` and `sleep` are for tests."""
+    arrive, None for a side that never did. `every` spaces one side's checks further apart than
+    `poll_s` (Snowflake: each check resumes the warehouse, see SNOWFLAKE_EVERY). `clock` and
+    `sleep` are for tests."""
     import time
 
     clock, sleep = clock or time.monotonic, sleep or time.sleep
+    every = every or {}
     start, arrived = clock(), dict.fromkeys(found)
+    last: dict = {}
     while True:
         for side, check in found.items():
-            if arrived[side] is None and check():
+            due = side not in last or clock() - last[side] >= every.get(side, 0)
+            if arrived[side] is None and due:
+                last[side] = clock()
+            else:
+                continue
+            if check():
                 arrived[side] = clock() - start
                 log(f"{side}: arrived after {arrived[side]:.0f} s")
         if all(v is not None for v in arrived.values()) or clock() - start >= timeout_s:

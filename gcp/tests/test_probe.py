@@ -149,3 +149,21 @@ def test_wait_for_reports_each_side_and_gives_up():
         clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s),
     )  # fmt: skip
     assert never == {"snowflake": None}
+
+
+def test_wait_for_spaces_a_sides_checks():
+    """Snowflake checked every 300 s while BigQuery is checked every 30 s: each Snowflake check
+    resumes a warehouse whose auto-suspend is 60 s."""
+    now, calls = [0.0], []
+
+    def sf():
+        calls.append(now[0])
+        return now[0] >= 600
+
+    arrived = probe.wait_for(
+        {"bigquery": lambda: False, "snowflake": sf}, timeout_s=650, poll_s=30,
+        every={"snowflake": 300}, log=lambda _: None,
+        clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s),
+    )  # fmt: skip
+    assert calls == [0.0, 300.0, 600.0]
+    assert arrived == {"bigquery": None, "snowflake": 600.0}
