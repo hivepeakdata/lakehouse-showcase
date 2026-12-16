@@ -73,8 +73,10 @@ Identity account may list nothing until after step 3 or 4: check again before st
   under it in step 3, and set `enforce_key_policy = true`. Setting the policy needs the
   Organization Policy Administrator role (`roles/orgpolicy.policyAdmin`) **on the organization**.
   A project Owner can't set org policies. If `gcloud organizations get-iam-policy <org id>`
-  doesn't show you with that role, grant it to yourself as the organization's admin, in the
-  console under IAM & Admin, with the organization selected.
+  doesn't show you with that role, grant it to yourself as the organization's admin. A
+  project's IAM page doesn't offer this role (it is granted only on an organization), so use
+  `gcloud organizations add-iam-policy-binding <org id> --member=user:<email>
+  --role=roles/orgpolicy.policyAdmin`.
 - **Nothing is listed** (a personal Google account): the project will have no organization, and
   nobody can set an org policy on it (phase 5 design, "As built: slice 1", D2). Set
   `enforce_key_policy = false`, and know that the guard against keys is then only that no
@@ -96,6 +98,13 @@ Console, **Billing**, then **Link a billing account** for the new project. Creat
 account here if you have none: payment details are entered in Google's pages, by you. Record the
 billing account id (`XXXXXX-XXXXXX-XXXXXX`, under Billing > Account management) as
 `billing_account_id`.
+
+A new billing account can stay closed until Google's first prepayment goes through (the Billing
+page's banner says so). Check before step 7; this must print `True`:
+
+```bash
+gcloud billing projects describe <project_id> --format='value(billingEnabled)'
+```
 
 The account that created the billing account is its Billing Account Administrator, which is
 what Terraform needs to create the $10 budget (D8). If step 8's apply fails on the budget with

@@ -571,11 +571,26 @@ Google's `cloud.google.com/.../docs` pages now redirect to `docs.cloud.google.co
   mapping. The simulator gains 5 Pub/Sub tests. CI adds `gcp` to the Python matrix and
   `terraform/gcp` to `validate`.
 
+### The apply (2026-12-16)
+
+- Project `lakehouse-showcase`, under the owner's Cloud Identity organization (D2 above). Two
+  things the runbook now knows about, found by checking before the apply: the new billing account
+  stayed closed until Google's trial prepayment went through, and the owner had only
+  Organization Administrator, which grants roles but can't set org policies, so they granted
+  themselves `roles/orgpolicy.policyAdmin` on the organization (it isn't offered on a project's
+  IAM page).
+- `terraform apply`: 24 added, 0 changed, 0 destroyed. The next `plan` was empty, so **Pub/Sub
+  took the generated `.avsc` as it is** (D4 above): the schema's stored definition equals
+  `contracts/kafka/lhs.transactions.v2.avsc` as JSON (revision `ee3b21ef`), and the topic uses
+  it with BINARY encoding.
+- The guard is on: `gcloud org-policies describe iam.disableServiceAccountKeyCreation --project
+  lakehouse-showcase` shows `enforce: true`, set on the project and effective. `lhs-check` has
+  no user-managed keys.
+- The BigQuery subscription is `ACTIVE`, writing state `ACTIVE`.
+
 ### Still to do for "done when" (needs the owner)
 
-1. Runbook steps 1-7 (D2 decided: an organization, through Cloud Identity Free).
-2. `terraform plan`, then the apply with the owner's OK. An empty plan after it also settles
-   whether Pub/Sub took the `.avsc` as is (D4 above).
+- Done: runbook steps, plan and apply (above).
 3. `sim stream --sink pubsub --project <id> --create-only`, then one day:
    `--from 2026-11-04 --landing s3://lhs-<acct>-landing --speed 0`.
 4. `gcp check --from 2026-11-04 --landing s3://lhs-<acct>-landing` (AWS read-only credentials
