@@ -43,15 +43,12 @@ CREATE DATABASE IF NOT EXISTS LHS_GCP
   COMMENT = 'lakehouse-showcase phase 5: transactions loaded from Pub/Sub by Snowpipe, raw (D5)';
 CREATE SCHEMA IF NOT EXISTS LHS_GCP.RAW;
 
--- Avro's logical types as Snowflake types: decimal to NUMBER, timestamp-micros to TIMESTAMP,
--- date to DATE. Without it decimals arrive as bytes and timestamps as longs.
+-- Snowflake reads an Avro record into one VARIANT. It applies the decimal logical type, but
+-- gives timestamp-micros and date as their plain long and int (USE_LOGICAL_TYPE is Parquet's
+-- option only), so the pipe's SELECT converts those two. Reading the file stays conversion-free,
+-- which lets gcp check read the days of a file the pipe refused.
 CREATE FILE FORMAT IF NOT EXISTS LHS_GCP.RAW.AVRO
-  TYPE = AVRO USE_LOGICAL_TYPE = TRUE;
-
--- The same files with no conversion, for gcp check to read a file the pipe refused: a value
--- that can't convert (the point of the refusal) can't stop the check from reading its day.
-CREATE FILE FORMAT IF NOT EXISTS LHS_GCP.RAW.AVRO_RAW
-  TYPE = AVRO USE_LOGICAL_TYPE = FALSE;
+  TYPE = AVRO;
 
 CREATE STAGE IF NOT EXISTS LHS_GCP.RAW.PUBSUB_AVRO
   URL = 'gcs://${bucket}/${prefix}'
@@ -89,7 +86,7 @@ ${insert_columns},
     SELECT
 ${select},
       $$1:message_id::VARCHAR,
-      $$1:publish_time::TIMESTAMP_NTZ(6),
+      TO_TIMESTAMP_NTZ($$1:publish_time::NUMBER, 6),
       $$1:attributes::OBJECT,
       $$1:subscription_name::VARCHAR,
       METADATA$$FILENAME,
@@ -111,5 +108,5 @@ GRANT USAGE ON SCHEMA LHS_GCP.RAW TO ROLE LHS_GCP_CHECK;
 GRANT SELECT ON TABLE LHS_GCP.RAW.TRANSACTIONS TO ROLE LHS_GCP_CHECK;
 GRANT MONITOR ON PIPE LHS_GCP.RAW.TRANSACTIONS_PIPE TO ROLE LHS_GCP_CHECK;
 GRANT USAGE ON STAGE LHS_GCP.RAW.PUBSUB_AVRO TO ROLE LHS_GCP_CHECK;
-GRANT USAGE ON FILE FORMAT LHS_GCP.RAW.AVRO_RAW TO ROLE LHS_GCP_CHECK;
+GRANT USAGE ON FILE FORMAT LHS_GCP.RAW.AVRO TO ROLE LHS_GCP_CHECK;
 GRANT ROLE LHS_GCP_CHECK TO ROLE ACCOUNTADMIN;

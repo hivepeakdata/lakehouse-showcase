@@ -22,7 +22,7 @@ ROLE, WAREHOUSE = "LHS_GCP_CHECK", "LHS_WH"
 TABLE = "LHS_GCP.RAW.TRANSACTIONS"
 PIPE = "LHS_GCP.RAW.TRANSACTIONS_PIPE"
 STAGE = "@LHS_GCP.RAW.PUBSUB_AVRO"
-RAW_FORMAT = "LHS_GCP.RAW.AVRO_RAW"
+RAW_FORMAT = "LHS_GCP.RAW.AVRO"  # no conversion on read (30_gcp.sql)
 HISTORY_DAYS = 14  # COPY_HISTORY in INFORMATION_SCHEMA keeps 14 days
 # What Snowpipe adds beside the contract and Pub/Sub's message_id (30_gcp.sql); not compared.
 NOT_COMPARED = (
@@ -38,7 +38,14 @@ NOT_COMPARED = (
 def connect(connection: str = CONNECTION):
     import snowflake.connector
 
-    con = snowflake.connector.connect(connection_name=connection, role=ROLE, warehouse=WAREHOUSE)
+    # arrow_number_to_decimal: NUMBER(18,2) arrives as an exact decimal; the connector's default
+    # is a float, which would compare money approximately (found on the first real run).
+    con = snowflake.connector.connect(
+        connection_name=connection,
+        role=ROLE,
+        warehouse=WAREHOUSE,
+        arrow_number_to_decimal=True,
+    )
     with con.cursor() as cur:
         cur.execute("USE SECONDARY ROLES NONE")
     return con
@@ -70,8 +77,8 @@ def _query(con, sql: str, params: tuple = ()) -> list[tuple]:
 
 
 def file_days(con, name: str) -> frozenset[date] | None:
-    """The landing days a stage file's rows hold, read with no logical-type conversion (a value
-    the table refused must not stop us reading the file); None if it can't be read."""
+    """The landing days a stage file's rows hold. Only `_landing_date` (days since the epoch) is
+    read, so a value the table refused can't stop us reading the file; None if it can't be read."""
     relative = name.split("/")[-1]  # files sit flat under the stage's prefix
     sql = (
         "SELECT DISTINCT DATEADD(day, $1:\"_landing_date\"::INT, '1970-01-01'::DATE) "

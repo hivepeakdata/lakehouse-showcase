@@ -49,6 +49,27 @@ def snowflake_type(avro_type: Any) -> str:
     return SNOWFLAKE_TYPES[key]
 
 
+def logical_type(avro_type: Any) -> str | None:
+    if isinstance(avro_type, list):
+        (inner,) = [t for t in avro_type if t != "null"]
+        return logical_type(inner)
+    return avro_type.get("logicalType") if isinstance(avro_type, dict) else None
+
+
+def select_expr(name: str, avro_type: Any) -> str:
+    """How the pipe reads one field from the file's VARIANT. Snowflake applies Avro's decimal
+    logical type itself, but gives timestamp-micros and date as the plain long and int they are
+    (checked 2026-12-16, "As built: slice 2"), so those two are converted here. Field names are
+    case-sensitive in a VARIANT path: quoted, as the contract has them."""
+    path = f'$1:"{name}"'
+    logical = logical_type(avro_type)
+    if logical == "timestamp-micros":
+        return f"TO_TIMESTAMP_NTZ({path}::NUMBER, 6)"
+    if logical == "date":
+        return f"DATEADD(day, {path}::INT, '1970-01-01'::DATE)"
+    return f"{path}::{snowflake_type(avro_type)}"
+
+
 def bucket(project: str) -> str:
     return f"{project}-{config.GCS_BUCKET_SUFFIX}"  # terraform/gcp/storage.tf
 
@@ -70,9 +91,8 @@ def values(project: str, path: Path = config.CONTRACT_AVSC) -> dict:
         "notify_subscription": notify_subscription(project),
         "columns": ",\n".join(columns),
         "insert_columns": ",\n".join(f"    {name}" for name, _, _ in fields),
-        # Avro field names are case-sensitive in a VARIANT path: quoted, as the contract has them.
         # (A substituted value isn't parsed again, so its $ is written once.)
-        "select": ",\n".join(f'      $1:"{name}"::{sf_type}' for name, sf_type, _ in fields),
+        "select": ",\n".join(f"      {select_expr(name, f['type'])}" for name, _, f in fields),
     }
 
 

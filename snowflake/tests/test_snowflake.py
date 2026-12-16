@@ -203,6 +203,9 @@ def test_gcp_steps_render_with_no_placeholder_left():
     pipe = next(s for s in objects if s.startswith("CREATE PIPE"))
     assert "AUTO_INGEST = TRUE" in pipe and "ON_ERROR = SKIP_FILE" in pipe
     assert '$1:"amount"::NUMBER(18,2)' in pipe and "METADATA$FILENAME" in pipe
+    assert 'TO_TIMESTAMP_NTZ($1:"authorized_at"::NUMBER, 6)' in pipe
+    assert "DATEADD(day, $1:\"_landing_date\"::INT, '1970-01-01'::DATE)" in pipe
+    assert "TO_TIMESTAMP_NTZ($1:publish_time::NUMBER, 6)" in pipe
     # Never OR REPLACE: a replaced pipe forgets its load history and loads every file again.
     assert not any("OR REPLACE" in s for s in trust + objects)
 
