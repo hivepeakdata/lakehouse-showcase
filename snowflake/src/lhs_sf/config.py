@@ -21,6 +21,16 @@ WAREHOUSE = "LHS_WH"
 ANALYST_ROLE = "LHS_ANALYST"
 SYNC_INTERVAL_SECONDS = 300
 
+# Phase 5 slice 2 (sql/30_gcp.sql, ADR 0050): Snowpipe from the Cloud Storage subscription's files.
+# The names match terraform/gcp/storage.tf; the project is the owner's ($LHS_GCP_PROJECT).
+CONTRACT_AVSC = REPO / "contracts" / "kafka" / "lhs.transactions.v2.avsc"
+GCP_PROJECT = os.environ.get("LHS_GCP_PROJECT", "")
+GCS_BUCKET_SUFFIX = "lhs-landing"
+GCS_PREFIX = "transactions/"
+GCS_NOTIFY_SUBSCRIPTION = "lhs-gcs-notify-snowflake"
+GCP_DATABASE = "LHS_GCP"
+GCP_CHECK_ROLE = "LHS_GCP_CHECK"
+
 # Credentials: connections in ~/.snowflake/connections.toml, outside the repo, each a key pair
 # whose private key stays under ~/.snowflake/. `lhs` is the owner's user (ACCOUNTADMIN, set-up and
 # proofs); `lhs_cortex` is the LHS_CORTEX service user (LHS_ANALYST, the harness).

@@ -183,3 +183,81 @@ def test_snowflake_sql_shape():
     sql = fp.snowflake_sql([("a", "text"), ("b", "double")], 'LHS."lhs_gold"."t"')
     assert sql.startswith("SELECT COUNT(*), COALESCE(SUM(TO_NUMBER(SUBSTR(MD5(CONCAT_WS(CHR(31)")
     assert "BITSHIFTRIGHT" in sql and sql.endswith('FROM LHS."lhs_gold"."t"')
+
+
+# --- phase 5 slice 2: Snowpipe from GCS (30_gcp.sql) ---------------------------------------------
+
+
+def test_gcp_steps_render_with_no_placeholder_left():
+    from lhs_sf import gcp
+
+    vals = gcp.values("proj")
+    trust = gcp.render_step("trust", vals)
+    objects = gcp.render_step("objects", vals)
+    for stmts in (trust, objects):
+        assert stmts and not any("${" in s or "$$" in s for s in stmts)
+    joined = "\n".join(trust)
+    assert "gcs://proj-lhs-landing/transactions/" in joined
+    assert "projects/proj/subscriptions/lhs-gcs-notify-snowflake" in joined
+    assert not any("PIPE" in s for s in trust)  # the pipe waits for the grants (S1)
+    pipe = next(s for s in objects if s.startswith("CREATE PIPE"))
+    assert "AUTO_INGEST = TRUE" in pipe and "ON_ERROR = SKIP_FILE" in pipe
+    assert '$1:"amount"::NUMBER(18,2)' in pipe and "METADATA$FILENAME" in pipe
+    # Never OR REPLACE: a replaced pipe forgets its load history and loads every file again.
+    assert not any("OR REPLACE" in s for s in trust + objects)
+
+
+def test_gcp_table_has_every_contract_column_in_order():
+    from lhs_sf import gcp
+
+    fields = [f["name"] for f in gcp.contract_fields()]
+    table = next(
+        s for s in gcp.render_step("objects", gcp.values("p")) if s.startswith("CREATE TABLE")
+    )
+    positions = [table.index(f"\n  {name} ") for name in fields]
+    assert positions == sorted(positions)
+    assert "authorized_at TIMESTAMP_NTZ(6)" in table and "transaction_date DATE" in table
+    for meta in ("message_id", "publish_time", "attributes", "_file", "_loaded_at"):
+        assert f"\n  {meta} " in table
+
+
+def test_gcp_check_role_reads_only():
+    from lhs_sf import gcp
+
+    grants = [s for s in gcp.render_step("objects", gcp.values("p")) if s.startswith("GRANT")]
+    to_check = [g for g in grants if g.endswith("TO ROLE LHS_GCP_CHECK")]
+    assert to_check and all(g.split()[1] in ("USAGE", "SELECT", "MONITOR") for g in to_check), (
+        to_check
+    )
+
+
+@pytest.mark.parametrize(
+    ("avro", "want"),
+    [
+        (["null", "string"], "VARCHAR"),
+        (["null", {"type": "bytes", "logicalType": "decimal", "precision": 18, "scale": 2}],
+         "NUMBER(18,2)"),
+        (["null", {"type": "long", "logicalType": "timestamp-micros"}], "TIMESTAMP_NTZ(6)"),
+        (["null", {"type": "int", "logicalType": "date"}], "DATE"),
+        (["null", "long"], "BIGINT"),
+    ],
+)  # fmt: skip
+def test_gcp_snowflake_types(avro, want):
+    from lhs_sf import gcp
+
+    assert gcp.snowflake_type(avro) == want
+
+
+def test_gcp_unmapped_avro_type_fails():
+    from lhs_sf import gcp
+
+    with pytest.raises(ValueError):
+        gcp.snowflake_type(["null", "double"])
+
+
+def test_gcp_tfvars():
+    from lhs_sf import gcp
+
+    out = gcp.tfvars({"storage_service_account": "a@x.iam.gserviceaccount.com",
+                      "notification_service_account": "b@y.iam.gserviceaccount.com"})  # fmt: skip
+    assert 'storage_service_account      = "a@x.iam.gserviceaccount.com"' in out

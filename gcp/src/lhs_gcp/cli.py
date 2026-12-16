@@ -1,4 +1,5 @@
-"""`gcp check` (D6) and `gcp refuse` (the schema at the door), phase 5 slice 1."""
+"""`gcp check` (D6, ADR 0052), `gcp refuse` (the schema at the door, slice 1) and
+`gcp dead-letter` (a message that passes the schema and can't be delivered, slice 2)."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ from expense_sim import avro
 from expense_sim import stream as streaming
 from expense_sim.config import load_spec
 
-from lhs_gcp import bigquery, compare, probe
+from lhs_gcp import bigquery, compare, probe, snowflake
 
 app = typer.Typer(no_args_is_help=True, help="Phase 5: checks on the GCP ingestion path.")
 
@@ -25,6 +26,22 @@ def _need_project(project: str) -> None:
         raise typer.Exit(2)
 
 
+SIDES = ("bigquery", "snowflake")
+
+
+def _report(result: compare.DayCompare, side: str) -> None:
+    typer.echo(result.summary(side))
+    if result.duplicate_ids:
+        typer.echo(f"    duplicate message ids (sample): {', '.join(result.duplicate_ids)}")
+    if result.missing_ids:
+        typer.echo(f"    missing transaction ids (sample): {', '.join(result.missing_ids)}")
+    if result.extra_ids:
+        typer.echo(f"    extra transaction ids (sample): {', '.join(result.extra_ids)}")
+    for f in result.failed_files:
+        days = "unreadable" if f.days is None else ", ".join(sorted(map(str, f.days)))
+        typer.echo(f"    refused file {f.name} ({f.status}; days: {days}): {f.error[:300]}")
+
+
 @app.command()
 def check(
     from_: date = typer.Option(..., "--from", help="First replayed landing day"),
@@ -36,28 +53,51 @@ def check(
     impersonate: str = typer.Option(
         None, help="Service account to read BigQuery as (default: lhs-check; 'none': yourself)"
     ),
+    side: list[str] = typer.Option(
+        list(SIDES), help="Warehouses to check (default: both; a day passes only with both)"
+    ),
+    sf_connection: str = typer.Option(
+        snowflake.CONNECTION, help="Snowflake connection in ~/.snowflake/connections.toml"
+    ),
 ) -> None:
-    """Landing == BigQuery, row for row, per replayed day; duplicate deliveries reported."""
+    """Landing == BigQuery == Snowflake, row for row, per replayed day; duplicates reported."""
     _need_project(project)
+    unknown = set(side) - set(SIDES)
+    if unknown:
+        typer.echo(f"error: unknown --side {sorted(unknown)}; choose from {SIDES}", err=True)
+        raise typer.Exit(2)
     spec = load_spec()
     (platform,) = spec.platforms
     columns = compare.data_columns()
-    who = None if impersonate == "none" else impersonate or bigquery.check_account(project)
-    bq = bigquery.client(project, who)
-    table = bigquery.table_id(project)
-    typer.echo(f"gcp check: {table} as {who or 'application-default credentials'}")
+    readers = {}
+    failed_files: list[compare.FailedFile] = []
+    if "bigquery" in side:
+        who = None if impersonate == "none" else impersonate or bigquery.check_account(project)
+        bq = bigquery.client(project, who)
+        table = bigquery.table_id(project)
+        typer.echo(f"gcp check: {table} as {who or 'application-default credentials'}")
+        readers["bigquery"] = lambda d: bigquery.read_day(bq, table, d)
+    if "snowflake" in side:
+        sf = snowflake.connect(sf_connection)
+        status = snowflake.pipe_status(sf)
+        failed_files = snowflake.failed_files(sf)
+        typer.echo(
+            f"gcp check: {snowflake.TABLE} as {snowflake.ROLE} ({sf_connection}); pipe "
+            f"{status.get('executionState')}, {status.get('pendingFileCount', 0)} file(s) "
+            f"pending, {len(failed_files)} refused in {snowflake.HISTORY_DAYS} days"
+        )
+        if status.get("executionState") != "RUNNING":
+            typer.echo(f"    pipe is not running: {status}")
+        readers["snowflake"] = lambda d: snowflake.read_day(sf, d)
     failed = False
     for day in streaming.days_between(from_, to or from_):
         landing_rows = streaming.read_landing_day(landing, platform, day)
-        result = compare.compare_day(day, landing_rows, bigquery.read_day(bq, table, day), columns)
-        typer.echo(result.summary("bigquery"))
-        if result.duplicate_ids:
-            typer.echo(f"    duplicate message ids (sample): {', '.join(result.duplicate_ids)}")
-        if result.missing_ids:
-            typer.echo(f"    missing transaction ids (sample): {', '.join(result.missing_ids)}")
-        if result.extra_ids:
-            typer.echo(f"    extra transaction ids (sample): {', '.join(result.extra_ids)}")
-        failed |= not result.ok
+        for name, read in readers.items():
+            result = compare.compare_day(day, landing_rows, read(day), columns)
+            if name == "snowflake":
+                result.failed_files = compare.files_failing(failed_files, day)
+            _report(result, name)
+            failed |= not result.ok
     if failed:
         raise typer.Exit(1)
 
@@ -75,3 +115,36 @@ def refuse(project: str = ProjectOption) -> None:
         typer.echo(f"{r.name}: {'refused' if r.refused else 'ACCEPTED'}  {r.detail}")
     if not all(r.refused for r in results):
         raise typer.Exit(1)
+
+
+@app.command("dead-letter")
+def dead_letter(
+    project: str = ProjectOption,
+    timeout: float = typer.Option(900, help="Seconds to wait for the dead-letter topic"),
+) -> None:
+    """Publish a message the schema accepts and BigQuery can't store (nanoseconds in a
+    timestamp-micros field); pass only if it reaches lhs-transactions-dead."""
+    import uuid
+
+    _need_project(project)
+    from google.cloud import pubsub_v1
+
+    spec = load_spec()
+    (platform,) = spec.platforms
+    probe_id, replay_id = str(uuid.uuid4()), str(uuid.uuid4())  # not data: outside the seeds
+    r = probe.dead_letter(
+        pubsub_v1.PublisherClient(),
+        pubsub_v1.SubscriberClient(),
+        project,
+        avro.avro_schema_json(spec, platform),
+        probe_id,
+        replay_id,
+        timeout_s=timeout,
+        log=typer.echo,
+    )
+    if not r.found:
+        typer.echo(f"NOT dead-lettered within {r.waited_s:.0f} s (published {r.published_id})")
+        raise typer.Exit(1)
+    typer.echo(f"dead-lettered after {r.waited_s:.0f} s:")
+    for k in sorted(r.attributes):
+        typer.echo(f"    {k} = {r.attributes[k]}")

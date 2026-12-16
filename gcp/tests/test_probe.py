@@ -66,3 +66,28 @@ def test_a_published_probe_is_a_failure_and_other_errors_propagate():
     assert not any(r.refused for r in probe.run(FakePublisher(None), "p", SCHEMA))
     with pytest.raises(exceptions.PermissionDenied):
         probe.run(FakePublisher(exceptions.PermissionDenied("no")), "p", SCHEMA)
+
+
+def test_the_dead_letter_probe_is_valid_for_the_topics_schema():
+    """It must pass the schema at publish (unlike the refusal probes): it is the topic's own
+    schema's bytes. Read back without logical types, it carries nanoseconds where micros go."""
+    from expense_sim import avro as _avro
+    from expense_sim.config import load_spec
+
+    spec = load_spec()
+    (platform,) = spec.platforms
+    schema_json = _avro.avro_schema_json(spec, platform)
+    data = probe.dead_letter_bytes(schema_json, "p-1")
+    plain = json.loads(schema_json)
+    for f in plain["fields"]:  # the same schema with logical types dropped: raw longs and ints
+        f["type"] = [t["type"] if isinstance(t, dict) else t for t in f["type"]]
+    rec = fastavro.schemaless_reader(io.BytesIO(data), fastavro.parse_schema(plain))
+    assert rec["id"] == "p-1" and rec["_landing_date"] == probe.PROBE_DAY == 10957
+    assert rec["authorized_at"] == probe.NANOS
+    # As microseconds it is beyond year 9999, BigQuery's last TIMESTAMP.
+    assert probe.NANOS > 253_402_300_799_999_999
+
+
+def test_only_the_probe_is_matched():
+    assert probe.is_probe({"probe_id": "a"}, "a")
+    assert not probe.is_probe({"probe_id": "b"}, "a") and not probe.is_probe({}, "a")

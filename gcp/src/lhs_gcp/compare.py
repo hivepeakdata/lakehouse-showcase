@@ -16,6 +16,11 @@ Pure logic on polars frames, so tests need no Google credentials and no network:
    of the day: extra rows, and the check fails. A row with no `replay_id` (published before it
    existed) is named by its message id alone.
 
+3. **Snowflake only: the pipe's refused files.** Snowpipe skips a whole file it can't load
+   (ON_ERROR = SKIP_FILE) and records it in COPY_HISTORY. A refused file fails exactly the days
+   whose rows it held; one whose days can't be read fails every day checked (ADR 0052). Without
+   this, a day could pass while the pipe was refusing that day's late copies.
+
 Rows are compared on a canonical text key, one per row, built the same way on both sides:
 decimals at scale 9 (BigQuery's NUMERIC scale; landing's decimal(18,2) widens exactly), instants
 as epoch microseconds, dates as ISO text, nulls as `\\N`. A data column the landing day doesn't
@@ -80,10 +85,12 @@ class DayCompare:
     extra: int = 0  # warehouse rows landing lacks
     missing_ids: list[str] = field(default_factory=list)  # transaction ids, a sample
     extra_ids: list[str] = field(default_factory=list)
+    failed_files: list[FailedFile] = field(default_factory=list)  # Snowpipe's, for this day
 
     @property
     def ok(self) -> bool:
-        return self.landing_rows > 0 and self.missing == 0 and self.extra == 0
+        rows_match = self.landing_rows > 0 and self.missing == 0 and self.extra == 0
+        return rows_match and not self.failed_files
 
     def summary(self, side: str) -> str:
         verdict = "ok" if self.ok else "FAIL"
@@ -98,7 +105,25 @@ class DayCompare:
             line += "  (no landing rows: was the day replayed?)"
         if self.missing or self.extra:
             line += f"  missing {self.missing:,}, extra {self.extra:,}"
+        if self.failed_files:
+            line += f"  {len(self.failed_files)} file(s) refused by the pipe"
         return line
+
+
+@dataclass(frozen=True)
+class FailedFile:
+    """A file Snowpipe refused (COPY_HISTORY status other than Loaded)."""
+
+    name: str
+    status: str
+    error: str
+    days: frozenset[date] | None  # the landing days its rows hold; None: unreadable
+
+
+def files_failing(files: list[FailedFile], day: date) -> list[FailedFile]:
+    """The refused files that fail `day`: those holding its rows, and those that can't be read
+    (they might hold anything)."""
+    return [f for f in files if f.days is None or day in f.days]
 
 
 def dedupe_messages(warehouse: pl.DataFrame) -> tuple[pl.DataFrame, int, list[str]]:

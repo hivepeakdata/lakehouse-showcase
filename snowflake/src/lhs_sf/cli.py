@@ -28,6 +28,9 @@ def cmd_setup(args: argparse.Namespace) -> None:
     from lhs_sf.conn import connect
 
     con = connect()
+    if args.step in ("gcp-trust", "gcp"):
+        _setup_gcp(con, args)
+        return
     if args.step == "values":
         print(setup.tfvars(setup.trust_values(con)), end="")
         return
@@ -47,6 +50,22 @@ def cmd_setup(args: argparse.Namespace) -> None:
         if line and not line.startswith("-----")
     )
     setup.run_file(con, "20_objects.sql", values)
+
+
+def _setup_gcp(con, args: argparse.Namespace) -> None:
+    """Phase 5 slice 2: the integrations, an apply of terraform/gcp, then the pipe (30_gcp.sql)."""
+    from lhs_sf import gcp
+
+    project = args.gcp_project or config.GCP_PROJECT
+    if not project:
+        sys.exit("--gcp-project (or $LHS_GCP_PROJECT) is required")
+    values = gcp.values(project)
+    if args.step == "gcp-trust":
+        gcp.run_step(con, "trust", values)
+        print("\nFor terraform/gcp/terraform.tfvars (then plan and apply, with the OK):\n")
+        print(gcp.tfvars(gcp.service_accounts(con)), end="")
+        return
+    gcp.run_step(con, "objects", values)
 
 
 def cmd_semantic(args: argparse.Namespace) -> None:
@@ -139,8 +158,9 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("setup", help="create Snowflake's objects from sql/ (ACCOUNTADMIN)")
-    s.add_argument("step", choices=["trust", "values", "objects"])
+    s.add_argument("step", choices=["trust", "values", "objects", "gcp-trust", "gcp"])
     s.add_argument("--aws-account-id", help="default: from lhs-showcase-readonly")
+    s.add_argument("--gcp-project", help="phase 5's GCP project (default: $LHS_GCP_PROJECT)")
 
     m = sub.add_parser("semantic", help="generate the semantic view's YAML and create the view")
     m.add_argument("--write", action="store_true", help="only write semantic/lhs_gold.yaml")

@@ -46,3 +46,19 @@ variable "budget_usd" {
   type        = number
   default     = 10
 }
+
+variable "snowflake_gcs" {
+  description = "Snowflake's two Google service accounts, printed by `sf setup gcp-trust` (snowflake/README.md): the storage integration's and the notification integration's. null until then."
+  type = object({
+    storage_service_account      = string
+    notification_service_account = string
+  })
+  default = null
+
+  validation {
+    condition = var.snowflake_gcs == null ? true : alltrue([
+      for e in values(var.snowflake_gcs) : endswith(e, ".iam.gserviceaccount.com")
+    ])
+    error_message = "snowflake_gcs holds service account emails (…@….iam.gserviceaccount.com)."
+  }
+}

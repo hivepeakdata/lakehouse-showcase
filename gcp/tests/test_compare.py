@@ -52,6 +52,33 @@ def as_bigquery(df: pl.DataFrame) -> pl.DataFrame:
     return out.sample(fraction=1.0, shuffle=True, seed=1)  # order means nothing
 
 
+def as_snowflake(df: pl.DataFrame) -> pl.DataFrame:
+    """What the pipe loads, as snowflake.read_day returns it: NUMBER(18,2) unchanged, naive
+    TIMESTAMP_NTZ, both merchant columns, the producer's fields, message_id and _replay_id."""
+    out = df.with_columns(
+        _landing_date=pl.lit(DAY),
+        _event_seq=pl.int_range(pl.len(), dtype=pl.Int64),
+        message_id=pl.format("m{}", pl.int_range(pl.len())),
+        _replay_id=pl.lit("r1"),
+    )
+    for c in ("merchant_name", "merchant_descriptor"):
+        if c not in out.columns:
+            out = out.with_columns(pl.lit(None, dtype=pl.String).alias(c))
+    return out.reverse()
+
+
+def test_snowflakes_types_compare_equal_to_landings():
+    day = landing()
+    assert compare.compare_day(DAY, day, as_snowflake(day), COLUMNS).ok
+
+
+def test_files_failing_a_day():
+    a = compare.FailedFile("a", "Load failed", "", frozenset({DAY}))
+    b = compare.FailedFile("b", "Load failed", "", frozenset({date(2000, 1, 1)}))
+    c = compare.FailedFile("c", "Load failed", "", None)
+    assert compare.files_failing([a, b, c], DAY) == [a, c]
+
+
 def test_the_compared_columns_are_the_contracts_without_the_producers_fields():
     assert COLUMNS[0] == "id" and "amount" in COLUMNS and "_batch_id" in COLUMNS
     assert "_landing_date" not in COLUMNS and "_event_seq" not in COLUMNS

@@ -1,4 +1,4 @@
-# The APIs slice 1 uses. serviceusage, cloudresourcemanager and billingbudgets are enabled by
+# The APIs phase 5 uses. serviceusage, cloudresourcemanager and billingbudgets are enabled by
 # the owner first (runbooks/gcp.md step 6), since Terraform needs them to enable the rest; they
 # are listed here too so a destroy doesn't depend on them staying on.
 locals {
@@ -11,6 +11,7 @@ locals {
     "orgpolicy.googleapis.com",
     "pubsub.googleapis.com",
     "serviceusage.googleapis.com",
+    "storage.googleapis.com", # slice 2: the Avro files
   ])
 }
 
