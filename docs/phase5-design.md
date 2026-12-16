@@ -406,14 +406,219 @@ All accepted by the owner on 2026-12-16.
 8. Slice 5: a Beam pipeline tested locally and run once on Dataflow, optional, after slice 3;
    not Dataflow in the main path (D3).
 
+## As built: slice 1
+
+### The verify items (read 2026-12-16)
+
+Every answer below was read on 2026-12-16 from the page named (numbers refer to "Sources"). None
+of Google's or Snowflake's pages showed a "last updated" date, so the read date is the date.
+Google's `cloud.google.com/.../docs` pages now redirect to `docs.cloud.google.com`.
+
+**D2, the org policy against service account keys. Changes a decision (put to the owner).**
+
+- Setting any organization policy needs the Organization Policy Administrator role
+  (`roles/orgpolicy.policyAdmin`), and its lowest grantable level is the organization [G10, G11].
+  A project Owner can read policies but not set them: `roles/owner` holds `orgpolicy.policy.get`
+  and not `orgpolicy.policy.set` [G11].
+- So **on a project with no organization, nobody can set `iam.disableServiceAccountKeyCreation`**:
+  there is no node to grant the admin role on. No page says so in one sentence; it follows from
+  the two facts above. Google creates an organization automatically for a Google Workspace or
+  Cloud Identity domain when its first project or billing account is created [G12], and
+  organizations created on or after 2024-05-03 enforce this constraint by default [G9].
+- What follows: the guard holds only if the owner's Google identity belongs to an organization
+  (a Workspace or Cloud Identity domain), with the project created under it. In that case
+  `terraform/gcp` sets the policy on the project explicitly (`enforce_key_policy = true`), even
+  though such a new organization already enforces it, so the guard is in the code and not only a
+  default. Without an organization, the guard is off (`enforce_key_policy = false`), and what's
+  left is that no identity but the owner exists and nothing creates keys. That is a weaker claim,
+  and ADR 0049 has to say so. The owner decides which (runbook step 1).
+
+**D3, the subscriptions.**
+
+- **BigQuery subscriptions can use the topic schema** (`use_topic_schema`) with our Avro types
+  [G4]: decimal goes to `NUMERIC` or `BIGNUMERIC`, `timestamp-micros` to `TIMESTAMP`, `date` to
+  `DATE`, and a union of null and one type to a `NULLABLE` column. Any other union is
+  unmappable, and the contract has none. Every optional field in the topic schema must be
+  optional in the table. The table must exist (Terraform creates it, D5).
+- **Metadata a BigQuery subscription writes** (`write_metadata`) [G4]: `subscription_name`
+  STRING, `message_id` STRING, `publish_time` TIMESTAMP, `attributes` STRING or JSON (all
+  attributes as one JSON object), and `data` (only without a schema option). The names must not
+  clash with the topic schema's, and ours don't.
+- **A message the table can't take** is not acked, and goes to the dead-letter topic after the
+  set number of tries. With a dead-letter topic set, Pub/Sub doesn't back off on
+  schema-compatibility errors [G4].
+- **Cloud Storage subscriptions write Avro** (or text), with the topic schema
+  (`use_topic_schema`, Avro output only). With `write_metadata` the file's records carry
+  `subscription_name`, `message_id`, `publish_time` (long, `timestamp-micros`) and `attributes`
+  (a map), and no data field may use those names [G5]. Files close after `max_duration` (1 to 10
+  minutes, default 5), `max_bytes` (from 1 KB) or `max_messages` (from 1,000), whichever comes
+  first. Names are `<prefix><UTC datetime>_<uuid><suffix>` [G5]. Slice 2 builds on this.
+- **Snowpipe auto-ingest from GCS on an AWS-hosted account:** no page states it either way.
+  Snowpipe's overview says the storage "can be on a different cloud platform" from the one
+  hosting the account [S2]. The GCS auto-ingest page has no cloud restriction (the only one
+  named is for internal stages, AWS only) [S1, S2]. **Not settled: slice 2 tries it first.**
+  If it fails, the fallback is no longer a key: the Snowpipe REST API accepts workload identity
+  federation as well as key pairs [S3], and Google service accounts are a supported WIF provider
+  [S5]. A function calling it would hold no secret, which keeps D2's rule without the Secret
+  Manager exception.
+- **Auto-ingest needs** a GCS notification on `OBJECT_FINALIZE` to a Pub/Sub topic, a **pull**
+  subscription (push isn't supported), a notification integration, and, for Snowflake's
+  notification service account, Pub/Sub Subscriber on the subscription and Monitoring Viewer on
+  the project. The storage integration's service account (a different one) needs
+  `storage.buckets.get`, `storage.objects.get` and `storage.objects.list` on the bucket [S1, S7].
+
+**D4, the schema and the producer.**
+
+- Pub/Sub supports Avro 1.11, one top-level type, no imports, at most 300 KB a definition, at
+  most 20 revisions a schema [G1, G2]. It doesn't validate defaults. **No page says whether
+  logical types, namespaces or custom properties** (`lhs.platform`, `lhs.pii`) are accepted in
+  the definition. Avro's spec allows extra properties, and the BigQuery mapping names the
+  logical types [G4], but the proof is the apply: Pub/Sub validates a definition when the schema
+  is created, so an empty plan after the apply settles it (recorded below).
+- **Publish-time validation:** a message that matches no allowed revision is not published, and
+  the publish call gets `INVALID_ARGUMENT` [G6]. That is the slice's "refused at publish" test.
+- **Revisions and compatibility:** Pub/Sub has no BACKWARD or FORWARD setting. An Avro
+  revision must work "as though it is both the reader schema and the writer schema" [G3], which
+  amounts to full compatibility, and the console's validation doesn't compare revisions [G3]. A
+  topic accepts a range of revisions (first to last), tried newest first [G7]. So ADR 0036's
+  major-version rule and CI are the guard for meaning, as on Kafka (ADR 0041), and Pub/Sub's
+  rule is stricter than the Glue registry's BACKWARD on types. ADR 0051 records it.
+- **The client as an optional extra: yes.** `google-cloud-pubsub` 2.44.1 (with grpcio 1.86.1
+  and protobuf 7.37.0) resolves in the simulator's lock beside every existing pin, changing
+  none (only `uv.lock`'s resolution markers gain lines). A plain `uv sync` leaves it out, so the
+  default environment and its tests don't change. `uv sync --extra gcp` adds it, and
+  `PubSubSink` imports it only when used.
+
+**D8, prices** (list prices, USD; at this volume every line is far below a cent a day).
+
+- **Pub/Sub** [G13]: $40/TiB of throughput, with the first 10 GiB a month free; a minimum of
+  1 KB billed per request (a publish request batches many messages); message storage
+  $0.27/GiB-month (only for retained acked messages or topic retention, neither used). **BigQuery
+  and Cloud Storage subscriptions are $50/TiB, and their first 10 GiB is not free**, with no
+  extra BigQuery ingestion charge. No charge for schemas was found.
+- **BigQuery** [G15]: active logical storage $0.000031507/GiB-hour (about $0.023/GiB-month),
+  first 10 GiB free; on-demand queries $6.25/TiB, first 1 TiB a month free.
+- **Cloud Storage** [G14] (slice 2): Standard in `us-west1` $0.000027397/GiB-hour (about
+  $0.02/GiB-month); Always Free covers 5 GB-months, 5,000 Class A and 50,000 Class B operations
+  in `us-west1`, `us-central1` and `us-east1`. Class A $0.005, Class B $0.0004 per 1,000.
+  Transfer out of Google Cloud to the internet (Snowflake on AWS) $0.12/GiB for the first 10
+  TiB, with the free tier's 100 GB a month from North America.
+- **Cloud Run functions** [G16] (slice 2 or 4, if any): 2 million requests, 180,000 vCPU-seconds
+  and 360,000 GiB-seconds free a month (request-based billing), per billing account.
+- **Snowpipe** [S4, S6]: **0.0037 credits per GB, no per-file charge.** The per-1,000-files fee
+  ended for Standard and Enterprise on 2025-12-08. Binary files (Avro) are billed at their size
+  in storage. Read from Snowflake's Service Consumption Table effective 2026-12-16 (page 17:
+  "Snowpipe ... 0.0037 Platform Credits per GB"). **This settles D8's question: the file count
+  costs nothing on Snowflake's side, so the Cloud Storage subscription's batch window is a
+  latency choice, not a cost one.** Snowflake charges no ingress; GCS's egress applies [S6].
+- **The budget** [G8]: creating one needs `billing.budgets.create` (Billing Account
+  Administrator or Billing Account Costs Manager), and the Cloud Billing Budget API supports it,
+  so Terraform can create it when the owner, who created the billing account, runs the apply.
+  Budgets alert and don't cap spending.
+- **Expected for slice 1:** about 2,200 messages a landing day, around 1 MB, so Pub/Sub's publish
+  side falls inside the free 10 GiB, and the BigQuery subscription bills about $0.00005 a day.
+  In practice, nothing.
+
+### What was built (2026-12-16)
+
+- **`docs/runbooks/gcp.md`:** the owner's steps: install `gcloud`, sign in, find out whether
+  there is an organization (D2 above), create the project, link billing, application-default
+  credentials, the three bootstrap APIs, Terraform settings. No step handles a password,
+  billing detail or key.
+- **`terraform/gcp`** (google provider `~> 8.12`, state in the AWS state bucket under
+  `gcp/terraform.tfstate`; `validate` passes, no plan yet because there is no project):
+  - the APIs, and the org policy behind `enforce_key_policy` (D2 above);
+  - schema `lhs.transactions.v2` (`file()` of the generated `.avsc`, AVRO) and topic
+    `lhs-transactions` (BINARY);
+  - dead-letter topic `lhs-transactions-dead` **with a subscription of its own**, kept seven
+    days. A topic with no subscription drops what it receives, so without one a dead-lettered
+    message would just vanish;
+  - dataset `lhs_gcp` and table `transactions_raw`, **with columns derived in HCL from the
+    `.avsc`** (each `["null", T]` field to a NULLABLE column through a type map that fails the
+    plan on an unmapped type), plus `write_metadata`'s four columns; partitioned by
+    `publish_time`, clustered by `_landing_date`;
+  - subscription `lhs-transactions-bq` (`use_topic_schema`, `write_metadata`,
+    `drop_unknown_fields = false`, dead letter after 5 attempts, the minimum: a table error
+    doesn't heal by retrying);
+  - Pub/Sub's service agent: `bigquery.dataEditor` on that one table, publisher on the
+    dead-letter topic, subscriber on the one subscription;
+  - `lhs-check`, a keyless service account with `bigquery.dataViewer` on `lhs_gcp` and
+    `bigquery.jobUser`, which the owner may impersonate (`serviceAccountTokenCreator` on it
+    alone). So `gcp check` reads with a read-only identity and no key, which answers D2's "a
+    read-only identity for `gcp check`";
+  - the $10 monthly budget at 50/90/100% (`create_budget`, in case the owner's billing role
+    doesn't allow it).
+- **`sim stream --sink pubsub`:** `PubSubSink` behind `Sink`, in the simulator, with
+  `google-cloud-pubsub` as the optional `gcp` extra. `AvroEncoder` with no version id writes
+  the plain body. A test pins that each Pub/Sub message is exactly the Kafka v2 value without
+  its 18-byte header. `--create-only` checks, and never creates: the topic must exist, be
+  BINARY, and its schema's latest revision must equal the producer's definition (as
+  `resolve_version_id` does on Kafka). `--sink kafka` stays the default, and the simulator's
+  273 tests pass unchanged.
+- **`gcp/` (`lhs_gcp`):** `gcp check` (D6; BigQuery side) and `gcp refuse` (two messages that
+  break the contract: `mcc` retyped to long, as the Glue registry refused in phase 3, and a JSON
+  value; passes only if both get `INVALID_ARGUMENT`). The comparison compares multisets of
+  canonical row keys after removing duplicate `message_id`s. Landing's own duplicate rows must
+  all arrive, and a row published twice under two message ids fails as extra. It agreed with
+  itself on a real local landing day (2026-11-04, 2,225 rows).
+- **Tests and CI:** 22 tests in `gcp/` (no network, no Google credentials), including the
+  contract wiring: Terraform's `contract_path` resolves to `expense_sim.avro.SCHEMA_PATH`, the
+  schema is `file()` of it with AVRO and BINARY, and every Avro type in it has a BigQuery
+  mapping. The simulator gains 5 Pub/Sub tests. CI adds `gcp` to the Python matrix and
+  `terraform/gcp` to `validate`.
+
+### Still to do for "done when" (needs the owner)
+
+1. The owner's decision on D2's guard (organization or not), then runbook steps 1-7.
+2. `terraform plan`, then the apply with the owner's OK. An empty plan after it also settles
+   whether Pub/Sub took the `.avsc` as is (D4 above).
+3. `sim stream --sink pubsub --project <id> --create-only`, then one day:
+   `--from 2026-11-04 --landing s3://lhs-<acct>-landing --speed 0`.
+4. `gcp check --from 2026-11-04 --landing s3://lhs-<acct>-landing` (AWS read-only credentials
+   exported, as for `bronze check`), and `gcp refuse`. The results and the cost (Cloud
+   Billing, once it shows the day) go here.
+
 ## Sources
 
-None read yet for this draft. Slice 1 reads, and records here with dates: Google Cloud's docs for
-Pub/Sub schemas, BigQuery subscriptions, Cloud Storage subscriptions, dead-letter topics and
-Eventarc triggers, and for org policy constraints on projects without an organization; Google's
-pricing pages or the Cloud Billing Catalog API for Pub/Sub, Cloud Storage, BigQuery and Cloud Run
-functions; Snowflake's docs for GCS storage integrations, Snowpipe auto-ingest on GCS
-(cross-cloud), the Snowpipe REST API's authentication, and workload identity federation; and
-Snowflake's Service Consumption Table for Snowpipe. In this repo: `stream.py` (`Sink`),
-`contracts/kafka/`, ADRs 0009, 0012, 0014, 0029-0036, 0041, 0047, and the streaming design's
-volumes.
+Read 2026-12-16. Google Cloud (pages under `docs.cloud.google.com` unless noted):
+
+- [G1] Pub/Sub, schemas overview: `/pubsub/docs/schemas`
+- [G2] Pub/Sub, create a schema: `/pubsub/docs/create-schemas`
+- [G3] Pub/Sub, commit a schema revision: `/pubsub/docs/commit-schema-revision`
+- [G4] Pub/Sub, BigQuery subscriptions: `/pubsub/docs/bigquery` and
+  `/pubsub/docs/create-bigquery-subscription`
+- [G5] Pub/Sub, Cloud Storage subscriptions: `/pubsub/docs/cloudstorage` and
+  `/pubsub/docs/create-cloudstorage-subscription`
+- [G6] Pub/Sub, publish to a topic with a schema: `/pubsub/docs/publish-topics-schema`
+- [G7] Pub/Sub, associate a schema with a topic: `/pubsub/docs/associate-schema-topic`;
+  dead-letter topics: `/pubsub/docs/dead-letter-topics`, `/pubsub/docs/handling-failures`
+- [G8] Cloud Billing, budgets: `/billing/docs/how-to/budgets`
+- [G9] Resource Manager, restricting service accounts:
+  `/resource-manager/docs/organization-policy/restricting-service-accounts`
+- [G10] Resource Manager, creating and managing policies:
+  `/resource-manager/docs/organization-policy/creating-managing-policies`, and the overview,
+  `/resource-manager/docs/organization-policy/overview`
+- [G11] IAM, Organization Policy roles and permissions: `/iam/docs/roles-permissions/orgpolicy`
+- [G12] Resource Manager, creating and managing organizations:
+  `/resource-manager/docs/creating-managing-organization`
+- [G13] Pub/Sub pricing: `https://cloud.google.com/pubsub/pricing`
+- [G14] Cloud Storage pricing: `https://cloud.google.com/storage/pricing`
+- [G15] BigQuery pricing: `https://cloud.google.com/bigquery/pricing`
+- [G16] Cloud Run pricing: `https://cloud.google.com/run/pricing`
+
+Snowflake (pages under `docs.snowflake.com/en` unless noted):
+
+- [S1] Automating Snowpipe for Google Cloud Storage: `/user-guide/data-load-snowpipe-auto-gcs`
+- [S2] Snowpipe introduction: `/user-guide/data-load-snowpipe-intro`
+- [S3] Snowpipe REST API overview: `/user-guide/data-load-snowpipe-rest-overview` (and
+  `/user-guide/data-load-snowpipe-rest-gs`)
+- [S4] Snowpipe costs: `/user-guide/data-load-snowpipe-billing`, and the release note
+  `/release-notes/2025/other/2025-12-08-snowpipe-simplified-pricing`
+- [S5] Workload identity federation: `/user-guide/workload-identity-federation`
+- [S6] Snowflake Service Consumption Table, effective 2026-12-16:
+  `https://www.snowflake.com/legal-files/CreditConsumptionTable.pdf`; data transfer costs:
+  `/user-guide/cost-understanding-data-transfer`
+- [S7] Configuring an integration for Google Cloud Storage: `/user-guide/data-load-gcs-config`
+
+In this repo: `stream.py` (`Sink`), `contracts/kafka/`, ADRs 0009, 0012, 0014, 0029-0036, 0041,
+0047, and the streaming design's volumes.

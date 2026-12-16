@@ -1,0 +1,136 @@
+# Runbook: GCP project set-up (phase 5)
+
+Why this exists: Terraform needs a project, a billing link and credentials before it can run,
+so those steps can't be Terraform (phase 5 design D1, D2). The owner does every step here once,
+before `terraform/gcp` is first applied. Everything after that is code.
+
+Checked against Google's documentation on 2026-12-16 (phase 5 design, "As built: slice 1").
+Google changes its console often. If a screen doesn't match, trust the screen, note the
+difference here, and carry on with the same intent.
+
+Rules while following this:
+
+- **No service account keys, ever** (ADR 0009's rule, phase 5 D2). If a page offers to "create
+  key" or "download JSON key", skip it. People sign in with `gcloud`, and workloads run as
+  service accounts with no keys.
+- Regional resources go in **`us-west1` (Oregon)**. A project has no region of its own:
+  `terraform/gcp` puts each resource there.
+- Record values straight into `terraform/gcp/terraform.tfvars` (gitignored, copied from
+  `example.tfvars`). Never put them in git, chat or shared screenshots.
+- Billing and payment details are the owner's alone, in Google's own pages.
+
+Values you will record:
+
+| Name | Step | Used for |
+|---|---|---|
+| `project_id` | 3 | `terraform/gcp`, `gcloud config`, `gcp check` |
+| `billing_account_id` | 4 | `terraform/gcp` (the budget) |
+| `owner_member` | 2 | `terraform/gcp` (`user:<your sign-in email>`) |
+| `enforce_key_policy` | 2 | `terraform/gcp` (true only with an organization) |
+
+---
+
+## 1. Install the Google Cloud CLI
+
+```bash
+brew install --cask gcloud-cli
+```
+
+(Older Homebrew calls the cask `google-cloud-sdk`.) Then open a new shell and check it:
+
+```bash
+gcloud --version
+```
+
+## 2. Sign in, and find out whether you have an organization
+
+```bash
+gcloud auth login
+gcloud organizations list
+```
+
+`gcloud auth login` opens Google's own sign-in, with its own MFA. Then:
+
+- **An organization is listed** (your Workspace or Cloud Identity domain): create the project
+  under it in step 3, and set `enforce_key_policy = true`. Setting the policy needs the
+  Organization Policy Administrator role (`roles/orgpolicy.policyAdmin`) **on the organization**.
+  A project Owner can't set org policies. If `gcloud organizations get-iam-policy <org id>`
+  doesn't show you with that role, grant it to yourself as the organization's admin, in the
+  console under IAM & Admin, with the organization selected.
+- **Nothing is listed** (a personal Google account): the project will have no organization, and
+  nobody can set an org policy on it (phase 5 design, "As built: slice 1", D2). Set
+  `enforce_key_policy = false`, and know that the guard against keys is then only that no
+  identity but yours exists. This is the owner's call, recorded in ADR 0049.
+
+Record `owner_member = "user:<the email you signed in with>"`.
+
+## 3. Create the project
+
+In the console: project picker, **New project**.
+
+- Name: `lakehouse-showcase`. The project ID is permanent and globally unique: accept the
+  suggested one or pick `lhs-showcase-<something>`, and record it as `project_id`.
+- Location: your organization if step 2 listed one, otherwise "No organization".
+
+## 4. Link billing
+
+Console, **Billing**, then **Link a billing account** for the new project. Create the billing
+account here if you have none: payment details are entered in Google's pages, by you. Record the
+billing account id (`XXXXXX-XXXXXX-XXXXXX`, under Billing > Account management) as
+`billing_account_id`.
+
+The account that created the billing account is its Billing Account Administrator, which is
+what Terraform needs to create the $10 budget (D8). If step 8's apply fails on the budget with
+a permission error, set `create_budget = false`, apply again, and create the budget by hand:
+Billing > Budgets & alerts > Create budget, scope this project, amount $10 a month, alerts at
+50%, 90% and 100% of actual spend, emailed to billing admins.
+
+## 5. Credentials for Terraform and the scripts
+
+```bash
+gcloud config set project <project_id>
+gcloud auth application-default login
+gcloud auth application-default set-quota-project <project_id>
+```
+
+Application-default credentials are a refresh token for your own Google identity, stored in
+`~/.config/gcloud/`. They are what Terraform, `sim stream --sink pubsub` and `gcp check` use. They
+are not a service account key, and nothing here creates one.
+
+## 6. Turn on the APIs Terraform needs to turn on the rest
+
+```bash
+gcloud services enable serviceusage.googleapis.com cloudresourcemanager.googleapis.com \
+    billingbudgets.googleapis.com --project <project_id>
+```
+
+`terraform/gcp` enables everything else (`google_project_service`). These three it can't enable
+for itself: enabling an API goes through Service Usage, reading the project goes through
+Resource Manager, and budgets are called with this project as the quota project.
+
+## 7. Terraform settings
+
+```bash
+cd terraform/gcp
+cp example.tfvars terraform.tfvars                # then fill in steps 2-4's values
+cp example.backend.hcl backend.hcl                # the state bucket's name, as in terraform/lakehouse
+aws sso login --sso-session lhs                   # the state lives in the AWS state bucket
+terraform init -backend-config=backend.hcl
+terraform plan
+```
+
+## 8. First apply
+
+Only with the plan summary shown and the owner's OK (CLAUDE.md). Then check the guard, if step 2
+set it:
+
+```bash
+gcloud org-policies describe iam.disableServiceAccountKeyCreation --project <project_id>
+```
+
+## Taking it down
+
+`terraform destroy` in `terraform/gcp` removes everything in the project (dataset and table
+included: the data is regenerable, ADR 0012). The project, its billing link and the budget's
+billing account stay. To stop all charges for good, shut the project down in the console
+(Google keeps it for 30 days, then deletes it).
