@@ -55,6 +55,10 @@ docs/
                          Snowflake and Cortex Analyst on the same evaluation (slices 1-3
                          built 2026-12-08; slice 4, the evaluation, built and run 2026-12-09;
                          slice 5, Snowflake and Cortex on a trial, built and run 2026-12-09)
+  phase5-design.md       phase 5 (decided 2026-12-16, ADRs 0048-0053): GCP ingestion, Pub/Sub
+                         fanning out to BigQuery and to Snowflake through Snowpipe, no keys,
+                         landing == BigQuery == Snowflake; optional slice 5, a Beam pipeline
+                         run once on Dataflow (not started)
   agent-eval.md          phase 4 slice 4's results: accuracy per arm and band, every failure
                          with its reason, cost per question (ADR 0046); slice 5's comparison
                          with Cortex Analyst (ADR 0047)
