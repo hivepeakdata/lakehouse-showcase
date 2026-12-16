@@ -1,0 +1,144 @@
+"""Landing equals the warehouse, row for row (phase 5 D6; ADR 0033's idea on another cloud).
+
+Pure logic on polars frames, so tests need no Google credentials and no network:
+
+1. **Duplicates first.** Pub/Sub delivers at least once, so the raw table may hold a message
+   twice, with the same `message_id`. Those copies are removed and reported (count and ids), not
+   failed: at-least-once delivery shows up as a number, not an error.
+2. **Then a multiset comparison** of the data columns: every landing row must appear in the
+   warehouse as many times as in landing (landing itself has duplicate rows, ADR 0008), and no
+   warehouse row may be left over. A row published twice under two message ids (a second replay
+   of the day, or a publisher retry) is an extra row, and fails.
+
+Rows are compared on a canonical text key, one per row, built the same way on both sides:
+decimals at scale 9 (BigQuery's NUMERIC scale; landing's decimal(18,2) widens exactly), instants
+as epoch microseconds, dates as ISO text, nulls as `\\N`. A data column the landing day doesn't
+have (`merchant_name` or `merchant_descriptor`, whichever the day lacks, ADR 0036) is null on
+both sides: the warehouse table has both, and the missing one must be empty.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+
+import polars as pl
+from expense_sim.avro import PRODUCER_FIELDS, SCHEMA_PATH
+
+NULL = "\\N"
+SEP = "\x1f"
+KEY = "_row_key"
+SAMPLE = 5
+
+
+def data_columns(schema_path: Path = SCHEMA_PATH) -> list[str]:
+    """The contract's columns minus what `sim stream` adds: what landing and the table share."""
+    added = {name for name, _ in PRODUCER_FIELDS}
+    fields = json.loads(schema_path.read_text())["fields"]
+    return [f["name"] for f in fields if f["name"] not in added]
+
+
+def _canonical(name: str, dtype: pl.DataType) -> pl.Expr:
+    col = pl.col(name)
+    if isinstance(dtype, pl.Decimal):
+        text = col.cast(pl.Decimal(38, 9)).cast(pl.String)
+    elif isinstance(dtype, pl.Datetime):
+        if dtype.time_zone not in (None, "UTC"):
+            raise ValueError(f"{name}: timestamps must be UTC, got {dtype.time_zone}")
+        text = col.dt.epoch("us").cast(pl.String)
+    else:
+        text = col.cast(pl.String)
+    return text.fill_null(NULL)
+
+
+def row_keys(df: pl.DataFrame, columns: list[str]) -> pl.DataFrame:
+    """`id` and the canonical key of each row; a column the frame lacks counts as null."""
+    exprs = [
+        _canonical(c, df.schema[c]) if c in df.columns else pl.lit(NULL, dtype=pl.String)
+        for c in columns
+    ]
+    return df.select(pl.col("id"), pl.concat_str(exprs, separator=SEP).alias(KEY))
+
+
+@dataclass
+class DayCompare:
+    day: date
+    landing_rows: int
+    warehouse_rows: int  # after duplicate message ids were removed
+    duplicate_copies: int  # copies removed: rows sharing a message_id with an earlier row
+    duplicate_ids: list[str] = field(default_factory=list)  # message ids, a sample
+    missing: int = 0  # landing rows the warehouse lacks
+    extra: int = 0  # warehouse rows landing lacks
+    missing_ids: list[str] = field(default_factory=list)  # transaction ids, a sample
+    extra_ids: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.landing_rows > 0 and self.missing == 0 and self.extra == 0
+
+    def summary(self, side: str) -> str:
+        verdict = "ok" if self.ok else "FAIL"
+        dups = f"; {self.duplicate_copies} duplicate deliveries removed" * bool(
+            self.duplicate_copies
+        )
+        line = (
+            f"{self.day} {side}: {verdict}  landing {self.landing_rows:,}  "
+            f"{side} {self.warehouse_rows:,}{dups}"
+        )
+        if self.landing_rows == 0:
+            line += "  (no landing rows: was the day replayed?)"
+        if self.missing or self.extra:
+            line += f"  missing {self.missing:,}, extra {self.extra:,}"
+        return line
+
+
+def dedupe_messages(warehouse: pl.DataFrame) -> tuple[pl.DataFrame, int, list[str]]:
+    """Keep the first row of each message_id; return it, the copies removed and a sample."""
+    copies = warehouse.filter(pl.col("message_id").is_duplicated())
+    kept = warehouse.unique(subset="message_id", keep="first", maintain_order=True)
+    removed = warehouse.height - kept.height
+    sample = copies["message_id"].unique(maintain_order=True).head(SAMPLE).to_list()
+    return kept, removed, sample
+
+
+def compare_day(
+    day: date, landing: pl.DataFrame | None, warehouse: pl.DataFrame, columns: list[str]
+) -> DayCompare:
+    """`landing`: the day's landing rows (None: no landing folder). `warehouse`: the table's
+    rows with `_landing_date = day`, Pub/Sub's `message_id` included."""
+    kept, removed, dup_ids = dedupe_messages(warehouse)
+    result = DayCompare(
+        day,
+        landing_rows=0 if landing is None else landing.height,
+        warehouse_rows=kept.height,
+        duplicate_copies=removed,
+        duplicate_ids=dup_ids,
+    )
+    left = _counts(landing, columns) if landing is not None else _empty_counts()
+    right = _counts(kept, columns)
+    joined = left.join(right, on=KEY, how="full", coalesce=True, suffix="_wh").with_columns(
+        pl.col("n").fill_null(0),
+        pl.col("n_wh").fill_null(0),
+        pl.coalesce("id", "id_wh").alias("id"),
+    )
+    short = joined.filter(pl.col("n") > pl.col("n_wh"))
+    over = joined.filter(pl.col("n_wh") > pl.col("n"))
+    result.missing = int((short["n"] - short["n_wh"]).sum())
+    result.extra = int((over["n_wh"] - over["n"]).sum())
+    result.missing_ids = short["id"].head(SAMPLE).to_list()
+    result.extra_ids = over["id"].head(SAMPLE).to_list()
+    return result
+
+
+def _counts(df: pl.DataFrame, columns: list[str]) -> pl.DataFrame:
+    return (
+        row_keys(df, columns)
+        .group_by(KEY, maintain_order=True)
+        .agg(pl.len().cast(pl.Int64).alias("n"), pl.col("id").first())
+    )
+
+
+def _empty_counts() -> pl.DataFrame:
+    return pl.DataFrame(schema={KEY: pl.String, "n": pl.Int64, "id": pl.String})

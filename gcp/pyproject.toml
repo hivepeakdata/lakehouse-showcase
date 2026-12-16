@@ -1,0 +1,45 @@
+[project]
+name = "lhs-gcp"
+version = "0.1.0"
+description = "Phase 5: GCP ingestion checks (gcp check, the schema-refusal proof); the only code importing Google's clients besides the simulator's optional Pub/Sub sink"
+requires-python = ">=3.12"
+dependencies = [
+    "expense-sim[gcp]",
+    "google-cloud-bigquery>=3.30",
+    "polars>=1.0",
+    "pyarrow>=17",
+    "typer>=0.12",
+]
+
+[project.scripts]
+gcp = "lhs_gcp.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
+[tool.uv.sources]
+expense-sim = { path = "../simulator", editable = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lhs_gcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["typer.Option", "typer.Argument"]

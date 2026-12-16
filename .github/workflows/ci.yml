@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [simulator, spark, dbt, airflow, motherduck, agent, snowflake]
+        project: [simulator, spark, dbt, airflow, motherduck, agent, snowflake, gcp]
         include:
           # The simulator's cold run builds ~16 cached runs; the design doc's command builds
           # them in parallel (simulator slice 4, xdist with a file lock per run).
@@ -179,10 +179,11 @@ jobs:
           terraform_wrapper: false
       - run: terraform fmt -check -recursive -diff terraform
       # -backend=false: no state bucket, no credentials. validate checks syntax, types and
-      # references; only a plan (not in CI, ADR 0035) talks to AWS.
+      # references; only a plan (not in CI, ADR 0035) talks to AWS or Google. gcp's tests
+      # (python job) tie its Pub/Sub schema to the generated .avsc (phase 5 D9).
       - name: validate
         run: |
-          for root in bootstrap org lakehouse; do
+          for root in bootstrap org lakehouse gcp; do
             echo "::group::terraform/$root"
             terraform -chdir="terraform/$root" init -backend=false -input=false
             terraform -chdir="terraform/$root" validate
