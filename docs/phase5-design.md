@@ -588,14 +588,24 @@ Google's `cloud.google.com/.../docs` pages now redirect to `docs.cloud.google.co
   no user-managed keys.
 - The BigQuery subscription is `ACTIVE`, writing state `ACTIVE`.
 
-### Still to do for "done when" (needs the owner)
+### Done when: passed (2026-12-16)
 
-- Done: runbook steps, plan and apply (above).
-3. `sim stream --sink pubsub --project <id> --create-only`, then one day:
-   `--from 2026-11-04 --landing s3://lhs-<acct>-landing --speed 0`.
-4. `gcp check --from 2026-11-04 --landing s3://lhs-<acct>-landing` (AWS read-only credentials
-   exported, as for `bronze check`), and `gcp refuse`. The results and the cost (Cloud
-   Billing, once it shows the day) go here.
+- **One replayed day in BigQuery.** `sim stream --sink pubsub --project lakehouse-showcase
+  --create-only` resolved the topic (`exists, schema lhs.transactions.v2 @ee3b21ef`). Then
+  `--from 2026-11-04 --landing s3://lhs-<acct>-landing --speed 0` (read-only AWS credentials):
+  2,225 messages, 2,225 delivered in 4.4 s, 0 failed, 0 undelivered.
+- **`gcp check` passes.** `gcp check --from 2026-11-04 --landing s3://lhs-<acct>-landing`, as
+  `lhs-check` by impersonation (no key): `2026-11-04 bigquery: ok  landing 2,225  bigquery
+  2,225`. Row for row on every data column, no duplicate deliveries to report.
+- **A message that breaks the schema is refused at publish.** `gcp refuse`: both probes got
+  `400 INVALID_BINARY_AVRO_MESSAGE` from Pub/Sub, checked against revision `ee3b21ef`:
+  `mcc-as-long` (a record with `mcc` retyped to long: "Ran out of data while parsing bytes")
+  and `json` (a JSON body: "Invalid length"). Nothing reached the dead-letter subscription.
+- **Cost.** Billing data lags by up to a day, so this is the estimate until Cloud Billing shows
+  2026-12-16 (to be added then). The day is about 2,225 messages of a few hundred bytes, under
+  1 MB: Pub/Sub publish is inside the 10 GiB monthly free tier, the BigQuery subscription's
+  $50/TiB comes to well under a cent, and storage and the check's queries are inside
+  BigQuery's free tiers. The $10 budget alerts at 50%.
 
 ## Sources
 
