@@ -11,6 +11,8 @@ from datetime import date
 
 import polars as pl
 
+from lhs_gcp.compare import REPLAY
+
 LOCATION = "us-west1"
 DATASET, TABLE = "lhs_gcp", "transactions_raw"
 CHECK_ACCOUNT = "lhs-check"
@@ -45,12 +47,15 @@ def read_day(bq, table: str, day: date) -> pl.DataFrame:
     """Every row published for landing day `day`, duplicates included.
 
     The day is the message's own `_landing_date`, not Pub/Sub's publish time: a replay publishes
-    old days today. `attributes` (JSON) is left out; the check doesn't compare it.
+    old days today. Of `attributes` (JSON) only `replay_id` is read, as `_replay_id`: with
+    `_event_seq` it names the message across publisher retries (compare.dedupe_messages).
+    Rows published before replay_id existed have it null.
     """
     from google.cloud import bigquery
 
     job = bq.query(
-        f"SELECT * EXCEPT (attributes) FROM `{table}` WHERE _landing_date = @day",
+        f"SELECT * EXCEPT (attributes), JSON_VALUE(attributes, '$.replay_id') AS {REPLAY} "
+        f"FROM `{table}` WHERE _landing_date = @day",
         job_config=bigquery.QueryJobConfig(
             query_parameters=[bigquery.ScalarQueryParameter("day", "DATE", day)]
         ),

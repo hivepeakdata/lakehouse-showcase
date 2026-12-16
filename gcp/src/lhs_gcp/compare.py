@@ -3,12 +3,18 @@
 Pure logic on polars frames, so tests need no Google credentials and no network:
 
 1. **Duplicates first.** Pub/Sub delivers at least once, so the raw table may hold a message
-   twice, with the same `message_id`. Those copies are removed and reported (count and ids), not
+   twice. Two kinds of copy are one message, removed and reported (count and message ids), not
    failed: at-least-once delivery shows up as a number, not an error.
+   - **The same `message_id`:** Pub/Sub delivered it to the subscription again.
+   - **The same `replay_id` and `_event_seq` under another message id:** the client
+     re-published after a transient error, and the first attempt had landed too. `sim stream`
+     stamps each run's id on every message, and `_event_seq` is the row's place in its day, so
+     the pair names one message of one replay.
 2. **Then a multiset comparison** of the data columns: every landing row must appear in the
    warehouse as many times as in landing (landing itself has duplicate rows, ADR 0008), and no
-   warehouse row may be left over. A row published twice under two message ids (a second replay
-   of the day, or a publisher retry) is an extra row, and fails.
+   warehouse row may be left over. The same rows under another `replay_id` are a second replay
+   of the day: extra rows, and the check fails. A row with no `replay_id` (published before it
+   existed) is named by its message id alone.
 
 Rows are compared on a canonical text key, one per row, built the same way on both sides:
 decimals at scale 9 (BigQuery's NUMERIC scale; landing's decimal(18,2) widens exactly), instants
@@ -28,6 +34,7 @@ import polars as pl
 from expense_sim.avro import PRODUCER_FIELDS, SCHEMA_PATH
 
 NULL = "\\N"
+REPLAY = "_replay_id"  # the message's replay_id attribute, as bigquery.read_day names it
 SEP = "\x1f"
 KEY = "_row_key"
 SAMPLE = 5
@@ -95,9 +102,19 @@ class DayCompare:
 
 
 def dedupe_messages(warehouse: pl.DataFrame) -> tuple[pl.DataFrame, int, list[str]]:
-    """Keep the first row of each message_id; return it, the copies removed and a sample."""
-    copies = warehouse.filter(pl.col("message_id").is_duplicated())
-    kept = warehouse.unique(subset="message_id", keep="first", maintain_order=True)
+    """Keep the first row of each message; return it, the copies removed and a sample of the
+    copies' message ids. A message is its replay_id and _event_seq, or its message_id when it
+    has no replay_id (see the module's docstring)."""
+    if REPLAY in warehouse.columns:
+        by_replay = pl.concat_str(
+            pl.lit("replay "), pl.col(REPLAY), pl.lit(" seq "), pl.col("_event_seq").cast(pl.String)
+        )
+        name = pl.coalesce(by_replay, pl.lit("message ") + pl.col("message_id"))
+    else:
+        name = pl.col("message_id")
+    named = warehouse.with_columns(name.alias("_message"))
+    copies = named.filter(~pl.col("_message").is_first_distinct())  # the rows removed
+    kept = named.unique(subset="_message", keep="first", maintain_order=True).drop("_message")
     removed = warehouse.height - kept.height
     sample = copies["message_id"].unique(maintain_order=True).head(SAMPLE).to_list()
     return kept, removed, sample

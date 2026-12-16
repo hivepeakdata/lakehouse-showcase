@@ -342,6 +342,9 @@ PROJECT = "lhs-test"
 SCHEMA_ID = f"projects/{PROJECT}/schemas/lhs.transactions.v2"
 
 
+REPLAY_ID = "00000000-0000-4000-8000-000000000001"
+
+
 class FakeFuture:
     def __init__(self, error: Exception | None = None, done: bool = True) -> None:
         self.error, self.done = error, done
@@ -393,7 +396,9 @@ def pubsub_sink(
     spec = load_spec()
     schema_json = avro.avro_schema_json(spec, PLATFORM)
     publisher = FakePublisher(**publisher_kw)
-    sink = st.PubSubSink(PROJECT, schema_json, publisher, FakeSchemas(definition or schema_json))
+    sink = st.PubSubSink(
+        PROJECT, schema_json, REPLAY_ID, publisher, FakeSchemas(definition or schema_json)
+    )
     return sink, publisher
 
 
@@ -420,7 +425,7 @@ def test_pubsub_messages_are_the_kafka_bodies_without_the_registry_header(run: R
     assert {t for t, _, _ in publisher.published} == {f"projects/{PROJECT}/topics/lhs-transactions"}
     for _, data, attrs in publisher.published[:50]:
         record = avro.decode_plain(schema_json, data)
-        assert attrs == {"transaction_id": record["id"]}
+        assert attrs == {"transaction_id": record["id"], "replay_id": REPLAY_ID}
         assert record["_landing_date"] == DAY
 
 
@@ -452,9 +457,9 @@ def test_cli_pubsub_replays_a_day_as_plain_avro(monkeypatch, run: Run):
     made: list[st.PubSubSink] = []
     real = st.PubSubSink
 
-    def fake(project: str, schema_json: str) -> st.PubSubSink:
+    def fake(project: str, schema_json: str, replay_id: str) -> st.PubSubSink:
         publisher = FakePublisher()
-        made.append(real(project, schema_json, publisher, FakeSchemas(schema_json)))
+        made.append(real(project, schema_json, replay_id, publisher, FakeSchemas(schema_json)))
         made[-1].fake = publisher  # type: ignore[attr-defined]
         return made[-1]
 
@@ -466,6 +471,12 @@ def test_cli_pubsub_replays_a_day_as_plain_avro(monkeypatch, run: Run):
     published = made[0].fake.published  # type: ignore[attr-defined]
     assert len(published) == landing_day(run, DAY).height
     assert "lhs-transactions: exists" in result.output
+    # One run, one replay_id on every message, and a fresh one per run.
+    assert {attrs["replay_id"] for *_, attrs in published} == {made[0].replay_id}
+    again = CliRunner().invoke(cli.app, [*args, "--landing", str(run.landing), "--speed", "0"])
+    assert again.exit_code == 0, again.output
+    assert made[1].replay_id != made[0].replay_id
+    assert f"replay_id {made[0].replay_id}" in result.output
 
 
 def test_cli_pubsub_refuses_json_and_a_missing_project(monkeypatch):

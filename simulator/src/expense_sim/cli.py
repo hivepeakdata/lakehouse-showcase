@@ -197,7 +197,10 @@ def stream(
         # No registry framing: Pub/Sub checks the plain record against the topic's schema.
         schema_json = avro.avro_schema_json(s, platform)
         encoder = avro.AvroEncoder(schema_json, None)
-        sink = streaming.PubSubSink(project, schema_json)
+        # One id per run, on every message: tells a publisher retry from a second replay (D6).
+        replay_id = str(uuid.uuid4())
+        sink = streaming.PubSubSink(project, schema_json, replay_id)
+        typer.echo(f"pubsub: replay_id {replay_id}")
     elif value_format == "avro":
         schema_json = avro.avro_schema_json(s, platform)
         version_id = (

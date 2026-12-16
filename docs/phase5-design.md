@@ -601,11 +601,32 @@ Google's `cloud.google.com/.../docs` pages now redirect to `docs.cloud.google.co
   `400 INVALID_BINARY_AVRO_MESSAGE` from Pub/Sub, checked against revision `ee3b21ef`:
   `mcc-as-long` (a record with `mcc` retyped to long: "Ran out of data while parsing bytes")
   and `json` (a JSON body: "Invalid length"). Nothing reached the dead-letter subscription.
-- **Cost.** Billing data lags by up to a day, so this is the estimate until Cloud Billing shows
-  2026-12-16 (to be added then). The day is about 2,225 messages of a few hundred bytes, under
-  1 MB: Pub/Sub publish is inside the 10 GiB monthly free tier, the BigQuery subscription's
-  $50/TiB comes to well under a cent, and storage and the check's queries are inside
-  BigQuery's free tiers. The $10 budget alerts at 50%.
+- **Cost: an estimate, not yet measured** (note of 2026-12-16). Cloud Billing lags by up to a
+  day, and on 2026-12-16 it had nothing for the day yet. There is no billing export to
+  BigQuery, so the measured figure comes from the console (Billing > Reports, project
+  `lakehouse-showcase`, 2026-12-16), to be put here when it shows. The estimate: about 2,225
+  messages of a few hundred bytes, under 1 MB. Pub/Sub publish is inside the 10 GiB monthly free
+  tier, the BigQuery subscription's $50/TiB comes to well under a cent, and storage and the
+  check's queries are inside BigQuery's free tiers. The $10 budget alerts at 50%.
+
+### After review: publisher retries (2026-12-16)
+
+D6 says duplicate deliveries are reported, not failed. As first built, `gcp check` removed
+copies by `message_id` only. But when the Pub/Sub client re-publishes after a transient error
+and the first attempt had landed, the copy gets a new message id, so the check counted it as an
+extra row and failed, the same verdict as replaying the day twice.
+
+- `sim stream --sink pubsub` now stamps one `replay_id` per run (a UUID, printed at the start)
+  on every message, beside `transaction_id`. It is outside the seeded generators: it is not data.
+- `gcp check` reads it from `attributes` (`JSON_VALUE`, as `_replay_id`). A message is its
+  `replay_id` with `_event_seq`, the row's place in its day. Copies of one message are removed
+  and reported with their message ids. The same rows under another `replay_id` are a second
+  replay and fail as extra. A row without `replay_id` (2026-11-04's, published before it
+  existed) is its message id alone, as before. Re-run on 2026-11-04: ok, 2,225 and 2,225.
+- Why not dedupe on the data alone: landing has identical rows of its own (ADR 0008), which
+  must both arrive, so the data can't say which copy is a retry. Why not the client's own
+  dedup: Pub/Sub publishing has no idempotency key, and exactly-once delivery applies to pull
+  subscriptions, not to what the publisher sends.
 
 ## Sources
 

@@ -43,6 +43,7 @@ def as_bigquery(df: pl.DataFrame) -> pl.DataFrame:
         _landing_date=pl.lit(DAY),
         _event_seq=pl.int_range(pl.len(), dtype=pl.Int64),
         message_id=pl.format("m{}", pl.int_range(pl.len())),
+        _replay_id=pl.lit("r1"),
         publish_time=pl.lit(datetime(2026, 12, 16, tzinfo=UTC)),
     )
     for c in ("merchant_name", "merchant_descriptor"):
@@ -83,12 +84,38 @@ def test_landings_own_duplicate_rows_must_both_arrive():
     assert not r.ok and (r.missing, r.extra) == (1, 0) and r.missing_ids == ["t0"]
 
 
-def test_a_row_published_twice_under_two_message_ids_is_extra():
+def test_a_publisher_retry_is_a_duplicate_reported_not_failed():
+    """The client re-published after a transient error and both attempts landed: a new
+    message id, the same replay_id and _event_seq. One message, so one row."""
     day = landing()
     wh = as_bigquery(day)
+    retried = wh.head(1).with_columns(message_id=pl.lit("m-retry"))
+    r = compare.compare_day(DAY, day, pl.concat([wh, retried]), COLUMNS)
+    assert r.ok, r
+    assert r.duplicate_copies == 1 and r.duplicate_ids == ["m-retry"]
+    assert "1 duplicate deliveries removed" in r.summary("bigquery")
+
+
+def test_a_second_replay_of_the_day_is_extra_and_fails():
+    """The same rows again under another replay_id: the day was published twice."""
+    day = landing()
+    first = as_bigquery(day)
+    second = first.with_columns(
+        message_id=pl.format("n{}", pl.int_range(pl.len())), _replay_id=pl.lit("r2")
+    )
+    r = compare.compare_day(DAY, day, pl.concat([first, second]), COLUMNS)
+    assert not r.ok and (r.missing, r.extra) == (0, 4) and r.duplicate_copies == 0
+
+
+def test_without_replay_id_a_message_is_its_message_id():
+    """Rows published before replay_id existed: a new message id is a new message, extra."""
+    day = landing()
+    wh = as_bigquery(day).with_columns(pl.lit(None, dtype=pl.String).alias("_replay_id"))
     again = wh.head(1).with_columns(message_id=pl.lit("m-again"))
     r = compare.compare_day(DAY, day, pl.concat([wh, again]), COLUMNS)
     assert not r.ok and (r.missing, r.extra) == (0, 1) and r.duplicate_copies == 0
+    redelivered = compare.compare_day(DAY, day, pl.concat([wh, wh.head(1)]), COLUMNS)
+    assert redelivered.ok and redelivered.duplicate_copies == 1
 
 
 def test_a_changed_value_is_one_missing_and_one_extra():

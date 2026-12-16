@@ -346,6 +346,13 @@ class PubSubSink:
     ordering key: the landing tables are raw, so order doesn't matter there (D4). Event time is in
     the body (`updated_at`); Pub/Sub stamps its own `publish_time`.
 
+    Every message of one run also carries `replay_id`, the run's id. The client re-publishes a
+    message after a transient error, and if the first attempt had in fact landed, Pub/Sub keeps
+    both under two message ids. `replay_id` with `_event_seq` (the row's place in its day) names
+    the message itself, so `gcp check` can tell such a copy, which it reports, from a second
+    replay of the day, which it fails (D6). The caller chooses the id: it is not data, so it
+    sits outside the seeded generators.
+
     Credentials are the caller's application-default credentials: no key (D2). `publisher` and
     `schemas` are injected in tests; otherwise the google-cloud-pubsub clients (`uv sync --extra
     gcp`) are imported here, so the simulator's default install doesn't need them.
@@ -355,6 +362,7 @@ class PubSubSink:
         self,
         project: str,
         schema_json: str,
+        replay_id: str,
         publisher: object | None = None,
         schemas: object | None = None,
     ) -> None:
@@ -366,6 +374,7 @@ class PubSubSink:
             publisher = publisher or pubsub_v1.PublisherClient()
             schemas = schemas or pubsub_v1.SchemaServiceClient()
         self.project = project
+        self.replay_id = replay_id
         self._schema = json.loads(schema_json)
         self._publisher = publisher
         self._schemas = schemas
@@ -399,7 +408,10 @@ class PubSubSink:
     def produce(self, topic: str, message: Message) -> None:
         self._pending.append(
             self._publisher.publish(
-                self._path(topic), message.value, transaction_id=message.key.decode()
+                self._path(topic),
+                message.value,
+                transaction_id=message.key.decode(),
+                replay_id=self.replay_id,
             )
         )
 
