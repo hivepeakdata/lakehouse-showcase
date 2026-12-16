@@ -432,6 +432,10 @@ Google's `cloud.google.com/.../docs` pages now redirect to `docs.cloud.google.co
   default. Without an organization, the guard is off (`enforce_key_policy = false`), and what's
   left is that no identity but the owner exists and nothing creates keys. That is a weaker claim,
   and ADR 0049 has to say so. The owner decides which (runbook step 1).
+- **Decided 2026-12-16: an organization.** The owner set up Cloud Identity Free on the business
+  domain (domain verified by TXT record), so the project is created under it and
+  `enforce_key_policy = true` stays. No decision changes: D2's guard holds as designed. ADR 0049
+  records this when slice 1 lands.
 
 **D3, the subscriptions.**
 
@@ -569,7 +573,7 @@ Google's `cloud.google.com/.../docs` pages now redirect to `docs.cloud.google.co
 
 ### Still to do for "done when" (needs the owner)
 
-1. The owner's decision on D2's guard (organization or not), then runbook steps 1-7.
+1. Runbook steps 1-7 (D2 decided: an organization, through Cloud Identity Free).
 2. `terraform plan`, then the apply with the owner's OK. An empty plan after it also settles
    whether Pub/Sub took the `.avsc` as is (D4 above).
 3. `sim stream --sink pubsub --project <id> --create-only`, then one day:

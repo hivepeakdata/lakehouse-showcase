@@ -44,12 +44,30 @@ gcloud --version
 
 ## 2. Sign in, and find out whether you have an organization
 
+The owner chose to have one (D2, decided 2026-12-16): the business domain is a **Cloud Identity
+Free** account, so the project sits under an organization and the guard against keys is set.
+How that was done, for a rebuild:
+
+- Sign up for Cloud Identity Free with the business email (Google's Cloud Identity sign-up
+  page), before any Google Account exists on that address: an existing one becomes a
+  "conflicting account" to rename or transfer.
+- Verify the domain with the TXT record Google shows. With Cloudflare DNS, Google offers to add
+  it through Cloudflare. On 2026-12-16 that ended on an "Unauthorized Error 401" page, yet the
+  record had been created and the domain verified. If it hasn't, add it by hand: DNS > Records
+  > Add record, type `TXT`, name `@`, the `google-site-verification=...` value.
+- Don't change the MX records, and skip any offer to set up Gmail: that is for Workspace mail.
+  Cloud Identity only needs the TXT record.
+
+Then sign in with that business email:
+
 ```bash
 gcloud auth login
 gcloud organizations list
 ```
 
-`gcloud auth login` opens Google's own sign-in, with its own MFA. Then:
+`gcloud auth login` opens Google's own sign-in, with its own MFA. Google creates the
+organization when the domain's first project or billing account is created, so a fresh Cloud
+Identity account may list nothing until after step 3 or 4: check again before step 7. Then:
 
 - **An organization is listed** (your Workspace or Cloud Identity domain): create the project
   under it in step 3, and set `enforce_key_policy = true`. Setting the policy needs the
