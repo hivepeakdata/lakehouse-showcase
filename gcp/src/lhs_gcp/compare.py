@@ -120,6 +120,40 @@ class FailedFile:
     days: frozenset[date] | None  # the landing days its rows hold; None: unreadable
 
 
+@dataclass(frozen=True)
+class LoadEntry:
+    """One COPY_HISTORY row: a load of one file, by the pipe or by a manual COPY."""
+
+    name: str  # as COPY_HISTORY names it; compared by its last path segment
+    by_pipe: bool
+    status: str
+    error: str
+
+
+def unresolved(entries: list[LoadEntry]) -> list[LoadEntry]:
+    """The pipe's refusals that nothing has loaded since. A file counts as refused when the pipe
+    failed it and no entry, the pipe's or a manual COPY's, ever `Loaded` it: with
+    ON_ERROR = SKIP_FILE a load is all of a file or none of it, so one Loaded entry means its rows
+    are in. That is how a recovery (runbooks/gcp.md, `sf gcp-reload`) clears the check. A manual
+    COPY that fails on its own is not the pipe's refusal and fails nothing. One entry per file is
+    returned, the pipe's latest refusal."""
+    loaded = {_base(e.name) for e in entries if e.status == "Loaded"}
+    out: dict[str, LoadEntry] = {}
+    for e in entries:
+        if e.by_pipe and e.status != "Loaded" and _base(e.name) not in loaded:
+            out[_base(e.name)] = e
+    return list(out.values())
+
+
+def _base(name: str) -> str:
+    return name.rsplit("/", 1)[-1]
+
+
+def only_days(files: list[FailedFile], days: set[date]) -> bool:
+    """Every file was read, and holds exactly `days`: what a probe on its own day must show."""
+    return bool(files) and all(f.days is not None and set(f.days) == days for f in files)
+
+
 def files_failing(files: list[FailedFile], day: date) -> list[FailedFile]:
     """The refused files that fail `day`: those holding its rows, and those that can't be read
     (they might hold anything)."""

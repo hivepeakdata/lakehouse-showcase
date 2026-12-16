@@ -179,3 +179,33 @@ def test_non_utc_timestamps_are_refused():
     day = landing().with_columns(pl.col("updated_at").dt.replace_time_zone("America/Denver"))
     with pytest.raises(ValueError, match="must be UTC"):
         compare.row_keys(day, COLUMNS)
+
+
+def _e(name, by_pipe, status):
+    return compare.LoadEntry(name, by_pipe, status, "")
+
+
+def test_a_pipe_refusal_is_unresolved_until_something_loads_the_file():
+    refused = _e("f1.avro", True, "Load failed")
+    assert compare.unresolved([refused]) == [refused]
+    # A manual COPY that loaded it (the recovery) clears it, named with or without a path.
+    assert compare.unresolved([refused, _e("transactions/f1.avro", False, "Loaded")]) == []
+    # A manual COPY that failed too doesn't.
+    assert compare.unresolved([refused, _e("f1.avro", False, "Load failed")]) == [refused]
+
+
+def test_a_failed_manual_copy_alone_is_not_the_pipes_refusal():
+    assert (
+        compare.unresolved([_e("f2.avro", True, "Loaded"), _e("f2.avro", False, "Load failed")])
+        == []
+    )
+    assert compare.unresolved([_e("f3.avro", False, "Load failed")]) == []
+
+
+def test_only_days_needs_every_file_read_and_exactly_the_days():
+    d, other = DAY, date(2000, 1, 2)
+    f = lambda days: compare.FailedFile("f", "Load failed", "", days)  # noqa: E731
+    assert compare.only_days([f(frozenset({d}))], {d})
+    assert not compare.only_days([f(frozenset({d, other}))], {d})  # holds another day too
+    assert not compare.only_days([f(None)], {d})  # unreadable
+    assert not compare.only_days([], {d})

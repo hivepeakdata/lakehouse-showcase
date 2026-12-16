@@ -191,7 +191,12 @@ def pipe_refusal(
     for f in mine:
         typer.echo(f"refused after {time.monotonic() - start:.0f} s: {f.name} ({f.status})")
         typer.echo(f"    {f.error}")
-    others = compare.files_failing(mine, day + timedelta(days=1))
-    typer.echo(f"fails gcp check for {day}: yes; for any other day: {'yes' if others else 'no'}")
-    if others:
+    # "Only that day", directly: the file was read, and the days its rows hold are exactly the
+    # probe's. A file holding another day too would fail that day as well.
+    exact = compare.only_days(mine, {day})
+    held = ", ".join(sorted({str(d) for f in mine for d in (f.days or ())})) or "unreadable"
+    typer.echo(
+        f"the refused file holds landing days: {held}; exactly {day}: {'yes' if exact else 'NO'}"
+    )
+    if not exact:
         raise typer.Exit(1)

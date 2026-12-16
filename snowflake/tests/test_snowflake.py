@@ -264,3 +264,22 @@ def test_gcp_tfvars():
     out = gcp.tfvars({"storage_service_account": "a@x.iam.gserviceaccount.com",
                       "notification_service_account": "b@y.iam.gserviceaccount.com"})  # fmt: skip
     assert 'storage_service_account      = "a@x.iam.gserviceaccount.com"' in out
+
+
+def test_gcp_reload_is_the_pipes_own_statement_limited_to_the_files():
+    from lhs_sf import gcp
+
+    objects = gcp.render_step("objects", gcp.values("p"))
+    pipe = next(s for s in objects if s.startswith("CREATE PIPE"))
+    definition = pipe[pipe.index("COPY INTO") :]  # what DESC PIPE's definition holds
+    sql = gcp.reload_sql(definition, ["transactions/2026-12-16T21:21:09+00:00_35eb49.avro"])
+    assert sql.startswith("COPY INTO LHS_GCP.RAW.TRANSACTIONS")
+    assert "FILES = ('2026-12-16T21:21:09+00:00_35eb49.avro')" in sql
+    assert sql.index("FILES =") < sql.index("FILE_FORMAT") and "ON_ERROR = SKIP_FILE" in sql
+    assert 'TO_TIMESTAMP_NTZ($1:"authorized_at"::NUMBER, 6)' in sql  # the same transformation
+    scratch = gcp.reload_sql(definition, ["f.avro"], into="LHS_GCP.RAW.SCRATCH")
+    assert scratch.startswith("COPY INTO LHS_GCP.RAW.SCRATCH") and "FILES = ('f.avro')" in scratch
+    with pytest.raises(ValueError):
+        gcp.reload_sql(definition, ["it's.avro"])
+    with pytest.raises(ValueError):
+        gcp.reload_sql("SELECT 1", ["f.avro"])

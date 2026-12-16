@@ -135,3 +135,47 @@ def tfvars(accounts: dict[str, str]) -> str:
         f"{json.dumps(accounts['notification_service_account'])}\n"
         "}\n"
     )
+
+
+# --- recovering a file the pipe refused (runbooks/gcp.md) -----------------------------------------
+
+PIPE = "LHS_GCP.RAW.TRANSACTIONS_PIPE"
+TABLE = "LHS_GCP.RAW.TRANSACTIONS"
+
+
+def reload_sql(definition: str, files: list[str], into: str | None = None) -> str:
+    """The pipe's own COPY statement (DESC PIPE's `definition`) limited to `files`, so a reload
+    uses exactly the pipe's columns, transformation, file format and ON_ERROR = SKIP_FILE, never a
+    hand-copied one. FILES names are relative to the stage's URL (it ends in a `/`). `into`
+    retargets it (a scratch table, to prove a load without touching the real one)."""
+    names = [f.rsplit("/", 1)[-1] for f in files]
+    if not names or any("'" in n for n in names):
+        raise ValueError(f"bad file names: {files!r}")
+    sql = definition.strip().rstrip(";")
+    head = f"COPY INTO {TABLE}"
+    if not sql.upper().startswith(head.upper()):
+        raise ValueError("not the pipe's COPY INTO statement")
+    at = sql.upper().rfind("FILE_FORMAT")
+    if at < 0:
+        raise ValueError("no FILE_FORMAT in the pipe's statement")
+    listed = ", ".join(f"'{n}'" for n in names)
+    sql = f"{sql[:at]}FILES = ({listed})\n  {sql[at:]}"
+    if into:
+        sql = f"COPY INTO {into}" + sql[len(head) :]
+    return sql
+
+
+def loaded_files(con, files: list[str]) -> list[str]:
+    """Those of `files` that some load (the pipe's or a manual COPY) already Loaded, in the
+    14 days COPY_HISTORY keeps: reloading one would duplicate its rows, since COPY INTO doesn't
+    read the pipe's load metadata."""
+    from lhs_sf.conn import query
+
+    names = {f.rsplit("/", 1)[-1] for f in files}
+    rows = query(
+        con,
+        f"SELECT file_name FROM TABLE(LHS_GCP.INFORMATION_SCHEMA.COPY_HISTORY(TABLE_NAME => "
+        f"'{TABLE}', START_TIME => DATEADD(day, -14, CURRENT_TIMESTAMP()))) "
+        "WHERE status = 'Loaded'",
+    )
+    return sorted({r[0].rsplit("/", 1)[-1] for r in rows} & names)

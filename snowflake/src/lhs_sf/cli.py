@@ -68,6 +68,27 @@ def _setup_gcp(con, args: argparse.Namespace) -> None:
     gcp.run_step(con, "objects", values)
 
 
+def cmd_gcp_reload(args: argparse.Namespace) -> None:
+    """Load files the pipe refused, after the cause is fixed (runbooks/gcp.md, ADR 0052)."""
+    from lhs_sf import gcp
+    from lhs_sf.conn import connect, query
+
+    con = connect(warehouse=config.WAREHOUSE)
+    cur = con.cursor()
+    cur.execute(f"DESC PIPE {gcp.PIPE}")
+    cols = [d[0].lower() for d in cur.description]
+    definition = dict(zip(cols, cur.fetchone(), strict=True))["definition"]
+    already = gcp.loaded_files(con, args.files)
+    if already and not args.into:
+        sys.exit(f"already loaded (a reload would duplicate their rows): {', '.join(already)}")
+    sql = gcp.reload_sql(definition, args.files, args.into)
+    print(sql)
+    if args.dry_run:
+        return
+    for row in query(con, sql):
+        print(row)
+
+
 def cmd_semantic(args: argparse.Namespace) -> None:
     from lhs_sf import semantic
 
@@ -162,6 +183,11 @@ def main() -> None:
     s.add_argument("--aws-account-id", help="default: from lhs-showcase-readonly")
     s.add_argument("--gcp-project", help="phase 5's GCP project (default: $LHS_GCP_PROJECT)")
 
+    r = sub.add_parser("gcp-reload", help="load files the pipe refused, once fixed (phase 5)")
+    r.add_argument("files", nargs="+", help="file names as COPY_HISTORY gives them")
+    r.add_argument("--dry-run", action="store_true", help="print the statement only")
+    r.add_argument("--into", help="another table (a scratch copy), for a proof")
+
     m = sub.add_parser("semantic", help="generate the semantic view's YAML and create the view")
     m.add_argument("--write", action="store_true", help="only write semantic/lhs_gold.yaml")
     m.add_argument("--check", action="store_true", help="fail if the YAML is stale")
@@ -188,6 +214,7 @@ def main() -> None:
     {
         "setup": cmd_setup,
         "semantic": cmd_semantic,
+        "gcp-reload": cmd_gcp_reload,
         "check": cmd_check,
         "pii": cmd_pii,
         "ask": cmd_ask,

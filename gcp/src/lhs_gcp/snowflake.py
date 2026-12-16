@@ -15,7 +15,7 @@ from datetime import date
 
 import polars as pl
 
-from lhs_gcp.compare import REPLAY, FailedFile
+from lhs_gcp.compare import REPLAY, FailedFile, LoadEntry, unresolved
 
 CONNECTION = os.environ.get("LHS_SF_CONNECTION", "lhs")
 ROLE, WAREHOUSE = "LHS_GCP_CHECK", "LHS_WH"
@@ -92,16 +92,22 @@ def file_days(con, name: str) -> frozenset[date] | None:
 
 
 def failed_files(con) -> list[FailedFile]:
-    """Every file the pipe refused in COPY_HISTORY's window, with the days each held."""
+    """Every file the pipe refused in COPY_HISTORY's window and nothing has loaded since
+    (compare.unresolved), with the days each held. COPY_HISTORY lists the pipe's loads and manual
+    COPY loads (PIPE_NAME null); LHS_GCP_CHECK holds MONITOR on the pipe, so the pipe's name is
+    never masked as null."""
     rows = _query(
         con,
-        "SELECT file_name, status, COALESCE(first_error_message, '') "
+        "SELECT file_name, pipe_name IS NOT NULL, status, COALESCE(first_error_message, '') "
         "FROM TABLE(LHS_GCP.INFORMATION_SCHEMA.COPY_HISTORY("
         f"TABLE_NAME => '{TABLE}', "
         f"START_TIME => DATEADD(day, -{HISTORY_DAYS}, CURRENT_TIMESTAMP()))) "
-        "WHERE pipe_name IS NOT NULL AND status <> 'Loaded' ORDER BY last_load_time",
+        "ORDER BY last_load_time",
     )
-    return [FailedFile(name, status, error, file_days(con, name)) for name, status, error in rows]
+    entries = [LoadEntry(name, bool(pipe), status, error) for name, pipe, status, error in rows]
+    return [
+        FailedFile(e.name, e.status, e.error, file_days(con, e.name)) for e in unresolved(entries)
+    ]
 
 
 def pipe_status(con) -> dict:
