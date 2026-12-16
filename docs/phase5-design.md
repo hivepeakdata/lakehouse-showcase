@@ -898,8 +898,13 @@ policy's runbook text.
     The topic has no message storage policy and the organization no resource-location policy,
     so Pub/Sub keeps messages in the region nearest the publisher, here the owner's machine.
     D1 says regional resources go in `us-west1`; a topic's `message_storage_policy` with
-    `allowed_persistence_regions = ["us-west1"]` would hold messages there too. Not changed in
-    this slice: it is a follow-up for the owner to decide (it routes publishes to us-west1).
+    `allowed_persistence_regions = ["us-west1"]` holds messages there too. **Pinned the same
+    day** (the owner's choice): all three topics (`lhs-transactions`, `lhs-transactions-dead`,
+    `lhs-gcs-notify`), apply 0 added, 3 changed in place, 0 destroyed; the next plan empty, and
+    `gcloud pubsub topics describe` shows `us-west1` for each. Persistence only, without
+    `enforce_in_transit`: a publish from anywhere is still accepted and stored in us-west1. Not
+    yet seen on a message: the next publish's `region` label in the metrics should say
+    `us-west1`.
   - Snowflake's notification channel was cold again: the drill's file was loaded four minutes
     after it was written, and the dead-letter probe's announcement sat 194 s before Snowflake
     pulled it. Both under the stall threshold.

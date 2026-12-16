@@ -17,6 +17,13 @@ resource "google_pubsub_schema" "transactions" {
 resource "google_pubsub_topic" "transactions" {
   name = "lhs-transactions"
 
+  # Messages are stored in us-west1 only (D1). Without this Pub/Sub keeps them in the region
+  # nearest the publisher: the stall drill's message sat in us-south1 (phase 5 design, "As built:
+  # slice 3"). Persistence only: publishes from elsewhere are still accepted and routed here.
+  message_storage_policy {
+    allowed_persistence_regions = [var.region]
+  }
+
   # A message that matches no revision is refused at publish with INVALID_ARGUMENT (G6).
   schema_settings {
     schema   = google_pubsub_schema.transactions.id
@@ -28,6 +35,13 @@ resource "google_pubsub_topic" "transactions" {
 # is the original bytes plus attributes saying why.
 resource "google_pubsub_topic" "dead" {
   name = "lhs-transactions-dead"
+
+  # Messages are stored in us-west1 only (D1). Without this Pub/Sub keeps them in the region
+  # nearest the publisher: the stall drill's message sat in us-south1 (phase 5 design, "As built:
+  # slice 3"). Persistence only: publishes from elsewhere are still accepted and routed here.
+  message_storage_policy {
+    allowed_persistence_regions = [var.region]
+  }
 
   depends_on = [google_project_service.this]
 }

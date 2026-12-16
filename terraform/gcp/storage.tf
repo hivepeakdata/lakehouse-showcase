@@ -115,6 +115,13 @@ resource "google_pubsub_subscription" "gcs" {
 resource "google_pubsub_topic" "gcs_notify" {
   name = "lhs-gcs-notify"
 
+  # Messages are stored in us-west1 only (D1). Without this Pub/Sub keeps them in the region
+  # nearest the publisher: the stall drill's message sat in us-south1 (phase 5 design, "As built:
+  # slice 3"). Persistence only: publishes from elsewhere are still accepted and routed here.
+  message_storage_policy {
+    allowed_persistence_regions = [var.region]
+  }
+
   depends_on = [google_project_service.this]
 }
 
