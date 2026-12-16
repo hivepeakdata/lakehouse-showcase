@@ -13,7 +13,8 @@ choice, say why in the PR/commit description, and propose an ADR in `docs/adr/` 
 ```
 simulator/        Python data simulator (uv project), complete
   config/platforms.yml   the spec: tables, columns, volumes, distributions (source of truth)
-  src/expense_sim/       package; stream.py is `sim stream`, the Kafka replay (ADR 0030);
+  src/expense_sim/       package; stream.py is `sim stream`, the Kafka replay (ADR 0030),
+                         and `--sink pubsub` for phase 5 (the `gcp` extra);
                          avro.py the Avro contract and registry wire format (ADR 0041)
   tests/                 spec tests + invariant tests
   kafka/                 local single-broker Kafka (docker compose) and check_order.py for an
@@ -25,6 +26,9 @@ terraform/        AWS infrastructure (S3 landing and bronze complete; silver/gol
   lakehouse/             member account: buckets, workload roles, Glue databases, bronze jobs,
                          Athena workgroups, truth tables, S3 access logs (ADR 0028).
                          Destroyed after demos.
+  gcp/                   phase 5: the GCP project's Pub/Sub topic on the generated contract,
+                         BigQuery subscription and dataset, dead-letter topic, lhs-check, the
+                         key-creation guard, budget. State in the AWS state bucket. Disposable.
 scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011), registering truth's
                   partitions in Glue with truth_partitions.py (ADR 0025); dbt_run.sh (D9);
                   image_push.sh: build and push the ECS task image (ADR 0022);
@@ -58,7 +62,7 @@ docs/
   phase5-design.md       phase 5 (decided 2026-12-16, ADRs 0048-0053): GCP ingestion, Pub/Sub
                          fanning out to BigQuery and to Snowflake through Snowpipe, no keys,
                          landing == BigQuery == Snowflake; optional slice 5, a Beam pipeline
-                         run once on Dataflow (not started)
+                         run once on Dataflow (slice 1 built and applied 2026-12-16)
   agent-eval.md          phase 4 slice 4's results: accuracy per arm and band, every failure
                          with its reason, cost per question (ADR 0046); slice 5's comparison
                          with Cortex Analyst (ADR 0047)
@@ -120,6 +124,9 @@ snowflake/        phase 4 slice 5 (uv): Snowflake reads masked lhs_gold through 
   semantic/lhs_gold.yaml the semantic view, generated from dbt by `sf semantic` (CI checks it)
   src/lhs_sf/            setup, semantic, check (fingerprint), pii (proof), cortex (the harness's
                          Cortex backend), cli (`sf`)
+gcp/              phase 5 (uv): `gcp check` (landing == BigQuery, row for row, duplicates
+                  reported) and `gcp refuse` (bad messages refused at publish); the only
+                  package importing Google's clients besides the simulator's Pub/Sub sink
 .mcp.json         Claude Code's config for the agent's MCP server (`agent serve`)
 ```
 
