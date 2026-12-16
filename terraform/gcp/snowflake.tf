@@ -13,6 +13,14 @@
 # (people, and the service agents of our resources: Pub/Sub's, Cloud Storage's) plus exactly
 # Snowflake's two service accounts. As tight as before, with two named exceptions in code
 # (phase 5 design, "As built: slice 2"; the owner chose this 2026-12-16).
+#
+# Google's service agents are named too. Google's page lists "all service agents associated with
+# resources in your organization" among what an organization principal set allows, but says so
+# without tying it to this constraint, and its legacy section says service agents "aren't
+# considered part of your organization" (restrict-domains and domain-restricted-sharing, read
+# 2026-12-16; no update date shown). Every agent binding here was made while the legacy policy
+# still applied, so nothing had tested the managed one, and a rebuild must not depend on an
+# untested reading. Naming the agents costs nothing.
 resource "google_org_policy_policy" "legacy_domains_off" {
   count  = var.snowflake_gcs == null ? 0 : 1
   name   = "projects/${var.project_id}/policies/iam.allowedPolicyMemberDomains"
@@ -39,9 +47,12 @@ resource "google_org_policy_policy" "allowed_members" {
         allowedPrincipalSets = [
           "//cloudresourcemanager.googleapis.com/organizations/${data.google_project.this.org_id}",
         ]
-        allowedMemberSubjects = [
-          for e in values(var.snowflake_gcs) : "serviceAccount:${e}"
-        ]
+        allowedMemberSubjects = concat(
+          [for e in values(var.snowflake_gcs) : "serviceAccount:${e}"],
+          # Google's own service agents that this root grants roles to, named rather than
+          # trusted to the organization's principal set (see above).
+          [local.pubsub_agent, data.google_storage_project_service_account.gcs.member],
+        )
       })
     }
   }
