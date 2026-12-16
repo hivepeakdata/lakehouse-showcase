@@ -65,7 +65,8 @@ docs/
   phase5-design.md       phase 5 (decided 2026-12-16, ADRs 0048-0053): GCP ingestion, Pub/Sub
                          fanning out to BigQuery and to Snowflake through Snowpipe, no keys,
                          landing == BigQuery == Snowflake; optional slice 5, a Beam pipeline
-                         run once on Dataflow (slices 1 and 2 built and applied 2026-12-16)
+                         run once on Dataflow (slices 1-3 built 2026-12-16: complete; 4 and 5
+                         optional, not started)
   agent-eval.md          phase 4 slice 4's results: accuracy per arm and band, every failure
                          with its reason, cost per question (ADR 0046); slice 5's comparison
                          with Cortex Analyst (ADR 0047)
@@ -144,6 +145,9 @@ complete too: its slices 1-4 passed 2026-12-03 to 12-05 (`docs/streaming-design.
 Phase 3 is complete: slices 1-5 built 2026-12-07 to 12-08 (CI, contracts, PII governance, the
 Kafka contract, which moved the stream to Avro on `lhs.transactions.v2`, ADR 0041, and the cost
 write-up, `docs/cost.md`).
+Phase 5's required slices are complete: 1-3 built 2026-12-16 (Pub/Sub on the generated contract
+into BigQuery and, through Snowpipe, Snowflake; `gcp check`; alerts; cost in `docs/cost.md` 3c;
+ADRs 0048-0052, 0054). Slices 4 and 5 are optional and not started.
 Change any of them only to fix a bug or when a later phase needs something, and then follow the
 matching "Working on ..." section below.
 
@@ -313,6 +317,42 @@ matching "Working on ..." section below.
   (`agent/eval-out/spend-slice5.json`) and the owner's cap. The trial ends 30 days after
   sign-up (2026-12-09) or at $400; remind the owner what stops then.
 
+## Working on phase 5 (GCP ingestion: gcp/, terraform/gcp, snowflake/sql/30_gcp.sql)
+
+- Read `docs/phase5-design.md` (D1-D9 and the "As built" sections) and ADRs 0048-0052 and 0054
+  first. One build slice at a time; decisions recorded there are settled; if one looks wrong,
+  say so instead of working around it.
+- No service account keys, ever (ADR 0049): the project's org policy refuses them. People use
+  `gcloud auth login` and application-default credentials; workloads are keyless service
+  accounts; `gcp check` reads BigQuery as `lhs-check` by impersonation; Snowflake reaches GCP as
+  its own two service accounts, granted in `terraform/gcp/snowflake.tf`. A grant to anyone
+  outside the organization goes through `iam.managed.allowedPolicyMembers` by name; never turn
+  the constraint off.
+- The Pub/Sub schema is `contracts/kafka/lhs.transactions.v2.avsc` itself, read with `file()`
+  (ADR 0051); BigQuery's columns are derived from it in HCL and Snowflake's by `sf setup`. Never
+  hand-copy a column list; a contract change follows ADR 0036 (CI and the major-version rule).
+- Raw tables keep duplicates (`lhs_gcp.transactions_raw`, `LHS_GCP.RAW.TRANSACTIONS`); dedup is
+  a query on `replay_id` with `_event_seq` (or `message_id`), never a change to raw (D5).
+- `gcp check` must pass on both sides for every replayed day (ADR 0052). A day is replayed once:
+  a second replay of it is a failure, so use a new day. Probes use days no replay publishes
+  (2000-01-01 to 2000-01-03) and carry a `probe` attribute.
+- Snowflake objects only from `snowflake/sql/30_gcp.sql` by `sf setup gcp-trust` and `sf setup
+  gcp`; never by hand. Never `CREATE OR REPLACE` the pipe: it drops the load history and
+  reloads every file in the bucket (ADR 0050). Recover a refused file with `sf gcp-reload`
+  (runbook), never by re-replaying the day.
+- Alerts (ADR 0054): "stalled" (oldest unacked message over 10 minutes on the two delivery
+  subscriptions or Snowflake's notification subscription) and "dead-lettered", by email.
+  `drill_stall_gcs` is for the stall drill only; never leave it true.
+- Changing GCP infrastructure follows the Terraform rules above: `fmt`, `validate` and `plan`
+  freely; every `apply` (the drill's included) needs the owner's OK in chat with the plan
+  summary. The project, its billing link and the organization's roles are the owner's
+  (`docs/runbooks/gcp.md`).
+- Nothing in the path bills by the hour: it can stay up between demos. The Snowflake trial ends
+  about 2027-01-08 (or at $400): then the stall alert opens on `lhs-gcs-notify-snowflake` while
+  files arrive; destroy `terraform/gcp` or rebuild Snowflake (ADR 0047). Remind the owner.
+- Tests: pytest, no network, no Google or Snowflake credentials (ADR 0035): fakes for the
+  publisher, subscriber and readers.
+
 ## Working on Terraform and AWS
 
 - Read `docs/s3-landing-design.md` and ADRs 0009-0012 first (and `docs/bronze-design.md` or
@@ -437,6 +477,26 @@ uv run sf setup objects && uv run sf semantic
 uv run sf check                           # Snowflake's fingerprint == Athena's, every gold table
 uv run sf pii                             # masked emails; lhs_gold_pii, silver, truth refused
 uv run sf eval --cap 12                   # the key's questions through Cortex Analyst (credits)
+```
+
+```bash
+cd gcp                                    # phase 5 (uv); the simulator's `gcp` extra for publishing
+uv sync
+uv run pytest                             # no network, no credentials
+uv run ruff check . && uv run ruff format .
+gcloud auth application-default login     # once; no keys (runbooks/gcp.md)
+export LHS_GCP_PROJECT=<project_id>
+# replay a day (from simulator/), then check it on both sides
+(cd ../simulator && uv sync --extra gcp && \
+  uv run sim stream --sink pubsub --project $LHS_GCP_PROJECT --create-only && \
+  uv run sim stream --sink pubsub --project $LHS_GCP_PROJECT --from 2026-11-05 \
+      --landing s3://lhs-<acct>-landing --speed 0)      # read-only AWS credentials
+uv run gcp check --from 2026-11-05 --landing s3://lhs-<acct>-landing
+uv run gcp refuse                         # bad messages refused at publish
+uv run gcp dead-letter                    # a message BigQuery can't store, dead-lettered (alerts)
+uv run gcp pipe-refusal                   # a file Snowflake's pipe refuses
+uv run gcp stall-drill                    # with drill_stall_gcs = true applied (owner's OK)
+cd ../snowflake && uv run sf gcp-reload '<file>' --dry-run   # recover a refused file
 ```
 
 ```bash
