@@ -65,8 +65,8 @@ docs/
   phase5-design.md       phase 5 (decided 2026-12-16, ADRs 0048-0053): GCP ingestion, Pub/Sub
                          fanning out to BigQuery and to Snowflake through Snowpipe, no keys,
                          landing == BigQuery == Snowflake; optional slice 5, a Beam pipeline
-                         run once on Dataflow (slices 1-3 built 2026-12-16: complete; 4 and 5
-                         optional, not started)
+                         run once on Dataflow (slices 1-3 built 2026-12-16: complete; slice 4,
+                         the keyless freshness function, built 2026-12-17; 5 not started)
   agent-eval.md          phase 4 slice 4's results: accuracy per arm and band, every failure
                          with its reason, cost per question (ADR 0046); slice 5's comparison
                          with Cortex Analyst (ADR 0047)
@@ -126,7 +126,9 @@ snowflake/        phase 4 slice 5 (uv): Snowflake reads masked lhs_gold through 
   sql/                   10_trust.sql (volume, catalog integration), 20_objects.sql (linked db,
                          warehouse, LHS_ANALYST role, LHS_CORTEX service user), applied by `sf setup`;
                          30_gcp.sql (phase 5: GCS integrations, LHS_GCP.RAW.TRANSACTIONS, the
-                         auto-ingest pipe, LHS_GCP_CHECK), by `sf setup gcp-trust` then `gcp`
+                         auto-ingest pipe, LHS_GCP_CHECK), by `sf setup gcp-trust` then `gcp`;
+                         40_freshness.sql (slice 4: LHS_FRESHNESS, a workload-identity service
+                         user, read-only), by `sf setup freshness --subject <unique id>`
   semantic/lhs_gold.yaml the semantic view, generated from dbt by `sf semantic` (CI checks it)
   src/lhs_sf/            setup, semantic, check (fingerprint), pii (proof), cortex (the harness's
                          Cortex backend), cli (`sf`)
@@ -135,6 +137,8 @@ gcp/              phase 5 (uv): `gcp check` (landing == BigQuery == Snowflake, r
                   `gcp refuse` (bad messages refused at publish), `gcp dead-letter` and
                   `gcp pipe-refusal` (messages the schema accepts and a warehouse can't store);
                   the only package importing Google's clients besides the simulator's sink
+  freshness/             slice 4's Cloud Run function (ADR 0055): freshness.py (the rules, no
+                         clients), main.py (BigQuery, Snowflake and S3 reached keylessly)
 .mcp.json         Claude Code's config for the agent's MCP server (`agent serve`)
 ```
 
@@ -147,7 +151,8 @@ Kafka contract, which moved the stream to Avro on `lhs.transactions.v2`, ADR 004
 write-up, `docs/cost.md`).
 Phase 5's required slices are complete: 1-3 built 2026-12-16 (Pub/Sub on the generated contract
 into BigQuery and, through Snowpipe, Snowflake; `gcp check`; alerts; cost in `docs/cost.md` 3c;
-ADRs 0048-0052, 0054). Slices 4 and 5 are optional and not started.
+ADRs 0048-0052, 0054). Optional slice 4, the cross-cloud freshness function, was built
+2026-12-17 (ADR 0055); optional slice 5 is not started.
 Change any of them only to fix a bug or when a later phase needs something, and then follow the
 matching "Working on ..." section below.
 
@@ -319,7 +324,7 @@ matching "Working on ..." section below.
 
 ## Working on phase 5 (GCP ingestion: gcp/, terraform/gcp, snowflake/sql/30_gcp.sql)
 
-- Read `docs/phase5-design.md` (D1-D9 and the "As built" sections) and ADRs 0048-0052 and 0054
+- Read `docs/phase5-design.md` (D1-D9 and the "As built" sections) and ADRs 0048-0052, 0054 and 0055
   first. One build slice at a time; decisions recorded there are settled; if one looks wrong,
   say so instead of working around it.
 - No service account keys, ever (ADR 0049): the project's org policy refuses them. People use
@@ -350,6 +355,17 @@ matching "Working on ..." section below.
 - Nothing in the path bills by the hour: it can stay up between demos. The Snowflake trial ends
   about 2027-01-08 (or at $400): then the stall alert opens on `lhs-gcs-notify-snowflake` while
   files arrive; destroy `terraform/gcp` or rebuild Snowflake (ADR 0047). Remind the owner.
+- The freshness function (ADR 0055) runs hourly and is the one thing in the path on a clock
+  (cents a month). It reaches AWS (`lhs-freshness`, trusted only by its service account's
+  unique id), Snowflake (`LHS_FRESHNESS`, workload identity) and BigQuery with no key. Replay
+  only days on or before AWS's newest `done/` marker, or every run is stale. The trial's end,
+  or its credit running out early, is `snowflake_until` in `terraform.tfvars` (then Snowflake
+  is retired, not an error). Set `freshness_paused = true` and apply before destroying
+  `terraform/lakehouse`, or it alerts on a missing role.
+- `LHS_WH` is an adaptive warehouse, billed per query with no idle time or 60 s minimum (found
+  in slice 4); earlier estimates that assumed a standard X-Small are marked as corrected.
+- Terraform here needs both `aws sso login --sso-session lhs` and `gcloud auth
+  application-default login` (separate from `gcloud auth login`); both expire within a day.
 - Tests: pytest, no network, no Google or Snowflake credentials (ADR 0035): fakes for the
   publisher, subscriber and readers.
 
@@ -497,6 +513,7 @@ uv run gcp dead-letter                    # a message BigQuery can't store, dead
 uv run gcp pipe-refusal                   # a file Snowflake's pipe refuses
 uv run gcp stall-drill                    # with drill_stall_gcs = true applied (owner's OK)
 cd ../snowflake && uv run sf gcp-reload '<file>' --dry-run   # recover a refused file
+uv run sf setup freshness --subject <unique id>   # slice 4's service user (owner's OK)
 ```
 
 ```bash

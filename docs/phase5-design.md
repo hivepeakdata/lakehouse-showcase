@@ -1054,7 +1054,7 @@ Five applies, each with the owner's OK, and one Snowflake step:
    the build account had no read on it. The grant moved to that bucket (by name, from the project
    number), so **a rebuild on a new project needs two applies** (runbook 12). It also refused an
    absence condition of 0 s (`evaluation_missing_data` needs a duration: 60 s). 1b: the rest.
-2. `sf setup freshness --subject 118086551073554707620` (the user, with the owner's OK).
+2. `sf setup freshness --subject <unique id>` (from `terraform output freshness_trust`) (the user, with the owner's OK).
 3. `terraform/lakehouse`, the role and its list-only policy (2 added). A hand-run was then fresh
    (11-04 exempt, 11-05 checked, AWS's newest marker 2026-12-08). The same trust refused the
    owner's own Google identity token: only that service account gets in.
