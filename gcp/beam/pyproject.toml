@@ -1,0 +1,45 @@
+[project]
+name = "lhs-beam"
+version = "0.1.0"
+description = "Phase 5 slice 5: spend_by_minute in Apache Beam, tested on the DirectRunner, run once on Dataflow (ADR 0053)"
+# Dataflow needs the launcher's Python major.minor and Beam version to equal the workers'
+# (Beam's python-pipeline-dependencies page): 3.12 and 2.78.0, pinned exactly.
+requires-python = ">=3.12,<3.13"
+# No runtime dependencies in the wheel's metadata: the wheel is what Dataflow's workers pip-install
+# (--extra_package), and they have no internet (no public IP, no NAT, ADR 0053). Their container
+# already holds Beam 2.78.0 with its gcp extra and fastavro, so a declared requirement could only
+# make pip go looking. Beam is the `beam` group below, installed by every `uv sync`.
+dependencies = []
+
+[project.scripts]
+beam-spend = "lhs_beam.pipeline:main"
+
+[dependency-groups]
+beam = [
+    "apache-beam[gcp]==2.78.0",
+]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
+[tool.uv]
+default-groups = ["beam", "dev"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lhs_beam"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]

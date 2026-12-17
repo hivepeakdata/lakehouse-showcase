@@ -30,7 +30,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [simulator, spark, dbt, airflow, motherduck, agent, snowflake, gcp]
+        # gcp/beam: phase 5 slice 5's Beam pipeline on the DirectRunner (ADR 0053), its own uv
+        # project because Beam 2.78 pins pyarrow < 26 and gcp/ has 26.
+        project: [simulator, spark, dbt, airflow, motherduck, agent, snowflake, gcp, gcp/beam]
         include:
           # The simulator's cold run builds ~16 cached runs; the design doc's command builds
           # them in parallel (simulator slice 4, xdist with a file lock per run).

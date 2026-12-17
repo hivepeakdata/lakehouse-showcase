@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections import Counter
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -425,8 +425,24 @@ def test_pubsub_messages_are_the_kafka_bodies_without_the_registry_header(run: R
     assert {t for t, _, _ in publisher.published} == {f"projects/{PROJECT}/topics/lhs-transactions"}
     for _, data, attrs in publisher.published[:50]:
         record = avro.decode_plain(schema_json, data)
-        assert attrs == {"transaction_id": record["id"], "replay_id": REPLAY_ID}
+        stamp = record["updated_at"]
+        epoch = datetime(1970, 1, 1, tzinfo=stamp.tzinfo) if stamp else None
+        event_time = (stamp - epoch) // timedelta(milliseconds=1) if stamp else None
+        assert attrs == {
+            "transaction_id": record["id"],
+            "replay_id": REPLAY_ID,
+            "event_time": attrs["event_time"] if stamp is None else str(event_time),
+        }
         assert record["_landing_date"] == DAY
+
+
+def test_event_time_is_kafkas_timestamp_or_the_release_time():
+    """Every Pub/Sub message needs `event_time` (ADR 0053): updated_at in ms, as Kafka's message
+    timestamp; a row without updated_at gets its release time, never nothing."""
+    with_time = st.Message(b"k", b"v", 1_765_065_600_123, 1_765_065_600_123_456)
+    without = st.Message(b"k", b"v", None, 1_765_065_600_000_000)
+    assert st.event_time_ms(with_time) == 1_765_065_600_123
+    assert st.event_time_ms(without) == 1_765_065_600_000
 
 
 def test_pubsub_sink_checks_the_topic_terraform_made():

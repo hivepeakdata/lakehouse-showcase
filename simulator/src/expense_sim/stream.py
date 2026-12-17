@@ -135,7 +135,7 @@ def _epoch_us(day: date) -> int:
 class Message:
     key: bytes
     value: bytes
-    timestamp_ms: int
+    timestamp_ms: int | None  # updated_at; None when the row has none
     release_us: int
 
 
@@ -346,6 +346,14 @@ class PubSubSink:
     ordering key: the landing tables are raw, so order doesn't matter there (D4). Event time is in
     the body (`updated_at`); Pub/Sub stamps its own `publish_time`.
 
+    `event_time` is the event time again, in milliseconds since the epoch: the value Kafka's
+    message timestamp carries (ADR 0030). Phase 5 slice 5 needs it (ADR 0053): Dataflow's Pub/Sub
+    source takes an element's timestamp, and computes its watermark, only from an attribute, so
+    without it a replay of a past day would be judged on publish time and arrive entirely late.
+    The attribute must be on every message (the source can't place one without it), so a row
+    with no `updated_at` carries its release time instead: its landing day's midnight, or later
+    with a shuffle. Such a row has no event time in the body, and the aggregate leaves it out.
+
     Every message of one run also carries `replay_id`, the run's id. The client re-publishes a
     message after a transient error, and if the first attempt had in fact landed, Pub/Sub keeps
     both under two message ids. `replay_id` with `_event_seq` (the row's place in its day) names
@@ -412,6 +420,7 @@ class PubSubSink:
                 message.value,
                 transaction_id=message.key.decode(),
                 replay_id=self.replay_id,
+                event_time=str(event_time_ms(message)),
             )
         )
 
@@ -432,6 +441,13 @@ class PubSubSink:
                 self._failures.append(str(err))
         self._pending = []
         return undelivered
+
+
+def event_time_ms(message: Message) -> int:
+    """`updated_at` in ms (Kafka's timestamp); the release time when the row has none."""
+    if message.timestamp_ms is not None:
+        return message.timestamp_ms
+    return message.release_us // 1000
 
 
 def _enum_name(value: object) -> str:
