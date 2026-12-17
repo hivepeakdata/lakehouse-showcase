@@ -11,3 +11,9 @@ enforce_key_policy = true
 # }
 # phase 5 slice 3: where the alerts go (default: owner_member's address)
 # alert_email = "owner@example.com"
+# phase 5 slice 4: the freshness function (ADR 0055; runbooks/gcp.md, "The freshness function")
+# freshness_enabled = true
+# freshness_paused  = true   # until AWS's role and Snowflake's user exist
+# aws_account_id    = "111122223333"
+# snowflake_account = "ORGNAME-ACCOUNT"
+# snowflake_until   = "2027-01-08"   # the trial's end, or the day its credit ran out

@@ -22,3 +22,16 @@ output "gcs_notify_subscription" {
   description = "Snowflake's notification integration pulls this (GCP_PUBSUB_SUBSCRIPTION_NAME)"
   value       = google_pubsub_subscription.gcs_notify_snowflake.id
 }
+
+output "freshness_trust" {
+  description = "Slice 4: what AWS and Snowflake trust. gcp_freshness for terraform/lakehouse/terraform.tfvars, and the unique id for `sf setup freshness --subject`."
+  value = var.freshness_enabled ? {
+    subject  = google_service_account.freshness[0].unique_id
+    audience = local.freshness_aws_audience
+  } : null
+}
+
+output "freshness_function_uri" {
+  description = "Slice 4: the function's URL (invoke by hand with the owner's identity token)."
+  value       = var.freshness_enabled ? google_cloudfunctions2_function.freshness[0].service_config[0].uri : null
+}

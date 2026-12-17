@@ -283,3 +283,22 @@ def test_gcp_reload_is_the_pipes_own_statement_limited_to_the_files():
         gcp.reload_sql(definition, ["it's.avro"])
     with pytest.raises(ValueError):
         gcp.reload_sql("SELECT 1", ["f.avro"])
+
+
+def test_freshness_user_is_workload_identity_only_and_reads_one_table():
+    """Slice 4 (ADR 0055): no key, no password; SELECT on RAW.TRANSACTIONS and nothing else."""
+    sql = setup.render("40_freshness.sql", {"subject": "123456789012345678901"})
+    assert "$" not in sql
+    stmts = [" ".join(s.split()) for s in setup.statements(sql)]
+    user = next(s for s in stmts if s.startswith("CREATE USER"))
+    assert "TYPE = SERVICE" in user
+    assert "WORKLOAD_IDENTITY = (TYPE = GCP SUBJECT = '123456789012345678901')" in user
+    for secret in ("PASSWORD", "RSA_PUBLIC_KEY"):
+        assert secret not in sql
+    grants = [s for s in stmts if s.startswith("GRANT") and "TO ROLE LHS_FRESHNESS" in s]
+    assert sorted(g.split(" TO ")[0] for g in grants) == [
+        "GRANT SELECT ON TABLE LHS_GCP.RAW.TRANSACTIONS",
+        "GRANT USAGE ON DATABASE LHS_GCP",
+        "GRANT USAGE ON SCHEMA LHS_GCP.RAW",
+        "GRANT USAGE ON WAREHOUSE LHS_WH",
+    ]

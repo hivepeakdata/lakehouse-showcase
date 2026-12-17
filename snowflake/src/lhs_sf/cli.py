@@ -9,6 +9,7 @@ the owner's Identity Center profiles, as the other projects do.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 
 from lhs_sf import config
@@ -28,6 +29,9 @@ def cmd_setup(args: argparse.Namespace) -> None:
     from lhs_sf.conn import connect
 
     con = connect()
+    if args.step == "freshness":
+        _setup_freshness(con, args)
+        return
     if args.step in ("gcp-trust", "gcp"):
         _setup_gcp(con, args)
         return
@@ -66,6 +70,18 @@ def _setup_gcp(con, args: argparse.Namespace) -> None:
         print(gcp.tfvars(gcp.service_accounts(con)), end="")
         return
     gcp.run_step(con, "objects", values)
+
+
+def _setup_freshness(con, args: argparse.Namespace) -> None:
+    """Phase 5 slice 4: the freshness function's service user (40_freshness.sql, ADR 0055)."""
+    from lhs_sf import setup
+
+    if not args.subject or not re.fullmatch(r"[0-9]{10,30}", args.subject):
+        sys.exit(
+            "--subject is the function's service account unique id (10-30 digits): "
+            "terraform -chdir=terraform/gcp output -json freshness_trust"
+        )
+    setup.run_file(con, "40_freshness.sql", {"subject": args.subject})
 
 
 def cmd_gcp_reload(args: argparse.Namespace) -> None:
@@ -179,9 +195,10 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("setup", help="create Snowflake's objects from sql/ (ACCOUNTADMIN)")
-    s.add_argument("step", choices=["trust", "values", "objects", "gcp-trust", "gcp"])
+    s.add_argument("step", choices=["trust", "values", "objects", "gcp-trust", "gcp", "freshness"])
     s.add_argument("--aws-account-id", help="default: from lhs-showcase-readonly")
     s.add_argument("--gcp-project", help="phase 5's GCP project (default: $LHS_GCP_PROJECT)")
+    s.add_argument("--subject", help="freshness: the function's service account unique id")
 
     r = sub.add_parser("gcp-reload", help="load files the pipe refused, once fixed (phase 5)")
     r.add_argument("files", nargs="+", help="file names as COPY_HISTORY gives them")

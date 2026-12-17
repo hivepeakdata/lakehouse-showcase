@@ -6,6 +6,11 @@ terraform {
       source  = "hashicorp/google"
       version = "~> 8.12"
     }
+    # Zips gcp/freshness/ for the freshness function (slice 4), so `apply` alone ships the code.
+    archive = {
+      source  = "hashicorp/archive"
+      version = "~> 2.8"
+    }
   }
 
   # State lives in the AWS management account's state bucket, under its own key (phase 5 D1):

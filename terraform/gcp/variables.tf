@@ -74,3 +74,54 @@ variable "drill_stall_gcs" {
   type        = bool
   default     = false
 }
+
+variable "freshness_enabled" {
+  description = "Slice 4 (ADR 0055): the cross-cloud freshness function, its schedule and its alert. Needs aws_account_id and snowflake_account."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.freshness_enabled || (var.aws_account_id != null && var.snowflake_account != null)
+    error_message = "freshness_enabled needs aws_account_id and snowflake_account."
+  }
+}
+
+variable "freshness_paused" {
+  description = "Pause the freshness schedule and disable its alert: for building it in steps, or while the lakehouse root is destroyed (ADR 0012)."
+  type        = bool
+  default     = false
+}
+
+variable "aws_account_id" {
+  description = "The lakehouse-showcase AWS account: the freshness function assumes arn:aws:iam::<id>:role/lhs-freshness and lists lhs-<id>-ops/airflow/done/. Kept in terraform.tfvars."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.aws_account_id == null || can(regex("^[0-9]{12}$", var.aws_account_id))
+    error_message = "aws_account_id is 12 digits."
+  }
+}
+
+variable "snowflake_account" {
+  description = "The Snowflake account identifier the freshness function connects to (<org>-<account>, as in ~/.snowflake/connections.toml). Kept in terraform.tfvars."
+  type        = string
+  default     = null
+}
+
+variable "snowflake_until" {
+  description = "The last day the freshness function reads Snowflake: the trial's end (ADR 0047). If the $400 credit runs out first, set it to that day. After it, AWS and BigQuery only."
+  type        = string
+  default     = "2027-01-08"
+
+  validation {
+    condition     = can(regex("^\\d{4}-\\d{2}-\\d{2}$", var.snowflake_until))
+    error_message = "snowflake_until is a date, YYYY-MM-DD."
+  }
+}
+
+variable "freshness_exempt_days" {
+  description = "Replayed days the freshness check doesn't compare between BigQuery and Snowflake: 2026-11-04 was replayed before Snowflake's path existed (slice 2)."
+  type        = list(string)
+  default     = ["2026-11-04"]
+}

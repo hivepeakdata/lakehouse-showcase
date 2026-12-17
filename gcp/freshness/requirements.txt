@@ -1,0 +1,7 @@
+# The freshness function's dependencies (Cloud Run functions builds from this file), pinned to
+# the versions gcp/uv.lock resolves, so the tests and the deployed function use the same clients.
+functions-framework==3.*
+google-cloud-bigquery==3.47.2
+google-auth==2.63.7
+boto3==1.45.1
+snowflake-connector-python==5.4.0
