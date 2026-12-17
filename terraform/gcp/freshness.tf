@@ -119,9 +119,15 @@ resource "google_storage_bucket" "functions" {
   depends_on = [google_project_service.this]
 }
 
+# The build doesn't read our bucket: Cloud Functions' service agent copies the zip into a bucket
+# of its own, gcf-v2-sources-<project number>-<region>, and the build reads that copy. Found by
+# the first apply ("Access to bucket gcf-v2-sources-... denied. You must grant Storage Object
+# Viewer permission to lhs-freshness-build"). Google creates that bucket on the first deploy in
+# the region, even a failed one, so on a project rebuilt from nothing the first apply fails at
+# the function (and this grant) and a second apply completes (runbooks/gcp.md, section 12).
 resource "google_storage_bucket_iam_member" "freshness_build_reads_source" {
   count  = local.freshness
-  bucket = google_storage_bucket.functions[0].name
+  bucket = "gcf-v2-sources-${data.google_project.this.number}-${var.region}"
   role   = "roles/storage.objectViewer"
   member = google_service_account.freshness_build[0].member
 }
@@ -255,10 +261,10 @@ resource "google_cloud_scheduler_job" "freshness" {
   time_zone   = "Etc/UTC"
   paused      = var.freshness_paused
 
+  # No retry_config: retries default to 0, and the next hour is the retry. (Setting retry_count
+  # = 0 explicitly is a perpetual diff: Google stores no block for it. Found by the first plan
+  # after apply.)
   attempt_deadline = "180s"
-  retry_config {
-    retry_count = 0 # the next hour is the retry
-  }
 
   http_target {
     http_method = "POST"
@@ -328,7 +334,7 @@ resource "google_monitoring_alert_policy" "freshness" {
       ])
       comparison      = "COMPARISON_GT"
       threshold_value = 0
-      duration        = "0s"
+      duration        = "60s" # Monitoring refuses 0s with evaluation_missing_data (first apply)
 
       aggregations {
         alignment_period     = "3900s"
