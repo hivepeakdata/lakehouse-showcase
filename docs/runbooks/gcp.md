@@ -239,6 +239,58 @@ for 7 days.
   the file is written, Snowflake loads it, `gcp stall-drill` passes, and the incident closes.
   Finally `gcp check --from 2026-11-05` must still pass.
 
+## 12. The freshness function (phase 5 slice 4, ADR 0055)
+
+Every hour at :17 UTC, Cloud Scheduler calls `lhs-freshness`, a Cloud Run function that reads
+AWS's `done/` markers, BigQuery and Snowflake, with no key on any of them, and logs
+`fresh`, `stale` or `error`. **"lhs: clouds disagree (freshness)"** emails when a run isn't
+fresh, or when no run has happened for 3 hours.
+
+**Building it** (three applies and one Snowflake step; each apply with the owner's OK):
+
+1. In `terraform/gcp/terraform.tfvars`: `freshness_enabled = true`, `freshness_paused = true`,
+   `aws_account_id`, `snowflake_account` (`<org>-<account>`, from `~/.snowflake/connections.toml`).
+   Plan and apply: the function, its three service accounts, the schedule (paused) and the
+   alert policy (disabled).
+2. `terraform -chdir=terraform/gcp output -json freshness_trust` gives the service account's
+   unique id (`subject`) and the AWS audience. Put them in `terraform/lakehouse/terraform.tfvars`:
+   `gcp_freshness = { subject = "<unique id>", audience = "lhs-freshness-aws" }`. Plan (2 to
+   add: the role `lhs-freshness` and its list-only policy) and apply.
+3. In `snowflake/`: `uv run sf setup freshness --subject <unique id>` (as ACCOUNTADMIN, the
+   `lhs` connection): the service user `LHS_FRESHNESS` with `WORKLOAD_IDENTITY = (TYPE = GCP
+   ...)` and a role that reads `LHS_GCP.RAW.TRANSACTIONS` only.
+4. Run it once by hand, as yourself (an Owner may invoke it):
+   `curl -s -X POST -H "Authorization: Bearer $(gcloud auth print-identity-token)" "$(terraform -chdir=terraform/gcp output -raw freshness_function_uri)"`.
+   It answers `freshness fresh: ...`. Its log line is in Logs Explorer under resource "Cloud Run
+   Revision", `lhs-freshness`, `jsonPayload.event="lhs_freshness"`.
+5. `freshness_paused = false`, plan (the scheduler job and the alert policy change in place),
+   apply.
+
+**When the alert fires,** the log line's `problems` name the day and the rule:
+
+- `<day>: bigquery N messages, snowflake M`: a day the two warehouses don't agree on. Run
+  `gcp check --from <day>`: a file the pipe refused shows there (section 10); a stall shows as
+  the stall alert too (section 11).
+- `<day>: AWS has not finished it`: a day replayed to GCP that the batch pipeline hasn't
+  reached. `lhs_daily` is unscheduled since 2026-12-09, so replay only days on or before the
+  newest `done/` marker, or run the pipeline forward.
+- `snowflake unreadable`: before `snowflake_until`, the trial's $400 credit may have run out
+  early (it ends about 2027-01-08 or at $400). If so, set `snowflake_until` to that day and
+  apply: the function then checks AWS and BigQuery only and stops alerting on Snowflake. After
+  `snowflake_until` it never connects.
+- `aws unreadable`: the lakehouse root was destroyed (ADR 0012) or the role changed. Set
+  `freshness_paused = true` and apply until it is rebuilt.
+- "no freshness run for 3 hours": the schedule, the function or its build is broken. Cloud
+  Scheduler > `lhs-freshness` shows the last attempt and its HTTP status.
+
+**The drill** (slice 4: Snowflake's newest day held back; two applies, each with the OK):
+set `drill_stall_gcs = true` and apply (as in section 11), wait two minutes, replay a new day
+(`sim stream --sink pubsub --from <day> --speed 0`, a day never replayed before). BigQuery gets
+it at once, Snowflake doesn't; after the 30 minutes a day takes to settle, the next hourly run
+is stale (the stall alert also fires, at about 15 minutes: expected). Then `drill_stall_gcs =
+false` and apply: Snowflake loads the day, the next run is fresh, and the incident closes
+within about an hour. Finally `gcp check --from <day>` and `--from 2026-11-05` must pass.
+
 ## Taking it down
 
 `terraform destroy` in `terraform/gcp` removes everything in the project (dataset and table

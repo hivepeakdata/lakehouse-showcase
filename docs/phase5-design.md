@@ -929,6 +929,122 @@ a month, and about $1 a month for the alert policies from 2027-09-01 at the earl
 to read:** Billing > Reports for 2026-12-16, project `lakehouse-showcase`, once the day closes
 (from 2026-12-18), to put the billed figure beside the measured one.
 
+## As built: slice 4
+
+### The verify items (read 2026-12-16)
+
+D7 said to build the function only if both identity checks passed. Both did, from the vendors'
+pages and (for Snowflake's token) the connector's own code. No page showed a "last updated"
+date, so the read date is the date.
+
+**(a) AWS accepting a Google service account's ID token: passes.**
+
+- Google is a provider AWS federates with natively: the trust names `"Federated":
+  "accounts.google.com"` and needs no `aws_iam_openid_connect_provider` [A2].
+- For Google, AWS sets three condition keys from the token [A1]: `accounts.google.com:aud` from
+  `azp` when the token has one (otherwise from `aud`), `accounts.google.com:oaud` from `aud`,
+  and `accounts.google.com:sub` from `sub`. "When the `azp` field is set, the `aud` field
+  matches the `accounts.google.com:oaud` condition key."
+- A service account's ID token sets `azp`, so `:aud` is the account's unique id, `:oaud` the
+  audience the caller asked for, and `:sub` the unique id again; AWS's own walk-through pins all
+  three with `StringEquals` [A2]. So the role's trust is pinned to one service account by its
+  numeric unique id (never reused, unlike an email) and to one audience, `lhs-freshness-aws`.
+- `AssumeRoleWithWebIdentity` needs no AWS credentials (the token is the proof), and the member
+  account's region SCP exempts `sts:*` (`terraform/org/organization.tf`).
+
+**(b) Snowflake's workload identity federation for a Google service account: passes on the
+docs and the connector; settled on the trial by the first login.**
+
+- A Snowflake user of `TYPE = SERVICE` with `WORKLOAD_IDENTITY = (TYPE = GCP SUBJECT =
+  '<unique id>')` [S10, S11]. For GCP, SUBJECT is "the uniqueId property of the service account
+  ... 10 to 30 digits" [S11], unique across the account.
+- The Python connector connects with `authenticator='WORKLOAD_IDENTITY'` and
+  `workload_identity_provider='GCP'` (minimum 3.17.0; ours is 5.4.0) [S10, S12]. No page says
+  where the token comes from or for which audience. The installed connector's Rust core
+  (`sf_core/src/rest/snowflake/workload_identity/gcp.rs`, strings in the 5.4.0 wheel) calls
+  `.../computeMetadata/v1/instance/service-accounts/default/identity?audience=` on the metadata
+  server, with `snowflakecomputing.com` as the audience, so a Cloud Run function's attached
+  service account is the identity, with nothing to configure.
+- **Limits and restrictions:** the guide lists no edition, trial, cloud-hosting or region
+  restriction for GCP (the only cloud limit named is Azure sovereign clouds) and no preview
+  label [S10]. Nothing says either way whether an AWS-hosted account accepts a GCP identity, as
+  slice 2's auto-ingest question was open until tried. So the first login from the deployed
+  function settles it, before the alert is turned on (recorded under "Done when").
+
+### The owner's decisions (2026-12-16)
+
+Put to the owner with options. All four recommendations accepted:
+
+1. **"Fresh" is per-day agreement on what was replayed**, not "newest day per cloud". AWS's
+   `done/` markers are a watermark moving with the batch pipeline (only 2026-12-06, 12-07 and
+   12-08 exist; a backfill writes one marker for its last day, ADR 0023), while the warehouses
+   hold only replayed days (2026-11-04 in BigQuery only, 2026-11-05 in both). Newest-per-cloud
+   would disagree for good. The rules: every replayed day (probes excluded) that has settled
+   (newest publish 30 minutes old) has the same distinct-message count in BigQuery and Snowflake,
+   and AWS's newest marker is on or after it. 2026-11-04 is exempt from the count comparison.
+2. **Hourly** (at :17 UTC).
+3. **The drill holds Snowflake back:** `drill_stall_gcs = true` (slice 3's switch), replay a new
+   day, 2026-11-06, which reaches BigQuery and not Snowflake; then `false`, and Snowflake loads
+   it. The stall alert fires as well, which is expected.
+4. **The trial's end is a date,** `snowflake_until`, default 2027-01-08; after it Snowflake is
+   `retired`. If the $400 credit runs out first, Snowflake becomes unreachable early: the alert
+   text and the runbook say to set `snowflake_until` to that day.
+
+### LHS_WH is an adaptive warehouse (found 2026-12-16)
+
+Costing the hourly run meant knowing what a Snowflake query costs, and the repo's answer (one
+minute of an X-Small per resume, ADRs 0047, 0052, 0054) was wrong:
+
+- `SHOW WAREHOUSES` gives `LHS_WH` `type = ADAPTIVE`, with no size, no auto-suspend,
+  `query_throughput_multiplier = 9` and `max_query_performance_level = Small`. Adaptive
+  warehouses bill each query for the compute it uses, with no idle time [S13]. Two runs of the
+  freshness query five minutes apart found its state `ENABLED` throughout, never `SUSPENDED`
+  or `STARTED` as a standard warehouse reports.
+- **How:** `ACCOUNT_USAGE.QUERY_HISTORY` has only `sf setup objects`' standard `CREATE WAREHOUSE
+  ... WAREHOUSE_SIZE = XSMALL AUTO_SUSPEND = 60` (2026-12-09 18:35:23 UTC, run twice) and no
+  `ALTER WAREHOUSE` or `SYSTEM$BULK_UPDATE_WH`, and its per-query metering begins that same
+  second. So the trial account created it adaptive, though `CREATE WAREHOUSE`'s documented
+  default type is `STANDARD` [S13]. The three warehouses Snowflake made at sign-up are standard.
+- **Measured** (`QUERY_METERING_HISTORY`, 447 queries by 2026-12-16): median 0 compute credits
+  a query, 90th percentile about 0.006, the largest 0.021. Slice 3's stall drill, estimated at
+  0.47 credits as "kept up for 28 minutes", was 63 queries for 0.035 credits.
+- Corrected where it was stated, with the original claim kept: `docs/cost.md` 3b and 3c
+  ("Correction"), phase 4's design and `agent-eval.md`, ADRs 0047, 0052 and 0054 (amendment
+  notes), slice 3 above, and the comments in `20_objects.sql`, `lhs_sf/config.py` and
+  `lhs_gcp/probe.py`. Totals that came from metering stand.
+
+### What was built
+
+- **`gcp/freshness/`**: the function. `freshness.py` holds the rules (`evaluate`), the two
+  constant queries and the log line; `main.py` holds the readers (each takes a client), the
+  clients (BigQuery as the runtime account; S3 through `AssumeRoleWithWebIdentity` with a
+  metadata-server token; Snowflake with `WORKLOAD_IDENTITY`), and the HTTP entry point `check`.
+  It returns 200 for fresh or stale (the verdict is in the log line) and 500 when a cloud can't
+  be read. The queries never vary between runs (no bound day, no clock), so Snowflake may answer
+  a repeat over an unchanged table from its result cache; the settle rule is applied in Python.
+  Its own folder, not `lhs_gcp`: the zip carries three clients and no simulator. Tests:
+  `gcp/tests/test_freshness.py`, 21 tests with fake clients (today's state is fresh; Snowflake
+  held back, a refused file, AWS behind, no marker are stale; an unreadable cloud is an error; a
+  settling day isn't judged; retirement starts the day after `snowflake_until` and never
+  connects; the log line the metric reads).
+- **`terraform/gcp/freshness.tf`** (behind `freshness_enabled`, `freshness_paused`): six APIs
+  in their own resource set (slice 3's finding about `google_project_service.this`); service
+  accounts `lhs-freshness` (Data Viewer on `lhs_gcp`, Job User), `lhs-freshness-build` (logs,
+  read the source bucket, push to one repository) and `lhs-freshness-invoker` (`run.invoker` on
+  the function only); the source bucket and zip (named by its MD5, so a code change redeploys);
+  Artifact Registry repository `lhs-functions` keeping three images; the function (512 MiB,
+  180 s, one instance at most); the scheduler job (`17 * * * *` UTC, no retries: the next hour
+  is the retry); the log-based metric `lhs_freshness_runs` (label `status`); and the policy
+  "lhs: clouds disagree (freshness)" on slice 3's channel. The output `freshness_trust` carries
+  the unique id and audience to `terraform/lakehouse` and `sf setup`.
+- **`terraform/lakehouse/freshness.tf`:** the role `lhs-freshness` (trust above, one-hour
+  sessions) with `s3:ListBucket` on the ops bucket for `airflow/done/` only. It exists only
+  while `gcp_freshness` is set.
+- **`snowflake/sql/40_freshness.sql`**, `sf setup freshness --subject <unique id>`: role
+  `LHS_FRESHNESS` (warehouse, database and schema usage, SELECT on the table) and service user
+  `LHS_FRESHNESS` with `WORKLOAD_IDENTITY` and no password or key. A test pins that.
+- **ADR 0055; runbook section 12.**
+
 ## Sources
 
 Read 2026-12-16. Google Cloud (pages under `docs.cloud.google.com` unless noted):
@@ -986,6 +1102,27 @@ Snowflake (pages under `docs.snowflake.com/en` unless noted):
   `COPY_HISTORY`: `/sql-reference/functions/copy_history`. Read 2026-12-16.
 - [S9] Load metadata (64 days for COPY): `/user-guide/data-load-considerations-load`. Read
   2026-12-16.
+
+AWS (read 2026-12-16, no update date shown):
+
+- [A1] IAM and AWS STS condition context keys, "Available keys for AWS web identity
+  federation" (Google `aud`, `oaud`, `sub`):
+  `https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html`
+- [A2] AWS Security Blog, "Access AWS using a Google Cloud Platform native workload identity":
+  `https://aws.amazon.com/blogs/security/access-aws-using-a-google-cloud-platform-native-workload-identity/`
+
+Snowflake, slice 4 (read 2026-12-16):
+
+- [S10] Workload identity federation: `/user-guide/workload-identity-federation` ("Authenticate
+  using Google Cloud service accounts and a Snowflake Python driver", limitations)
+- [S11] CREATE USER (`WORKLOAD_IDENTITY`, `TYPE = GCP`, SUBJECT): `/sql-reference/sql/create-user`
+- [S12] Python connector, connecting (`authenticator`, `workload_identity_provider`):
+  `/developer-guide/python-connector/python-connector-connect`
+- [S13] Adaptive warehouses: `/user-guide/warehouses-adaptive` (generally available; billed per
+  query; Enterprise); CREATE WAREHOUSE (`WAREHOUSE_TYPE`, default `STANDARD`):
+  `/sql-reference/sql/create-warehouse`; `QUERY_METERING_HISTORY`:
+  `/sql-reference/account-usage/query_metering_history`; persisted query results:
+  `/user-guide/querying-persisted-results`
 
 In this repo: `stream.py` (`Sink`), `contracts/kafka/`, ADRs 0009, 0012, 0014, 0029-0036, 0041,
 0047, and the streaming design's volumes.
