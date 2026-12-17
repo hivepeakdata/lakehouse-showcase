@@ -1,6 +1,6 @@
 # Phase 5 design (GCP ingestion: Pub/Sub into BigQuery and Snowflake)
 
-Status: **slices 1-3 built and done (2026-12-16);** slices 4 and 5 optional, not started.
+Status: **slices 1-3 built and done (2026-12-16); slice 4 (optional) built and done (2026-12-17);** slice 5 optional, not started.
 **Decided (2026-12-16):** the owner accepted every recommendation in D1-D8 the same
 day, and added slice 5 (optional: a Beam pipeline, tested locally and run once on Dataflow).
 To be recorded in ADRs 0048 onwards as the slices land. Items marked "verify" are checked
@@ -341,7 +341,7 @@ objects (`snowflake/sql/30_gcp.sql`, `sf setup`).
    by a dead-lettered message, with the alert emails recorded. A GCP section in `docs/cost.md`,
    measured. The phase's ADRs, and the CLAUDE.md "Working on phase 5" section. Done when: both
    alerts have fired and cleared on record, and every cost on the page has a source and a date.
-4. **Optional: the cross-cloud freshness function** (D7), only if both its verify items pass.
+4. **Done 2026-12-17. Optional: the cross-cloud freshness function** (D7), only if both its verify items pass.
    Done when: it runs on its schedule with no key anywhere, and alerts when one cloud's newest
    day is held back on purpose.
 
@@ -1044,6 +1044,61 @@ minute of an X-Small per resume, ADRs 0047, 0052, 0054) was wrong:
   `LHS_FRESHNESS` (warehouse, database and schema usage, SELECT on the table) and service user
   `LHS_FRESHNESS` with `WORKLOAD_IDENTITY` and no password or key. A test pins that.
 - **ADR 0055; runbook section 12.**
+
+### The applies (2026-12-16 to 12-17)
+
+Five applies, each with the owner's OK, and one Snowflake step:
+
+1. `terraform/gcp`, the function paused and its alert disabled. **It failed at the function:**
+   Google creates the source bucket `gcf-v2-sources-<number>-<region>` on the first deploy, and
+   the build account had no read on it. The grant moved to that bucket (by name, from the project
+   number), so **a rebuild on a new project needs two applies** (runbook 12). It also refused an
+   absence condition of 0 s (`evaluation_missing_data` needs a duration: 60 s). 1b: the rest.
+2. `sf setup freshness --subject 118086551073554707620` (the user, with the owner's OK).
+3. `terraform/lakehouse`, the role and its list-only policy (2 added). A hand-run was then fresh
+   (11-04 exempt, 11-05 checked, AWS's newest marker 2026-12-08). The same trust refused the
+   owner's own Google identity token: only that service account gets in.
+4. `terraform/gcp`, unpaused and enabled (2 changed), 05:42 UTC.
+5. The drill's two applies (below).
+
+The function's service account has no user-managed key (`gcloud iam service-accounts keys
+list --managed-by=user`: none); nothing in Secret Manager; the Snowflake user has no password
+or key.
+
+### Done when: passed (2026-12-17)
+
+- **It runs on its schedule:** Cloud Scheduler's job `ENABLED`, `17 * * * *` UTC; every hour
+  from 06:17 to 20:17 UTC has its log line (fresh from 17:17 on).
+- **No key anywhere:** above. Each cloud is reached by federation: AWS by
+  `AssumeRoleWithWebIdentity` on a Google identity token, Snowflake by `WORKLOAD_IDENTITY`,
+  BigQuery as the runtime account.
+- **It alerts when one cloud's newest day is held back:** `drill_stall_gcs = true` applied at
+  05:44:04 UTC; 2026-11-06 replayed at 05:46 (2,498 messages, 0 failed). The 06:17:06 run, the
+  first after the day settled, was **stale**: `2026-11-06: bigquery 2,498 messages, snowflake
+  0`. The email "lhs: clouds disagree (freshness)" came at **06:22**, and slice 3's stall alert
+  on `lhs-transactions-gcs` at 06:03 (expected). The hold was left for 11 hours (until the
+  owner's OK): every hourly run stale, no repeat email (notifications only on open and close).
+- **The alert clears:** `drill_stall_gcs = false` applied at 16:54:19 UTC. The subscription
+  was `ACTIVE` at 16:59:32, wrote the day's two files at 17:00:20, Snowpipe loaded them, and a
+  hand-run at 17:04:55 was **fresh** (3 days checked). The stall alert's "recovered" email came
+  at about 17:06 (open 11 h 3 min). The 17:17:08
+  scheduled run was fresh. The freshness incident's
+  "recovered" email came at about **18:11** (open 11 h 49 min): 65 minutes after the last stale
+  run, a hand-run at 17:03:41 made before Snowpipe had loaded the day (runbook 12 now says so).
+  Six emails in all: the two blips at 05:44, the stall at 06:03, freshness at 06:22, and the two
+  recoveries.
+- **`gcp check` still passes:** 2026-11-06 and 2026-11-05, BigQuery and Snowflake both equal to
+  landing (2,498 and 2,438), pipe `RUNNING`, 0 files pending.
+- **The two unplanned emails:** enabling the policy at 05:42, 67 minutes after the last error
+  from building, still opened an incident (05:44) that closed 34 s later. The 65-minute window
+  isn't a sharp edge; the runbook now says to enable only after two hours of fresh hand-runs.
+
+### Cost: measured (2026-12-17)
+
+In [cost.md 3c](cost.md#3c-what-does-the-gcp-path-cost-phase-5), "The freshness function". In
+short: Snowflake 0.031 credits for the first run, then about 0.00004 credits (cloud services
+only, from the result cache) for each hourly run over unchanged data; Google's side inside its
+free tiers.
 
 ## Sources
 

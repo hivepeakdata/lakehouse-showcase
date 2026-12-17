@@ -251,7 +251,10 @@ fresh, or when no run has happened for 3 hours.
 1. In `terraform/gcp/terraform.tfvars`: `freshness_enabled = true`, `freshness_paused = true`,
    `aws_account_id`, `snowflake_account` (`<org>-<account>`, from `~/.snowflake/connections.toml`).
    Plan and apply: the function, its three service accounts, the schedule (paused) and the
-   alert policy (disabled).
+   alert policy (disabled). **On a new project the first apply fails at the function** ("Access
+   to bucket gcf-v2-sources-<number>-<region> denied"): Google creates that bucket on the first
+   deploy, and the build account's read grant on it can only be made once it exists. Plan and
+   apply again; the second apply makes the grant and the function.
 2. `terraform -chdir=terraform/gcp output -json freshness_trust` gives the service account's
    unique id (`subject`) and the AWS audience. Put them in `terraform/lakehouse/terraform.tfvars`:
    `gcp_freshness = { subject = "<unique id>", audience = "lhs-freshness-aws" }`. Plan (2 to
@@ -264,7 +267,11 @@ fresh, or when no run has happened for 3 hours.
    It answers `freshness fresh: ...`. Its log line is in Logs Explorer under resource "Cloud Run
    Revision", `lhs-freshness`, `jsonPayload.event="lhs_freshness"`.
 5. `freshness_paused = false`, plan (the scheduler job and the alert policy change in place),
-   apply.
+   apply. **Run it by hand once more just before,** and apply only after every hand-run of the
+   last two hours was fresh: the policy counts non-fresh runs over 65 minutes, and an error from
+   building (a cloud not yet wired) can still be counted when the policy is enabled. On
+   2026-12-17 it was enabled 67 minutes after the last error and still opened an incident, which
+   closed 34 s later: two emails for nothing.
 
 **When the alert fires,** the log line's `problems` name the day and the rule:
 
@@ -289,7 +296,8 @@ set `drill_stall_gcs = true` and apply (as in section 11), wait two minutes, rep
 it at once, Snowflake doesn't; after the 30 minutes a day takes to settle, the next hourly run
 is stale (the stall alert also fires, at about 15 minutes: expected). Then `drill_stall_gcs =
 false` and apply: Snowflake loads the day, the next run is fresh, and the incident closes
-within about an hour. Finally `gcp check --from <day>` and `--from 2026-11-05` must pass.
+about 65 minutes after the last stale run. A hand-run made before Snowpipe has loaded the day
+is stale too and restarts that wait (2026-12-17: one at 17:03 moved the close past 18:08). Finally `gcp check --from <day>` and `--from 2026-11-05` must pass.
 
 ## Taking it down
 

@@ -320,6 +320,30 @@ $0.78; egress to Snowflake on AWS 30 GB, inside the free 100 GB; Snowpipe 30 GB 
 0.11 credits, $0.33. **About $4 a month,** where Dataflow streaming (ADR 0050's answer at
 volume) would bill its workers by the hour whatever the volume.
 
+**The freshness function (slice 4, ADR 0055; measured 2026-12-17).** One run an hour reads
+three clouds. Snowflake's side, from `ACCOUNT_USAGE.QUERY_HISTORY` and
+`QUERY_METERING_HISTORY` for user `LHS_FRESHNESS` (SA): the first run, over a table it hadn't
+read, used **0.031 credits** of compute ($0.09); each later run over unchanged data was answered
+from the result cache, **0 compute and about 0.00004 credits** of cloud services (11 hourly runs
+from 06:17 to 16:17 UTC: 0.00004 on average, 0.00007 at most). The query never varies between
+runs, which is what lets the cache answer it. A day that changes the table (a replay) makes the
+next run compute again, about 0.03 credits. So, idle, **about 0.001 credits a day ($0.003, about
+$0.09 a month)**, plus about $0.09 per replayed day. Cloud services are billed here rather than
+absorbed: Snowflake waives them only up to 10% of the day's compute, and idle days have none.
+Google's side (GM), measured over the 16 runs to 17:05 UTC: each request 3-8 s (median about
+6.8 s) on 512 MiB; BigQuery 16 jobs, 30 MB billed (the 10 MB minimum on three; 13 were cache
+hits, billed nothing); one scheduler job; an image of 70 MB in Artifact Registry (with a 68 MB
+build cache); two builds. A month at this rate is about 720 requests and 5,000 s of
+instance time: every line sits inside the free tier Google publishes for it (Cloud Run requests
+and instance time, Cloud Scheduler's three jobs per billing account, Artifact Registry's
+0.5 GB, BigQuery's 1 TiB of queries, Cloud Build's build minutes). **These free tiers were
+not re-read from Google's price pages for this paragraph:** confirm the day's line in Cloud
+Billing (GB) when 2026-12-17 closes. **So the function costs about a dime a month, nearly all of
+it Snowflake's cloud services;** from 2027-09-01 its alert policy adds about $0.35-0.50 a
+month to the alerting estimate above. It is the one thing in the GCP path that runs on a
+clock, so "While idle, nothing bills by the hour" above holds for everything but it, and it
+costs cents.
+
 ## The access logs cross-check
 
 S3 server access logs for 2026-12-08 (L, ADR 0028), every zone bucket, downloaded at about
