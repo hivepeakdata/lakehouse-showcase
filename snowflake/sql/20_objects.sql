@@ -6,6 +6,9 @@
 USE ROLE ACCOUNTADMIN;
 
 -- X-Small (1 credit an hour), suspended after a minute idle (the trial page's advice).
+-- On the 2026-12-09 trial Snowflake created it as an ADAPTIVE warehouse instead (billed per
+-- query, no size, no auto-suspend; docs/cost.md 3c, "Correction"). Left as written: a rebuilt
+-- account gets whatever Snowflake makes of it, and SHOW WAREHOUSES says which.
 CREATE WAREHOUSE IF NOT EXISTS LHS_WH
   WAREHOUSE_SIZE = XSMALL AUTO_SUSPEND = 60 AUTO_RESUME = TRUE INITIALLY_SUSPENDED = TRUE;
 

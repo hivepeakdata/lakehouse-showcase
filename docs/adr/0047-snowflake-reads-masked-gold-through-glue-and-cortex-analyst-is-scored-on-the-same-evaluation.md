@@ -92,7 +92,9 @@ built: slice 5"):
   baseline.
 - **What a paid account would cost** (list prices, 2026-12-07): Enterprise credits at $3.00
   on demand. Cortex Analyst at 67 credits per 1,000 messages, about $0.20 a question. An X-Small
-  warehouse at 1 credit an hour while it runs, suspended after a minute idle. The linked
+  warehouse at 1 credit an hour while it runs, suspended after a minute idle (amended
+  2026-12-16: Snowflake created `LHS_WH` as an adaptive warehouse, billed per query;
+  `docs/cost.md` 3c, "Correction"). The linked
   database's sync bills as Snowflake-managed compute. Storage is S3's, ours. Idle, the account
   costs only the sync. `ALTER DATABASE LHS SET ... SYNC_INTERVAL_SECONDS` or dropping `LHS`
   stops even that.

@@ -196,11 +196,11 @@ def dead_letter(
 # BigQuery has it at once, Snowflake only after the grant is back.
 STALL_DAY = PROBE_DAY + 2  # 2000-01-03
 STALL_AT = 946_857_600 * 1_000_000  # 2000-01-03T00:00:00Z in microseconds, as the contract says
-# Snowflake is checked every 5 minutes, not every 30 s: each check runs on LHS_WH, whose 60 s
-# auto-suspend a 30 s poll never reaches, so the first drill (2026-12-16) kept the warehouse up for
-# its whole 28 minutes, about 0.47 credits, more than everything else in phase 5's Snowflake side
-# but setup. Five minutes apart, each check bills its one-minute minimum and the warehouse sleeps
-# in between: about a sixth of that.
+# Snowflake is checked every 5 minutes, not every 30 s. This was chosen believing LHS_WH a
+# standard X-Small with a 60 s auto-suspend, which a 30 s poll keeps up (estimated 0.47 credits
+# for the first drill). LHS_WH is in fact an adaptive warehouse billed per query: the first
+# drill's 63 queries used 0.035 credits (docs/cost.md 3c, "Correction"). Five minutes stays: it
+# costs nothing in detection, and it is right for a standard warehouse on a rebuilt account.
 SNOWFLAKE_EVERY = 300
 
 

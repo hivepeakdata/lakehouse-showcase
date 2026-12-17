@@ -856,6 +856,7 @@ slice (items 2 and 3); none changes D8's decision.
    $0.201 a message. Running the returned SQL adds warehouse time: an X-Small warehouse uses 1
    credit an hour, billed per second after the first minute. The 40 questions come to about
    2.7 credits for the messages plus a few minutes of warehouse: under $10 of the $400.
+   (Correction, 2026-12-16: `LHS_WH` turned out to be an adaptive warehouse, billed per query with no per-resume minimum; [cost](cost.md#3c-what-does-the-gcp-path-cost-phase-5), "Correction".)
 5. **Reading Iceberg tables from Glue: yes, two ways, and writes are possible unless turned
    off.**
    - **The integration:** `CREATE CATALOG INTEGRATION ... CATALOG_SOURCE = GLUE` (the Glue API)
@@ -938,7 +939,8 @@ slice (items 2 and 3); none changes D8's decision.
 **The fingerprint** (`sf check`, 2026-12-09 18:38 UTC; `agent/eval-out/slice5/`): 9 of 9 tables
 OK at the snapshots Snowflake read. `fct_transactions` has 852,362 rows, checksum
 1,831,320,209,754,526. A negative check (`dim_account` without its unknown member) differs, as
-it must. Each Snowflake query took 0.7-2.0 s on X-Small.
+it must. Each Snowflake query took 0.7-2.0 s on `LHS_WH` (written as X-Small here; it is an
+adaptive warehouse, billed per query, found 2026-12-16: [cost](cost.md#3c-what-does-the-gcp-path-cost-phase-5), "Correction").
 
 **The PII proof** (`sf pii`, 2026-12-09 18:41 UTC, all OK):
 - **Masked emails:** `dim_user` through Snowflake returned 2,201 emails, 0 unmasked (e.g.
@@ -987,7 +989,8 @@ slice used about $8 of it at list price, and the AWS side cost cents.
 - `sf eval`, `sf check` and `sf pii` stop working then. `lhs-snowflake` stays until `destroy`
   (it costs nothing). The results stay in `agent-eval.md`, dated.
 - A paid Enterprise account (list prices, 2026-12-07): $3.00 a credit, so Cortex Analyst at about
-  $0.20 a question, plus X-Small warehouse time at $3.00 an hour while it runs, plus the linked
+  $0.20 a question, plus warehouse time (X-Small at $3.00 an hour while it runs, or per query on
+  an adaptive warehouse, which is what `LHS_WH` turned out to be, slice 4 of phase 5), plus the linked
   database's sync as Snowflake-managed compute. Idle, only the sync bills, and it stops when the
   database is dropped.
 - Rebuilding on a new account takes: the sign-up and card (the owner), `sf setup trust`, a new

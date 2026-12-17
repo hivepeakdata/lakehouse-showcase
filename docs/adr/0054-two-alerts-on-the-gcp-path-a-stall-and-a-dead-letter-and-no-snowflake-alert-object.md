@@ -68,7 +68,9 @@ slice.
    - It sits on the trial, which ends about 2027-01-08: the alert would die with it within
      three weeks, and its own failure mode (the trial ending) is exactly when it goes quiet.
    - It costs credits while idle: a scheduled alert runs a query on a schedule, a warehouse
-     alert resumes a warehouse (one minute's minimum billing each time). Everything else in
+     alert resumes a warehouse (one minute's minimum billing each time; amended 2026-12-16:
+     `LHS_WH` is adaptive, billed per query, so the cost argument is weaker than written, but the
+     trial-end argument stands: ADR 0055 and `docs/cost.md` 3c). Everything else in
      phase 5 bills nothing while idle, and that is the property worth keeping.
    - The commonest Snowflake-side failures are already seen from GCP: a paused or broken pipe,
      or an ended trial, stops the pulls, and the stall alert on `lhs-gcs-notify-snowflake` fires.

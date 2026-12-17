@@ -85,8 +85,10 @@ failure ("was the day replayed?").
   profile, `lhs-check` by impersonation, and the owner's Snowflake key pair taking
   `LHS_GCP_CHECK`, a role that can read the table, monitor the pipe and read the stage, nothing
   else.
-- It uses Snowflake's warehouse `LHS_WH` (X-Small, one-minute auto-suspend): about a minute of
-  credit per run, on the trial.
+- It uses Snowflake's warehouse `LHS_WH`, on the trial. (Written as "X-Small, one-minute
+  auto-suspend: about a minute of credit per run". Amended 2026-12-16: `LHS_WH` is an adaptive
+  warehouse, billed per query; a run's few queries cost thousandths of a credit. See
+  `docs/cost.md` 3c, "Correction".)
 - A failed file is attributed by its content only while it is still in the bucket (30 days) and
   in `COPY_HISTORY` (14 days). After that the check can't see it, which is why it runs right
   after a replay, not weeks later.

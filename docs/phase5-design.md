@@ -818,7 +818,7 @@ file above will not trigger a dead-letter alert (Snowpipe refusals don't reach P
 - **Snowflake (trial credits):** the pipe used 0.0000059 credits for 1.7 MB in 8 files
   (`PIPE_USAGE_HISTORY`), about $0.00002. Warehouse time for `sf setup`, the checks and the
   probes was a few minutes of X-Small, which metering hadn't shown when this was written: well
-  under 0.1 credit ($0.30). The whole trial since sign-up, from `ACCOUNT_USAGE.METERING_HISTORY`
+  under 0.1 credit ($0.30). (`LHS_WH` is adaptive, billed per query: "As built: slice 4".) The whole trial since sign-up, from `ACCOUNT_USAGE.METERING_HISTORY`
   on 2026-12-16: 2.68 credits of Cortex (phase 4 slice 5), 0.57 of warehouse, 0.0002 of pipe:
   about 3.25 credits, $9.75 of the $400. The trial ends about 2027-01-08.
 - **Google:** under 2 MB through the Cloud Storage subscription ($50/TiB: nothing), ten object
@@ -908,8 +908,10 @@ policy's runbook text.
   - Snowflake's notification channel was cold again: the drill's file was loaded four minutes
     after it was written, and the dead-letter probe's announcement sat 194 s before Snowflake
     pulled it. Both under the stall threshold.
-  - The first drill polled Snowflake every 30 s and kept `LHS_WH` up for 28 minutes; it now
-    checks every 5 minutes (cost, `docs/cost.md` section 3c).
+  - The first drill polled Snowflake every 30 s and, it was thought, kept `LHS_WH` up for 28
+    minutes; it now checks every 5 minutes (cost, `docs/cost.md` section 3c). **Corrected in
+    slice 4:** `LHS_WH` is an adaptive warehouse, billed per query; those 63 queries used 0.035
+    credits ("As built: slice 4").
 - **The probes' rows**, added to those slice 2 listed: Snowflake holds a second nanoseconds row
   (2000-01-01) and the stall drill's row (2000-01-03); BigQuery holds the stall drill's row. All
   carry a `probe` attribute.

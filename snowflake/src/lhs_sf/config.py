@@ -42,7 +42,8 @@ CORTEX_PUBLIC_KEY = Path.home() / ".snowflake" / "lhs_cortex_key.pub"
 # Prices (Snowflake Service Consumption Table, effective 2026-12-07): on-demand Enterprise credits
 # cost $3.00 in AWS US East 2 (Ohio) and US West (Oregon) (Table 2(a)); Cortex Analyst bills 67
 # credits per 1,000 messages through its API, HTTP 200 only (Table 6(d)); an X-Small warehouse
-# uses 1 credit an hour, per second after the first minute of each resume.
+# uses 1 credit an hour, per second after the first minute of each resume. (LHS_WH turned out
+# to be adaptive, billed per query, so estimates from this are high: docs/cost.md 3c.)
 USD_PER_CREDIT = 3.00
 CORTEX_CREDITS_PER_MESSAGE = 67 / 1000
 WAREHOUSE_CREDITS_PER_HOUR = 1.0

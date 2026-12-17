@@ -237,7 +237,8 @@ US profile: Sonnet 4.6 $3.30 / $16.50 per MTok in / out, $0.33 cache reads):
   $7.45, under the owner's $15 cap.
 - **Snowflake's Cortex Analyst on the same questions** (slice 5, 2026-12-09, ADR 0047): $0.202 a
   question at list price. That is 0.067 Enterprise credits a message at $3.00, plus seconds of
-  an X-Small warehouse, five times our agent at the same model (Sonnet 4.6). It ran on trial
+  warehouse time (`LHS_WH`, which this page took for an X-Small; it is an adaptive warehouse,
+  billed per query, found 2026-12-16: section 3c), five times our agent at the same model (Sonnet 4.6). It ran on trial
   credit: $8.08 for 40 questions, against the owner's $12 cap. The AWS side, Snowflake's
   cross-region reads of gold from us-west-2, cost cents
   ([agent evaluation](agent-eval.md#cortex-analyst-on-the-same-questions-slice-5-2026-12-09)).
@@ -265,7 +266,7 @@ credit at $3.00 a credit (Enterprise, AWS US East 2, as in [3b](#3b-what-does-an
 | Cloud Monitoring | 2 alert policies, 1 email channel; metrics read through the API | alerting not charged before 2027-09-01; Google Cloud metrics free to ingest; first million time series read free | $0 |
 | **Google, all of phase 5** | | | **about $0.0005 gross, about $0.0002 after free tiers** |
 | Snowpipe | 0.0000059 credits for 1.70 MB in 9 files, slices 1-3 (the drill's file had not posted) | 0.0037 credits per GB, no per-file charge | $0.00002 |
-| Snowflake warehouses | 0.434 credits on 2026-12-16 to 22:00 UTC: `LHS_WH` 0.313 (`sf setup`, `gcp check`, probes, `sf gcp-reload`, the stall drill's polling), `COMPUTE_WH` 0.122 (reading `ACCOUNT_USAGE` for this page, on Snowflake's default warehouse, whose auto-suspend is 10 minutes); 0.424 billed after the cloud-services adjustment | $3.00 a credit | **about $1.30** |
+| Snowflake warehouses | 0.434 credits on 2026-12-16 to 22:00 UTC: `LHS_WH` 0.313 (`sf setup`, `gcp check`, probes, `sf gcp-reload`, the stall drill's polling), `COMPUTE_WH` 0.122 (reading `ACCOUNT_USAGE` for this page, on Snowflake's default warehouse, a standard X-Small whose auto-suspend `SHOW WAREHOUSES` gives as 300 s); 0.424 billed after the cloud-services adjustment | $3.00 a credit | **about $1.30** |
 
 What this says:
 
@@ -273,14 +274,35 @@ What this says:
   into two warehouses on two clouds is a fraction of a cent, and Snowpipe's is two thousandths
   of a cent. The BigQuery and Cloud Storage subscriptions are the only lines with no free tier.
 - **The cost is warehouse time around it,** and most of that is people looking: checks,
-  set-up, reading the bill. Two findings from it: `gcp stall-drill` first polled Snowflake every
-  30 s, under `LHS_WH`'s 60 s auto-suspend, and kept the warehouse up for its 28 minutes (about
-  0.47 credits, $1.40, an estimate from X-Small's 1 credit an hour; the 22:00 hour had not posted
-  when read); it now checks every 5 minutes (ADR 0054's drill). And reading `ACCOUNT_USAGE` on
-  `COMPUTE_WH` cost 0.12 credits, because that warehouse waits 10 minutes before it suspends:
-  read the bill on `LHS_WH`.
+  set-up, reading the bill. Two findings from it, the first since corrected: `gcp stall-drill`
+  first polled Snowflake every 30 s, and this page estimated that it kept `LHS_WH` up for its 28
+  minutes (about 0.47 credits, $1.40, from an X-Small's 1 credit an hour and a 60 s
+  auto-suspend). **That estimate rested on a wrong premise.** `LHS_WH` is an adaptive warehouse,
+  billed per query with no idle time and no per-resume minimum (found in slice 4, 2026-12-16:
+  see "Correction" below). Measured from `QUERY_METERING_HISTORY`, the drill's 63 queries as
+  `LHS_GCP_CHECK` (21:50-22:19 UTC) used **0.035 credits, about $0.10**. The drill's change to a
+  5-minute poll is harmless, but it saved little. And reading `ACCOUNT_USAGE` on `COMPUTE_WH`
+  cost 0.12 credits, because that standard warehouse runs until it auto-suspends: read the bill
+  on `LHS_WH`.
 - **The trial:** $390.45 of $400 left on 2026-12-16 (SA), about $9.55 used since sign-up,
   nearly all of it phase 4's Cortex evaluation. It ends about 2027-01-08.
+
+**Correction (2026-12-16, slice 4): `LHS_WH` is an adaptive warehouse.** `snowflake/sql/20_objects.sql`
+creates it as `WAREHOUSE_SIZE = XSMALL AUTO_SUSPEND = 60`, and phases 4 and 5 costed it that way
+(a 60 s minimum per resume, 1 credit an hour while up). `SHOW WAREHOUSES` gives it `type =
+ADAPTIVE`, with no size and no auto-suspend. Snowflake's adaptive warehouses bill each query for
+the compute it uses, with no idle time (Snowflake's "Adaptive Warehouses" page, read 2026-12-16;
+generally available since 2026-06-16, Enterprise edition). How it came to be adaptive:
+`ACCOUNT_USAGE.QUERY_HISTORY` shows `sf setup objects` running the standard `CREATE WAREHOUSE`
+statement (2026-12-09 18:35:23 UTC) and no `ALTER WAREHOUSE` or `SYSTEM$BULK_UPDATE_WH` since,
+and per-query metering starts at that same second; the warehouses Snowflake made at sign-up
+(`COMPUTE_WH` and two others) are standard. So the account created it adaptive in place of the
+standard warehouse the statement asked for: the documented default (`WAREHOUSE_TYPE`, default
+`STANDARD`) wasn't what this trial did. Measured, over the 447 queries metered by 2026-12-16
+(`QUERY_METERING_HISTORY`): median 0 compute credits a query, 90th percentile about 0.006, the
+largest 0.021. What changes: every "minute's minimum" on this page and in ADRs 0047, 0052 and
+0054 is an overestimate for `LHS_WH` (it still holds for a standard warehouse, and for a rebuilt
+account if Snowflake creates it standard); the totals measured from metering are unaffected.
 
 **While idle, nothing bills by the hour.** No function, no Dataflow job, no cluster: the topic
 and subscriptions charge per byte moved, and an idle topic moves none. What remains is storage:

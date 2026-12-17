@@ -369,8 +369,9 @@ Expected values are from (K2); SQL and results from (C).
   list price Cortex Analyst costs about five times our agent per question, at the same model.
   Its messages include Snowflake's own model calls, prompt and retrieval; our agent pays Bedrock
   for tokens only.
-- **Warehouse time is small** (results came back in 1-3 s on an X-Small warehouse), but every
-  resume bills a minute. Snowflake's records include the set-up, the fingerprint and the proofs.
+- **Warehouse time is small** (results came back in 1-3 s). This page assumed an X-Small
+  warehouse billing a minute per resume; `LHS_WH` is adaptive, billed per query (found
+  2026-12-16, [cost](cost.md#3c-what-does-the-gcp-path-cost-phase-5), "Correction"). Snowflake's records include the set-up, the fingerprint and the proofs.
 
 ### What it doesn't show
 
