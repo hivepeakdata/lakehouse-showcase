@@ -1,6 +1,7 @@
 """`gcp check` (D6, ADR 0052); `gcp refuse` (the schema at the door, slice 1);
 `gcp dead-letter` and `gcp pipe-refusal` (messages the schema accepts and a warehouse can't
-store, slice 2); `gcp stall-drill` (the stall alert's message in flight, slice 3)."""
+store, slice 2); `gcp stall-drill` (the stall alert's message in flight, slice 3);
+`gcp beam-check` (Beam's spend_by_minute on Dataflow against Spark's, slice 5, ADR 0053)."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from expense_sim import avro
 from expense_sim import stream as streaming
 from expense_sim.config import load_spec
 
-from lhs_gcp import bigquery, compare, probe, snowflake
+from lhs_gcp import bigquery, compare, probe, snowflake, spend, stream_tables
 
 app = typer.Typer(no_args_is_help=True, help="Phase 5: checks on the GCP ingestion path.")
 
@@ -252,4 +253,35 @@ def stall_drill(
     missing = [side for side, s in arrived.items() if s is None]
     if missing:
         typer.echo(f"NOT arrived within {timeout:.0f} s: {', '.join(missing)}")
+        raise typer.Exit(1)
+
+
+@app.command("beam-check")
+def beam_check(
+    job: str = typer.Option(..., help="The Dataflow job name (scripts/beam_window.sh prints it)"),
+    day: date = typer.Option(..., help="The landing day replayed into the job's window"),
+    landing: str = typer.Option(
+        ..., help="Landing root, s3://lhs-<acct>-landing (read with lhs-showcase-readonly)"
+    ),
+    project: str = ProjectOption,
+    impersonate: str = typer.Option(
+        None, help="Service account to read BigQuery as (default: lhs-check; 'none': yourself)"
+    ),
+    region: str = typer.Option(stream_tables.REGION, help="AWS region of the Glue catalog"),
+) -> None:
+    """Beam's spend_by_minute (one job) == the rule on landing == Spark's spend_by_minute."""
+    _need_project(project)
+    spec = load_spec()
+    (platform,) = spec.platforms
+    who = None if impersonate == "none" else impersonate or bigquery.check_account(project)
+    bq = bigquery.client(project, who)
+    table = bigquery.spend_table_id(project)
+    typer.echo(f"gcp beam-check: {table} as {who or 'application-default credentials'}")
+    rows = bigquery.read_spend(bq, table, job)
+    landing_rows = streaming.read_landing_day(landing, platform, day)
+    spark_rows, events, watermark = stream_tables.read(stream_tables.catalog(region), day)
+    result = spend.check(day, job, rows, landing_rows, spark_rows, events, watermark)
+    for line in result.summary():
+        typer.echo(line)
+    if not result.ok:
         raise typer.Exit(1)

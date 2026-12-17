@@ -299,6 +299,32 @@ false` and apply: Snowflake loads the day, the next run is fresh, and the incide
 about 65 minutes after the last stale run. A hand-run made before Snowpipe has loaded the day
 is stale too and restarts that wait (2026-12-17: one at 17:03 moved the close past 18:08). Finally `gcp check --from <day>` and `--from 2026-11-05` must pass.
 
+## 13. A Beam window on Dataflow (phase 5 slice 5, ADR 0053)
+
+A Dataflow job bills by the hour while it runs, so it runs only in a window, and every step
+that changes something needs the owner's OK. Signed in: `aws sso login --sso-session lhs`,
+`gcloud auth login` and `gcloud auth application-default login`.
+
+1. **Open the window:** `beam_window = true` in `terraform/gcp/terraform.tfvars`, `terraform
+   plan` (only the worker's grants are added), apply.
+2. **Start:** `scripts/beam_window.sh start`. It refuses with the window closed or a job running,
+   seeks `lhs-transactions-beam` to now, builds the wheel and launches `lhs-spend-<UTC time>` on
+   one `n1-standard-1`; it waits for RUNNING (a few minutes) and cancels a job that doesn't get
+   there. `scripts/beam_window.sh show` prints the command without running it.
+3. **Replay one new day** with `sim stream --sink pubsub` (a day never replayed through Pub/Sub,
+   on or before AWS's newest `done/` marker, so the freshness function stays fresh). The job's
+   rows appear in `lhs_gcp.spend_by_minute` within minutes; most windows close only at the drain.
+4. **Drain:** `scripts/beam_window.sh drain`. Every window fires, the job goes to
+   `JOB_STATE_DRAINED`, and the script confirms no `lhs-spend` job is active and lists the
+   topic's subscriptions (Dataflow's tracking subscription should be gone). A job that won't
+   drain within 30 minutes is cancelled rather than left running.
+5. **Close the window:** `beam_window = false`, plan (only the grants go), apply.
+6. **Check:** `gcp beam-check --job <name> --day D --landing s3://lhs-<acct>-landing` (read-only
+   AWS credentials for landing and Spark's tables), then `gcp check --from D` as for any replay.
+
+If the script dies part-way, `scripts/beam_window.sh status` lists what is active, and
+`gcloud dataflow jobs list --region us-west1 --status active` is the console-free answer.
+
 ## Taking it down
 
 `terraform destroy` in `terraform/gcp` removes everything in the project (dataset and table

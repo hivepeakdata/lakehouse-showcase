@@ -52,6 +52,9 @@ resource "google_org_policy_policy" "allowed_members" {
           # Google's own service agents that this root grants roles to, named rather than
           # trusted to the organization's principal set (see above).
           [local.pubsub_agent, data.google_storage_project_service_account.gcs.member],
+          # Slice 5 (beam.tf): Dataflow's and Compute Engine's agents, which Google grants
+          # roles to itself when a job first runs.
+          [local.dataflow_agent, local.compute_agent],
         )
       })
     }

@@ -1,6 +1,6 @@
 # Phase 5 design (GCP ingestion: Pub/Sub into BigQuery and Snowflake)
 
-Status: **slices 1-3 built and done (2026-12-16); slice 4 (optional) built and done (2026-12-17);** slice 5 optional, not started.
+Status: **slices 1-3 built and done (2026-12-16); slice 4 (optional) built and done (2026-12-17);** slice 5 (optional) built 2026-12-17, its Dataflow run pending.
 **Decided (2026-12-16):** the owner accepted every recommendation in D1-D8 the same
 day, and added slice 5 (optional: a Beam pipeline, tested locally and run once on Dataflow).
 To be recorded in ADRs 0048 onwards as the slices land. Items marked "verify" are checked
@@ -1100,6 +1100,128 @@ short: Snowflake 0.031 credits for the first run, then about 0.00004 credits (cl
 only, from the result cache) for each hourly run over unchanged data; Google's side inside its
 free tiers.
 
+## As built: slice 5
+
+### Verify and decide (read 2026-12-17)
+
+Every answer was read on 2026-12-17 from the page named (numbers refer to "Sources"); no page
+showed a "last updated" date. Where a page didn't answer, the run or a local test did, and says so.
+
+**The Beam SDK and Python.** `gcp/` runs Python 3.12.16. Beam 2.78.0 is the current release
+(2026-11-17 [B1]; 2.79.0 was at RC2 on 2026-12-16, not released), supports Python 3.11-3.14
+(PyPI's classifiers and wheels: cp311 to cp314) and is "Supported" on Dataflow until 2027-11-17
+[G25]. So 2.78.0 on 3.12, both pinned: Dataflow needs the launcher's Beam version and Python
+major.minor to equal the workers' [B5]. Beam didn't lag here, but it does pin around it:
+**`apache-beam` 2.78.0 needs `pyarrow < 26` and `protobuf < 7`, and `gcp/`'s lock has pyarrow
+26.0.1**, so the pipeline is its own uv project, `gcp/beam/` (`lhs_beam`): a subfolder of `gcp/`
+because it is phase 5's code, its own project because the two locks can't be one. The check
+stays in `gcp/` (`gcp beam-check`), beside `gcp check`, since it needs landing, BigQuery and
+(new) pyiceberg and none of Beam.
+
+**The worker's identity, keyless.** A user-managed worker account needs
+`roles/dataflow.worker`; reading a subscription `roles/pubsub.subscriber` ("required to
+consume"), with `roles/pubsub.viewer` "recommended"; writing BigQuery `roles/bigquery.dataEditor`
+on the table; read and write on the staging and temp bucket. The launcher needs `actAs` on it
+(`roles/iam.serviceAccountUser`; the owner's Owner role has it) [G20]. **With an event-time
+attribute, Dataflow creates a tracking subscription**, and the worker needs
+`pubsub.subscriptions.create`, `.consume`, `.delete` on the project and
+`pubsub.topics.attachSubscription` on the topic; Google recommends a custom role of just those
+[G21]. Project-wide consume reaches every subscription, Snowflake's notification subscription
+included, so those grants exist only in a window (`beam_window`, ADR 0053). The Dataflow service
+agent (`service-<number>@dataflow-service-producer-prod...`, `roles/dataflow.serviceAgent`) is
+granted "upon first usage" of a job, and Compute Engine's agent
+(`service-<number>@compute-system...`) is used too; both get `actAs` on a worker account in the
+same project by default [G20]. **The managed member constraint:** no page says whether Google's
+own automatic grants pass `iam.managed.allowedPolicyMembers`, the same open question slice 2
+settled by naming agents. Both agents are named in `allowedMemberSubjects`.
+
+**Found by looking before building: the default network.** The project has no Compute Engine
+API yet, and the organization doesn't enforce `compute.skipDefaultNetworkCreation` (effective
+policy: `enforce: false`). Enabling the API would create a `default` network whose firewall
+admits SSH and RDP from anywhere. So the project enforces it first (Terraform orders it before
+the API), and `lhs-beam` gets its own network: one subnet in us-west1 with Private Google Access,
+workers with no external IP, and the internal rule Dataflow's workers need (TCP 12345-12346).
+`compute.vmExternalIpAccess`, `requireOsLogin` and `gcp.resourceLocations` are unrestricted;
+`iam.automaticIamGrantsForDefaultServiceAccounts` is enforced, which doesn't matter with our
+own worker account. With no NAT the workers can't reach PyPI, so the wheel they install declares
+no requirements (Google's SDK container already holds Beam 2.78.0 and fastavro).
+
+**Streaming Engine, the machine, the cost.** Streaming Engine is the default for Python
+streaming jobs and can't be turned off from SDK 2.45 [G22]; its boot disk defaults to 30 GB
+(400 GB without it) [G23]. Google states no minimum machine; shared-core types (`e2-small`,
+`e2-medium`) "are not recommended" and outside the SLA [G23]. So **one `n1-standard-1`**, the
+smallest standard type (1 vCPU, 3.75 GB), autoscaling off. List prices (Iowa's table; Oregon
+is listed without its own rates on the page) [G24]: streaming vCPU $0.069/hour, memory
+$0.003557/GiB-hour, Standard PD $0.000054/GiB-hour, Streaming Engine $0.089 per Compute Unit,
+billed per second, no free tier. **Expected: about $0.08 an hour for the worker** (0.069 +
+3.75 × 0.003557) plus $0.002 for the disk, plus Streaming Engine units, which at a few thousand
+messages should be a small fraction of a unit: **about $0.10-0.20 for a window of under an hour.**
+Measured after the run (below).
+
+**Drain and event-time windows.** Draining stops reading, "closes any in-process windows and
+fires all triggers", advancing the watermark to infinity; windows close "with partial results"
+[G26]. So a drain fires every window the job still holds as an on-time pane (or a late pane, if
+its on-time pane had fired), which is why Beam has rows for the last ten minutes of the day
+where Spark, which never drained, has none. Pub/Sub messages are acknowledged after the first
+fused stage processes them [G21]. Exactly-once is Dataflow's default streaming mode, deduplicating
+on the message id [G27].
+
+**`spend_by_minute`, read from the code** (`spark/src/lhs_stream/job.py`, `schema.py`, ADR 0034):
+
+- key `(account_id, window_start, status)`, `window_start = date_trunc('minute', updated_at)`
+  in a UTC session, one-minute windows; nulls are values (`<=>` in the MERGE);
+- counted: parsed messages with `updated_at` (`_valid()`); `_landing_date` null is a parse
+  error;
+- `events` is `count(1)`, `amount` is `coalesce(sum(amount), 0)` as `decimal(28,2)`: nulls
+  ignored, signed. **A refund is negative spend:** the spec makes a refund's amount minus its
+  purchase's, and Spark sums it as it is, per status, so `amount` is net;
+- watermark: the job's own, `max(previous, latest updated_at in the batch - 10 minutes)`,
+  stored in each commit's snapshot summary; a window closes when its end is at or before the
+  watermark, and an event is late when its window had closed before its batch started; late
+  events go to `late_events`/`late_amount` of the same row, never dropped; open windows have no
+  row.
+
+Beam mirrors all of it except the watermark, which is each engine's own (ADR 0053): Spark's 10
+minutes exist because Kafka can't say what is unread, and Dataflow reads the backlog's event
+times instead. **So the check compares per-key totals, `events + late_events` and
+`amount + late_amount` (ADR 0034's identity), exactly, and reports the split.** The local tests
+settled what the Beam pages left open [B3]: on the DirectRunner a TestStream gives an
+`ON_TIME` pane (index 0) and then one `LATE` pane per late element (indexes 1, 2), discarding.
+
+**The reference: both landing and Spark's own table.** MSK is torn down, so no new day can go
+through Spark. Its tables still exist (Glue: `lhs_stream.spend_by_minute`,
+`transaction_events`), readable as `lhs-showcase-readonly` with pyiceberg, no Athena.
+Comparing with the table alone can't work for every key: Spark leaves a replay's last ten
+minutes open (no row), and windows of earlier days that a day's late landing rows fall into also
+hold other landing days' events. So `gcp beam-check` requires Beam's totals to equal (a) the rule
+applied to landing day D, every key, and (b) Spark's table on its closed windows starting on D
+whose events in `transaction_events` all landed on D. **Dry run on 2026-12-07, before anything
+was built in the cloud,** with Beam's output faked from landing: 1,661 landing rows, 1,658 keys,
+all equal to the rule; Spark's 1,628 closed windows of the day all equal to it; 8 keys still open
+in Spark (watermark 23:49:17 UTC); 22 keys on earlier days from late landing rows; 0 keys mixing
+landing days.
+
+**The day: 2026-12-07.** Not yet replayed through Pub/Sub (11-04 to 11-06 were), before AWS's
+newest `done/` marker (2026-12-08, so the freshness function stays fresh), and **streamed
+through Kafka in phase 3 slice 4** (v2, Avro, the same contract): the last day Spark streamed,
+so no later landing day adds to its windows, and (b) above runs on real Spark output. It must
+also pass `gcp check` on both sides like any replayed day.
+
+### What was built
+
+- **`gcp/beam/`** (`lhs_beam`, Beam 2.78.0 as a dependency group so the wheel requires nothing):
+  `spend.py` the aggregate (`SpendByMinute`, no I/O), `pipeline.py` the Dataflow I/O
+  (`ReadFromPubSub` on the job's subscription with `timestamp_attribute="event_time"`, streaming
+  inserts into the table, `CREATE_NEVER`), `contract.py` (the `.avsc`, read at launch and pickled
+  into the decoder). Tests: 5, on the DirectRunner with a TestStream, no network; CI runs them as
+  `gcp/beam`.
+- **`sim stream --sink pubsub` stamps `event_time`** (ms of `updated_at`; the release time when
+  a row has none, since the source needs the attribute on every message).
+- **`gcp beam-check`** (`lhs_gcp/spend.py`, `stream_tables.py`, `bigquery.read_spend`): above;
+  10 tests on local frames.
+- **`terraform/gcp/beam.tf`** and two lines in `snowflake.tf` (the agents); **ADR 0053**.
+- **`scripts/beam_window.sh`** `show | start | status | drain`.
+
 ## Sources
 
 Read 2026-12-16. Google Cloud (pages under `docs.cloud.google.com` unless noted):
@@ -1178,6 +1300,34 @@ Snowflake, slice 4 (read 2026-12-16):
   `/sql-reference/sql/create-warehouse`; `QUERY_METERING_HISTORY`:
   `/sql-reference/account-usage/query_metering_history`; persisted query results:
   `/user-guide/querying-persisted-results`
+
+Slice 5 (read 2026-12-17, no update date shown). Google Cloud, under `docs.cloud.google.com`:
+
+- [G20] Dataflow security and permissions (worker service account, service agents, launcher):
+  `/dataflow/docs/concepts/security-and-permissions`
+- [G21] Streaming with Pub/Sub (event timestamps, the tracking subscription and its permissions,
+  acknowledgement): `/dataflow/docs/concepts/streaming-with-cloud-pubsub`
+- [G22] Streaming Engine: `/dataflow/docs/streaming-engine`
+- [G23] Configure worker VMs (disk sizes, shared-core types): `/dataflow/docs/guides/configure-worker-vm`;
+  pipeline options: `/dataflow/docs/reference/pipeline-options`
+- [G24] Dataflow pricing: `https://cloud.google.com/dataflow/pricing`
+- [G25] SDK version support status: `/dataflow/docs/support/sdk-version-support-status`
+- [G26] Stopping a pipeline (drain): `/dataflow/docs/guides/stopping-a-pipeline`
+- [G27] Streaming modes (exactly-once is the default): `/dataflow/docs/guides/streaming-modes`
+
+Apache Beam, under `beam.apache.org`:
+
+- [B1] Downloads (2.78.0, 2026-11-17): `/get-started/downloads/`; PyPI `apache-beam` 2.78.0
+  (requires-python >= 3.11, wheels cp311-cp314; `pyarrow<26`, `protobuf<7`)
+- [B2] `ReadFromPubSub` (`timestamp_attribute`: ms since the epoch or RFC 3339):
+  `/releases/pydoc/current/apache_beam.io.gcp.pubsub.html`; `WriteToBigQuery`:
+  `/releases/pydoc/current/apache_beam.io.gcp.bigquery.html`
+- [B3] Windowing and triggers: `/documentation/programming-guide/`;
+  `/releases/pydoc/current/apache_beam.transforms.window.html` (FixedWindows aligned to the
+  epoch), `/releases/pydoc/current/apache_beam.transforms.trigger.html`; TestStream:
+  `/releases/pydoc/current/apache_beam.testing.test_stream.html`
+- [B5] Python pipeline dependencies (version match, `--extra_package`):
+  `/documentation/sdks/python-pipeline-dependencies/`
 
 In this repo: `stream.py` (`Sink`), `contracts/kafka/`, ADRs 0009, 0012, 0014, 0029-0036, 0041,
 0047, and the streaming design's volumes.

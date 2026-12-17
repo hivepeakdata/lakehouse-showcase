@@ -63,3 +63,23 @@ def read_day(bq, table: str, day: date) -> pl.DataFrame:
     # No Storage Read API client: lhs-check holds jobUser and dataViewer only, and at a few
     # thousand rows a day the REST download is enough.
     return pl.from_arrow(job.result().to_arrow(create_bqstorage_client=False))
+
+
+SPEND_TABLE = "spend_by_minute"  # slice 5: Beam's output (ADR 0053)
+
+
+def spend_table_id(project: str) -> str:
+    return f"{project}.{DATASET}.{SPEND_TABLE}"
+
+
+def read_spend(bq, table: str, job: str) -> pl.DataFrame:
+    """Every pane row one Dataflow job wrote to `lhs_gcp.spend_by_minute`."""
+    from google.cloud import bigquery
+
+    result = bq.query(
+        f"SELECT * EXCEPT (_written_at) FROM `{table}` WHERE _job_name = @job",
+        job_config=bigquery.QueryJobConfig(
+            query_parameters=[bigquery.ScalarQueryParameter("job", "STRING", job)]
+        ),
+    ).result()
+    return pl.from_arrow(result.to_arrow(create_bqstorage_client=False))
