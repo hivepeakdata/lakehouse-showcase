@@ -32,7 +32,8 @@ free (see [the data's limits](#the-datas-limits)).
   metrics; Cloud Billing hadn't closed 2026-12-16 when this was read), and nothing while idle.
   Its Snowflake side cost about 0.43 credits that day, and almost none of it was Snowpipe
   (0.000006 credits): it was warehouse time for checks, set-up and one drill's polling
-  ([§3c](#3c-what-does-the-gcp-path-cost-phase-5)).
+  ([§3c](#3c-what-does-the-gcp-path-cost-phase-5)). **The Beam pipeline's one Dataflow run
+  (slice 5): about $0.075**, nearly all of it 43 minutes of one worker waiting for its drain.
 - **At the showcase's size, per-run and per-request floors set the cost, not data volume.**
   That's why running the same chain hourly would cost about 20 times as much
   (estimate E2), while ten times the data would cost under three times as much (E1).
@@ -343,6 +344,27 @@ it Snowflake's cloud services;** from 2027-09-01 its alert policy adds about $0.
 month to the alerting estimate above. It is the one thing in the GCP path that runs on a
 clock, so "While idle, nothing bills by the hour" above holds for everything but it, and it
 costs cents.
+
+**The Beam pipeline on Dataflow (slice 5, ADR 0053; measured 2026-12-18).** Two jobs, from
+each job's own service metrics (the Dataflow API's `TotalVcpuTime`, `TotalMemoryUsage`,
+`TotalPdUsage`, `TotalSeCuUsage`), at the list prices the design read (Iowa's table; [G24] in
+the phase 5 design). Cloud Billing had not closed the day.
+
+| Job | Usage | Cost |
+|---|---|---|
+| `lhs-spend-20261218-171520` (failed: no capacity in us-west1-b, no VM ever ran) | 0.018 Streaming Engine units | $0.0016 |
+| `lhs-spend-20261218-191640` (19:16-20:03 UTC, one `n1-standard-1` in us-west1-a) | 2,587 vCPU-seconds (0.72 h × $0.069 = $0.050); 2.70 GiB-hours of memory ($0.0096); 21.6 GB-hours of disk ($0.0012); 0.150 Streaming Engine units ($0.013); 8.4 MB through Streaming Engine | $0.074 |
+| **Both** | | **about $0.075** |
+
+Around them, all under a hundredth of a cent: 3,316 streaming inserts into BigQuery (a few
+MB), the day's 1,661 messages delivered once more (to `lhs-transactions-beam`) and to the
+tracking subscription, and the staged wheel in the bucket. **The job did its work in under five
+minutes** (worker up at 19:18, every row written by 19:21); the other 40 minutes of the worker
+were spent waiting for the check and the owner's OK to drain. That is the whole lesson of
+ADR 0053's window: a streaming job bills for being up, about $0.10 an hour for this smallest
+worker, whatever it reads. Always on, the same job would be about **$60 a month** (720 hours
+at the worker's $0.082 an hour plus its 30 GB disk; Streaming Engine units on top, by volume):
+why Dataflow stays out of the main path (D3 in the phase 5 design).
 
 ## The access logs cross-check
 

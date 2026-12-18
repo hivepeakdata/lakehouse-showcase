@@ -305,8 +305,9 @@ A Dataflow job bills by the hour while it runs, so it runs only in a window, and
 that changes something needs the owner's OK. Signed in: `aws sso login --sso-session lhs`,
 `gcloud auth login` and `gcloud auth application-default login`.
 
-1. **Open the window:** `beam_window = true` in `terraform/gcp/terraform.tfvars`, `terraform
-   plan` (only the worker's grants are added), apply.
+1. **Open the window:** `beam_window = true` in `terraform/gcp/terraform.tfvars` (or
+   `-var beam_window=true`), `terraform plan` (only the worker's 7 grants are added, once the
+   rest exists), apply.
 2. **Start:** `scripts/beam_window.sh start`. It refuses with the window closed or a job running,
    seeks `lhs-transactions-beam` to now, builds the wheel and launches `lhs-spend-<UTC time>` on
    one `n1-standard-1`; it waits for RUNNING (a few minutes) and cancels a job that doesn't get
@@ -321,6 +322,13 @@ that changes something needs the owner's OK. Signed in: `aws sso login --sso-ses
 5. **Close the window:** `beam_window = false`, plan (only the grants go), apply.
 6. **Check:** `gcp beam-check --job <name> --day D --landing s3://lhs-<acct>-landing` (read-only
    AWS credentials for landing and Spark's tables), then `gcp check --from D` as for any replay.
+
+**If the start fails on capacity** (`ZONE_RESOURCE_POOL_EXHAUSTED` in the job's messages; the
+job goes FAILED after about five minutes of retries in one zone, as on 2026-12-18), relaunch in
+another zone without replaying the day again: `BEAM_ZONE=us-west1-a BEAM_KEEP_BACKLOG=1
+scripts/beam_window.sh start` (the owner's OK again). The backlog's windows then come out late
+rather than on time, and the drain adds an empty pane per window; `beam-check` compares totals,
+so neither matters.
 
 If the script dies part-way, `scripts/beam_window.sh status` lists what is active, and
 `gcloud dataflow jobs list --region us-west1 --status active` is the console-free answer.

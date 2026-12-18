@@ -1,6 +1,6 @@
 # Phase 5 design (GCP ingestion: Pub/Sub into BigQuery and Snowflake)
 
-Status: **slices 1-3 built and done (2026-12-16); slice 4 (optional) built and done (2026-12-17);** slice 5 (optional) built 2026-12-17, its Dataflow run pending.
+Status: **slices 1-3 built and done (2026-12-16); slice 4 (optional) built and done (2026-12-17);** **slice 5 (optional) built 2026-12-17 and run on Dataflow 2026-12-18: done.**
 **Decided (2026-12-16):** the owner accepted every recommendation in D1-D8 the same
 day, and added slice 5 (optional: a Beam pipeline, tested locally and run once on Dataflow).
 To be recorded in ADRs 0048 onwards as the slices land. Items marked "verify" are checked
@@ -1221,6 +1221,58 @@ also pass `gcp check` on both sides like any replayed day.
   10 tests on local frames.
 - **`terraform/gcp/beam.tf`** and two lines in `snowflake.tf` (the agents); **ADR 0053**.
 - **`scripts/beam_window.sh`** `show | start | status | drain`.
+
+### The run (2026-12-18)
+
+Every step below had the owner's OK in chat. Times are UTC.
+
+1. **Window opened.** `terraform apply -var beam_window=true` in `terraform/gcp`: 18 added
+   (the APIs, the network, the subscription, the table, the bucket, the account, the custom
+   role, the windowed grants), 1 changed (`allowedMemberSubjects` gained the two agents); the
+   next plan was empty. **The managed member constraint let Google's automatic grants through**
+   with the agents named: the job got its tracking subscription and its worker.
+2. **First job, failed: no capacity.** `lhs-spend-20261218-171520` reached `JOB_STATE_RUNNING`
+   at 17:15, but us-west1-b had no `n1-standard-1` (`ZONE_RESOURCE_POOL_EXHAUSTED`). Dataflow
+   retried that zone 12 times over five minutes, then failed the job (17:21). No VM ever ran;
+   its only usage was 0.018 Streaming Engine units. 2026-12-07 had been replayed at 17:16 (1,661
+   messages, 0 failed), and the failed job acknowledged none of them. Three things the script
+   learned (commits `02890f5`, `1875932`): its "job already active" guard read a failed `gcloud`
+   (an expired login, earlier) as "no job"; it took `JOB_STATE_RUNNING` for "running", which
+   comes before any worker; and it had no way to pick a zone or to relaunch without seeking
+   away a day already replayed. So `start` now fails closed on the job list, waits for a
+   running worker VM, and takes `BEAM_ZONE` and `BEAM_KEEP_BACKLOG=1`.
+3. **Second job.** `BEAM_ZONE=us-west1-a BEAM_KEEP_BACKLOG=1 scripts/beam_window.sh start`:
+   `lhs-spend-20261218-191640` launched at 19:16:47, its worker running in us-west1-a at 19:18,
+   **all 1,661 events written by 19:21:12** (1,658 rows). Every pane was `LATE`: the tracking
+   subscription is created with the job, so it never saw the day's messages, and Dataflow's
+   watermark was already past them. This is the engine-specific split ADR 0053 expected, at its
+   extreme; with a fresh start and the replay inside the window, windows would close on time.
+4. **Drained** at 20:00 (after the check below and the owner's OK): `JOB_STATE_DRAINED` at
+   20:02:54. **The drain fired one more pane per window, empty** (pane index 1, `LATE`, 0
+   events): 1,658 rows written 20:00:40-20:01:03. It changes no total, and `beam-check` now
+   counts it ("empty"); the DirectRunner tests didn't show it (they never drain).
+   Afterwards `gcloud dataflow jobs list --status active` was empty, no Compute Engine instance
+   existed, and the topic had only its three subscriptions (the tracking one deleted).
+5. **Window closed.** `terraform apply` with `beam_window = false`: 7 destroyed (the grants),
+   next plan empty. The network, subscription, table, bucket and account stay; none bills by
+   the hour.
+
+### Done when: passed (2026-12-18)
+
+- **The DirectRunner tests pass in CI:** `gcp/beam`'s 5 tests are in the CI matrix; `gcp/`'s
+  71 pass (`beam-check`'s 11 included).
+- **The Dataflow output equals `spend_by_minute`, minute for minute:**
+  `gcp beam-check --job lhs-spend-20261218-191640 --day 2026-12-07` printed:
+  `1,658 keys, 1,661 events (0 on time + 1,661 late, 3,316 late panes, 1,658 empty)`;
+  landing, every key: `1,658 keys equal`; Spark's table: `1,628 closed windows equal`, 8 keys
+  still open in Spark (its watermark 23:49:17 on the 7th), 0 mixing landing days; `OK`. The
+  same before and after the drain.
+- **Drained, nothing left running:** above (step 4).
+- **Cost measured:** `docs/cost.md` 3c, about **$0.075** for the two jobs.
+- **`gcp check` for 2026-12-07:** BigQuery ok (landing 1,661, BigQuery 1,661), Snowflake ok
+  (1,661).
+- **The freshness function stays fresh:** its 18:17 and 19:17 runs checked 2026-12-07 with the
+  other three days, `fresh` (the 17:17 run had it settling).
 
 ## Sources
 

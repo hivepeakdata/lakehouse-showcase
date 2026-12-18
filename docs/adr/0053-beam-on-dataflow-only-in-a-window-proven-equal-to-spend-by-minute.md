@@ -1,7 +1,8 @@
 # ADR 0053: Beam on Dataflow only in a window, proven equal to `spend_by_minute`
 
-- Status: Proposed 2026-12-17 (phase 5 slice 5, optional); accepted when the owner approves the
-  window's first apply. The number was reserved by the phase 5 design.
+- Status: Accepted 2026-12-18 (phase 5 slice 5, optional): the owner approved the window's
+  first apply, and the run passed (see "As run" below). The number was reserved by the phase 5
+  design.
 - Date: 2026-12-17
 
 ## Context
@@ -114,3 +115,16 @@ counter; and a per-key watermark hold or `id_label` dedup if the publisher can r
 - The output's on-time/late split is the engine's and the arrival order's, so it is reported, not
   promised: an interviewer's "why do the late counts differ from Spark's?" has a sourced answer.
 - Closing a window is an apply, like ADR 0029's; the script reminds, and the runbook says so.
+
+## As run (2026-12-18)
+
+- The first job failed on capacity, not design: no `n1-standard-1` in us-west1-b, Dataflow
+  retried that zone only, then failed the job. The script now waits for a worker VM before it
+  calls a job running, takes a zone (`BEAM_ZONE`), and can relaunch without seeking away a day
+  already replayed (`BEAM_KEEP_BACKLOG=1`), since a day is replayed once (ADR 0052).
+- The relaunch read that backlog, which its tracking subscription never saw, so every pane was
+  late: the split really is the engine's (and the start's), and comparing totals was the right
+  call. The drain added one empty pane per window; totals unchanged.
+- `gcp beam-check` passed: 1,658 keys equal to landing, 1,628 closed windows equal to Spark's
+  table. Cost about $0.075, nearly all of it the worker waiting to be drained
+  (`docs/cost.md` 3c).
