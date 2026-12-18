@@ -10,11 +10,11 @@
 #                                    stopped, then confirm no job is left running
 #
 # `start` refuses unless the window is open (beam_window = true applied) and no lhs-spend job is
-# active. It seeks the job's subscription to now, so the job reads only what is published after
-# it (the day replayed into its window), builds the pipeline's wheel, and launches. If the job
-# doesn't reach RUNNING, it is cancelled, never left starting. While a job runs, it bills by the
-# hour: drain it as soon as its output is in (`drain`), then close the window (beam_window =
-# false, an apply).
+# active. Unless BEAM_KEEP_BACKLOG=1, it seeks the job's subscription to now, so the job reads
+# only what is published after it (the day replayed into its window); it builds the pipeline's
+# wheel and launches. A job that doesn't reach RUNNING with a worker up within 15 minutes is
+# cancelled, never left starting. While a job runs, it bills by the hour: drain it as soon as
+# its output is in (`drain`), then close the window (beam_window = false, an apply).
 #
 # Every value comes from `terraform output -json beam` (terraform/gcp), so the script holds no
 # project or account. Credentials are the caller's: `gcloud auth login` for gcloud,
@@ -25,6 +25,13 @@
 #   BEAM_MACHINE_TYPE   worker machine type (default n1-standard-1: the smallest standard type;
 #                       Google doesn't support shared-core types for Dataflow)
 #   BEAM_DRAIN_TIMEOUT  seconds to wait for a drain before cancelling (default 1800)
+#   BEAM_ZONE           worker zone in us-west1 (default: Dataflow's choice). Set it after a
+#                       start failed on ZONE_RESOURCE_POOL_EXHAUSTED: Dataflow retries the zone
+#                       it picked and then fails the job (found in slice 5's first run).
+#   BEAM_KEEP_BACKLOG   1 to skip the seek: relaunching after a failed start, when the day was
+#                       already replayed into the subscription and must not be replayed twice
+#                       (ADR 0052). Its windows then close late rather than on time (no
+#                       tracking subscription saw those messages); beam-check compares totals.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,6 +39,8 @@ REGION="us-west1"
 PREFIX="lhs-spend"
 MACHINE_TYPE="${BEAM_MACHINE_TYPE:-n1-standard-1}"
 DRAIN_TIMEOUT="${BEAM_DRAIN_TIMEOUT:-1800}"
+ZONE="${BEAM_ZONE:-}"
+KEEP_BACKLOG="${BEAM_KEEP_BACKLOG:-0}"
 STOPPED="JOB_STATE_DRAINED JOB_STATE_CANCELLED JOB_STATE_FAILED JOB_STATE_DONE JOB_STATE_UPDATED"
 
 usage() {
@@ -64,6 +73,12 @@ load_outputs() {
 active_jobs() {
   gcloud dataflow jobs list --project "$PROJECT" --region "$REGION" --status active \
     --filter "name ~ ^$PREFIX-" --format 'value(id,name,state)'
+}
+
+# The job's worker VMs that are up: Dataflow names them <job name>-<launch time>-...-harness-*.
+worker_vms() {
+  gcloud compute instances list --project "$PROJECT" \
+    --filter "name ~ ^$JOB_NAME- AND status=RUNNING" --format 'value(name,zone)'
 }
 
 state_of() {
@@ -102,6 +117,7 @@ launch_args() {
     --labels project=lakehouse-showcase
     --labels slice=phase5-slice5
   )
+  if [[ -n "$ZONE" ]]; then LAUNCH+=(--worker_zone "$ZONE"); fi
 }
 
 build_wheel() {
@@ -145,10 +161,15 @@ cmd_start() {
   build_wheel
   launch_args
 
-  local now
-  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "seeking $SUBSCRIPTION to $now (the job reads only what is published after it)"
-  gcloud pubsub subscriptions seek "$SUBSCRIPTION" --time "$now" --project "$PROJECT" >/dev/null
+  if [[ "$KEEP_BACKLOG" == "1" ]]; then
+    echo "keeping $SUBSCRIPTION's backlog (BEAM_KEEP_BACKLOG=1): no seek"
+  else
+    local now
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "seeking $SUBSCRIPTION to $now (the job reads only what is published after it)"
+    gcloud pubsub subscriptions seek "$SUBSCRIPTION" --time "$now" --project "$PROJECT" \
+      >/dev/null
+  fi
 
   echo "launching $JOB_NAME"
   "${LAUNCH[@]}"
@@ -157,10 +178,12 @@ cmd_start() {
   id="$(gcloud dataflow jobs list --project "$PROJECT" --region "$REGION" \
     --filter "name=$JOB_NAME" --format 'value(id)' --limit 1)"
   [[ -n "$id" ]] || die "no job named $JOB_NAME after launching: check the console"
+  # JOB_STATE_RUNNING comes before any worker exists (slice 5's first job was RUNNING while
+  # its zone had no capacity, then FAILED): wait for the worker VM too.
   deadline=$((SECONDS + 900))
   while :; do
     state="$(state_of "$id")"
-    [[ "$state" == "JOB_STATE_RUNNING" ]] && break
+    if [[ "$state" == "JOB_STATE_RUNNING" ]] && [[ -n "$(worker_vms)" ]]; then break; fi
     if is_stopped "$state" || ((SECONDS > deadline)); then
       echo "beam_window: $JOB_NAME is $state, not running: cancelling it" >&2
       is_stopped "$state" || gcloud dataflow jobs cancel "$id" --project "$PROJECT" \
@@ -169,6 +192,7 @@ cmd_start() {
     fi
     sleep 15
   done
+  echo "worker: $(worker_vms)"
   echo "$JOB_NAME ($id) is running. It bills by the hour until drained: $0 drain"
 }
 
