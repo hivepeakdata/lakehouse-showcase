@@ -136,7 +136,10 @@ cmd_start() {
   load_outputs
   [[ "$WINDOW" == "True" || "$WINDOW" == "true" ]] ||
     die "the window is closed: apply terraform/gcp with beam_window = true first (owner's OK)"
-  [[ -z "$(active_jobs)" ]] || die "an $PREFIX job is already active: $(active_jobs)"
+  # Assigned first: a failing gcloud inside [[ ]] would read as "no job" (set -e ignores it).
+  local running
+  running="$(active_jobs)" || die "could not list Dataflow jobs (is gcloud signed in?)"
+  [[ -z "$running" ]] || die "an $PREFIX job is already active: $running"
 
   JOB_NAME="$PREFIX-$(date -u +%Y%m%d-%H%M%S)"
   build_wheel
