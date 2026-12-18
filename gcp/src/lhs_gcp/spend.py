@@ -83,6 +83,7 @@ class BeamTotals:
     conflicting_panes: int
     late_panes: int
     timings: dict[str, int]
+    empty_panes: int = 0  # 0 events: Dataflow's drain fires a final pane per window it holds
 
 
 def beam_totals(rows: pl.DataFrame) -> BeamTotals:
@@ -110,6 +111,9 @@ def beam_totals(rows: pl.DataFrame) -> BeamTotals:
         conflicting_panes=conflicting,
         late_panes=int(distinct.filter(pl.col("pane_timing") == "LATE").height),
         timings={str(k): int(v) for k, v in timings.items()},
+        empty_panes=int(
+            distinct.filter((pl.col("events") == 0) & (pl.col("late_events") == 0)).height
+        ),
     )
 
 
@@ -241,7 +245,8 @@ class BeamCheck:
         on_time, late = int(t["on_time"].sum() or 0), int(t["late"].sum() or 0)
         lines = [
             f"{self.day}  job {self.job}: {t.height:,} keys, {on_time + late:,} events "
-            f"({on_time:,} on time + {late:,} late, {self.beam.late_panes:,} late panes), "
+            f"({on_time:,} on time + {late:,} late, {self.beam.late_panes:,} late panes, "
+            f"{self.beam.empty_panes:,} empty), "
             f"{self.beam.duplicate_panes} duplicate pane(s) removed",
             f"  landing (the rule, every key): {self.landing.compared:,} keys equal, "
             f"{self.reference_events:,} events",

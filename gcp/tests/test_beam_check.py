@@ -187,6 +187,15 @@ def test_a_copy_of_a_pane_is_removed_and_reported():
     assert r.ok and r.beam.duplicate_panes == 1
 
 
+def test_a_drains_empty_final_pane_is_counted_and_changes_nothing():
+    # slice 5's run: the drain fired one more pane per window, 0 events, after the late ones
+    drained = panes([("a2", "pending", W1, 0, "0", 0, "0", 1)])
+    r = run(beam=pl.concat([BEAM, drained]))
+    assert r.ok, r.problems
+    assert r.beam.empty_panes == 1 and r.beam.duplicate_panes == 0
+    assert "1 empty" in r.summary()[0]
+
+
 def test_a_pane_twice_with_different_values_fails():
     other = BEAM.head(1).with_columns(events=pl.lit(5, pl.Int64))
     r = run(beam=pl.concat([BEAM, other]))
