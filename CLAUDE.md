@@ -30,14 +30,16 @@ terraform/        AWS infrastructure (S3 landing and bronze complete; silver/gol
                          BigQuery subscription and dataset, Cloud Storage subscription (Avro
                          files) with the GCS notification Snowpipe pulls, Snowflake's two
                          service accounts' grants, dead-letter topic, lhs-check, the org
-                         policies (no keys; allowed members), budget. State in the AWS state
-                         bucket. Disposable.
+                         policies (no keys; allowed members), budget; freshness.tf (slice 4's
+                         function) and beam.tf (slice 5's Dataflow window, `beam_window`).
+                         State in the AWS state bucket. Disposable.
 scripts/          sim_run.sh: run the simulator and upload to S3 (ADR 0011), registering truth's
                   partitions in Glue with truth_partitions.py (ADR 0025); dbt_run.sh (D9);
                   image_push.sh: build and push the ECS task image (ADR 0022);
                   stream_produce.sh: create the topic, replay landing days to Kafka (ADR 0030);
                   contract_diff.py: the CI gate on contract versions (ADR 0036; tested in dbt/)
                   cost_report.sh: what the showcase cost, from Cost Explorer, read-only (D7)
+                  beam_window.sh: start, watch and drain phase 5's Dataflow job (ADR 0053)
 contracts/gold/   generated ODCS v3 files, one per gold table (dbt/scripts/gen_contracts.py)
 contracts/kafka/  generated Avro schema of lhs.transactions.v2 (`sim avro-schema`, ADR 0041)
 Dockerfile        the pipeline task image (sim_run.sh and dbt_run.sh on ECS Fargate)
@@ -65,8 +67,9 @@ docs/
   phase5-design.md       phase 5 (decided 2026-12-16, ADRs 0048-0053): GCP ingestion, Pub/Sub
                          fanning out to BigQuery and to Snowflake through Snowpipe, no keys,
                          landing == BigQuery == Snowflake; optional slice 5, a Beam pipeline
-                         run once on Dataflow (slices 1-3 built 2026-12-16: complete; slice 4,
-                         the keyless freshness function, built 2026-12-17; 5 not started)
+                         run once on Dataflow (slices 1-3 built 2026-12-16; slice 4, the
+                         keyless freshness function, 2026-12-17; slice 5, Beam on Dataflow,
+                         built 2026-12-17 and run 2026-12-18: complete)
   agent-eval.md          phase 4 slice 4's results: accuracy per arm and band, every failure
                          with its reason, cost per question (ADR 0046); slice 5's comparison
                          with Cortex Analyst (ADR 0047)
@@ -136,9 +139,14 @@ gcp/              phase 5 (uv): `gcp check` (landing == BigQuery == Snowflake, r
                   duplicates reported, the pipe's refused files fail their days; ADR 0052),
                   `gcp refuse` (bad messages refused at publish), `gcp dead-letter` and
                   `gcp pipe-refusal` (messages the schema accepts and a warehouse can't store);
-                  the only package importing Google's clients besides the simulator's sink
+                  `gcp beam-check` (slice 5's Dataflow output == landing == spend_by_minute);
+                  with gcp/beam, the only packages importing Google's clients besides the
+                  simulator's sink
   freshness/             slice 4's Cloud Run function (ADR 0055): freshness.py (the rules, no
                          clients), main.py (BigQuery, Snowflake and S3 reached keylessly)
+  beam/                  slice 5's Beam pipeline (ADR 0053), its own uv project: Beam 2.78 on
+                         Python 3.12 pins pyarrow < 26 and protobuf < 7; spend.py mirrors
+                         lhs_stream's spend_by_minute, pipeline.py is its only I/O
 .mcp.json         Claude Code's config for the agent's MCP server (`agent serve`)
 ```
 
@@ -152,7 +160,8 @@ write-up, `docs/cost.md`).
 Phase 5's required slices are complete: 1-3 built 2026-12-16 (Pub/Sub on the generated contract
 into BigQuery and, through Snowpipe, Snowflake; `gcp check`; alerts; cost in `docs/cost.md` 3c;
 ADRs 0048-0052, 0054). Optional slice 4, the cross-cloud freshness function, was built
-2026-12-17 (ADR 0055); optional slice 5 is not started.
+2026-12-17 (ADR 0055), and optional slice 5, Beam on Dataflow, was run once 2026-12-18 and
+matched `spend_by_minute` (ADR 0053): phase 5 is complete.
 Change any of them only to fix a bug or when a later phase needs something, and then follow the
 matching "Working on ..." section below.
 
@@ -324,7 +333,7 @@ matching "Working on ..." section below.
 
 ## Working on phase 5 (GCP ingestion: gcp/, terraform/gcp, snowflake/sql/30_gcp.sql)
 
-- Read `docs/phase5-design.md` (D1-D9 and the "As built" sections) and ADRs 0048-0052, 0054 and 0055
+- Read `docs/phase5-design.md` (D1-D9 and the "As built" sections) and ADRs 0048-0055
   first. One build slice at a time; decisions recorded there are settled; if one looks wrong,
   say so instead of working around it.
 - No service account keys, ever (ADR 0049): the project's org policy refuses them. People use
@@ -355,6 +364,13 @@ matching "Working on ..." section below.
 - Nothing in the path bills by the hour: it can stay up between demos. The Snowflake trial ends
   about 2027-01-08 (or at $400): then the stall alert opens on `lhs-gcs-notify-snowflake` while
   files arrive; destroy `terraform/gcp` or rebuild Snowflake (ADR 0047). Remind the owner.
+- Dataflow runs only in a window (ADR 0053), like streaming: `beam_window` (default false)
+  holds the worker's grants; opening and closing it are applies, and `scripts/beam_window.sh`'s
+  start and drain each need the owner's OK. Remind the owner to drain and close; confirm nothing
+  runs with `gcloud dataflow jobs list --region us-west1 --status active`. Beam's equality with
+  `spend_by_minute` is per-minute totals (on-time plus late): the split depends on the engine.
+- `sim stream --sink pubsub` stamps each message's `event_time` attribute (`updated_at` in ms,
+  else its release time): Dataflow takes event time and its watermark only from an attribute.
 - The freshness function (ADR 0055) runs hourly and is the one thing in the path on a clock
   (cents a month). It reaches AWS (`lhs-freshness`, trusted only by its service account's
   unique id), Snowflake (`LHS_FRESHNESS`, workload identity) and BigQuery with no key. Replay
@@ -512,6 +528,8 @@ uv run gcp refuse                         # bad messages refused at publish
 uv run gcp dead-letter                    # a message BigQuery can't store, dead-lettered (alerts)
 uv run gcp pipe-refusal                   # a file Snowflake's pipe refuses
 uv run gcp stall-drill                    # with drill_stall_gcs = true applied (owner's OK)
+(cd beam && uv sync && uv run pytest)     # slice 5's pipeline on the DirectRunner, no network
+uv run gcp beam-check --job <name> --day 2026-12-07 --landing s3://lhs-<acct>-landing
 cd ../snowflake && uv run sf gcp-reload '<file>' --dry-run   # recover a refused file
 uv run sf setup freshness --subject <unique id>   # slice 4's service user (owner's OK)
 ```
